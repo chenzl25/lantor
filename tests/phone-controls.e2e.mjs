@@ -177,6 +177,17 @@ try {
     assert.equal(await blur(".mobile-bottom-nav"), "none", `${name}: the bottom bar blurs nothing behind it`);
     assert.equal(await blur(".sidebar"), "none", `${name}: Home blurs nothing behind it`);
 
+    //    A pressed control dims at once and comes back on release, instead of
+    //    the browser's gray tap flash.
+    const homeButton = bar.getByRole("button", { name: "Home", exact: true });
+    assert.equal(await homeButton.evaluate(element => getComputedStyle(element).webkitTapHighlightColor), "rgba(0, 0, 0, 0)", `${name}: no gray tap flash`);
+    const homeBox = await homeButton.boundingBox();
+    await page.mouse.move(homeBox.x + homeBox.width / 2, homeBox.y + homeBox.height / 2);
+    await page.mouse.down();
+    assert.equal(await homeButton.evaluate(element => getComputedStyle(element).opacity), "0.55", `${name}: a pressed control dims`);
+    await page.mouse.up();
+    await page.waitForFunction(() => getComputedStyle([...document.querySelectorAll(".mobile-bottom-nav button")].find(b => b.textContent.trim() === "Home")).opacity === "1");
+
     // 2. No dialog or tab has a form control under 16px.
     const openDialog = async (trigger, title) => { await trigger.tap(); const dialog = page.getByRole("dialog", { name: title, exact: true }); await dialog.waitFor(); return dialog; };
     const closeDialog = async dialog => { await page.keyboard.press("Escape"); await dialog.waitFor({ state: "detached" }); };
@@ -199,6 +210,24 @@ try {
     await page.locator(".sidebar .channel-block").getByText("ui-review", { exact: true }).tap();
     const rootRow = page.locator(`.conversation [data-message-id="${root.id}"]`);
     await rootRow.waitFor();
+    //    Hover styles are for pointers that can hover: a touch screen applies
+    //    :hover on tap and would keep the tapped row highlighted.
+    {
+      const summary = rootRow.locator(".thread-reply-summary");
+      await summary.waitFor({ state: "visible" });
+      // Once the channel has slid in.
+      await summary.evaluate(element => new Promise(done => { const check = () => { const rect = element.getBoundingClientRect(); if (rect.left >= 0 && rect.right <= innerWidth && !element.closest(".conversation").getAnimations().length) done(); else requestAnimationFrame(check); }; check(); }));
+      const look = () => summary.evaluate(element => { const style = getComputedStyle(element); return [style.backgroundColor, style.borderColor, style.boxShadow].join(" | "); });
+      const resting = await look();
+      const where = await summary.boundingBox();
+      await page.mouse.move(where.x + 12, where.y + where.height / 2);
+      // A hover style would start a transition; let any finish before looking.
+      await summary.evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)));
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      await summary.evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)));
+      assert.equal(await look(), resting, `${name}: no hover style on a touch screen`);
+      await page.mouse.move(0, 0);
+    }
     await page.locator(".tabs button").filter({ hasText: "Tasks" }).tap();
     await page.getByRole("combobox", { name: "Task #1 status", exact: true }).waitFor();
     assert.deepEqual(await smallControls(page), [], `${name}: Tasks`);
@@ -511,6 +540,17 @@ try {
   await page.locator(`.thread [data-message-id="${target.id}"].tap-focused`).waitFor();
   assert.equal(await page.locator(".message-tap-actions").count(), 0, "desktop shows no tap actions");
   assert.notEqual(await page.locator(".sidebar").evaluate(element => getComputedStyle(element).backdropFilter), "none", "the desktop sidebar keeps its frosted look");
+  {
+    // A mouse still gets hover styles.
+    const summary = rootRow.locator(".thread-reply-summary");
+    const look = () => summary.evaluate(element => { const style = getComputedStyle(element); return [style.backgroundColor, style.borderColor, style.boxShadow].join(" | "); });
+    await page.mouse.move(0, 0);
+    const resting = await look();
+    await summary.hover();
+    await page.waitForFunction(([selector, resting]) => { const style = getComputedStyle(document.querySelector(selector)); return [style.backgroundColor, style.borderColor, style.boxShadow].join(" | ") !== resting; },
+      [`.conversation [data-message-id="${root.id}"] .thread-reply-summary`, resting], { timeout: 2000 })
+      .catch(async () => assert.fail(`desktop hover still highlights the reply summary: ${await look()}`));
+  }
   assert.equal(await page.locator(".conversation .message-list").evaluate(element => getComputedStyle(element).animationName), "none", "desktop channels open without the phone's rise");
   console.log("phone controls: ok");
 } finally {

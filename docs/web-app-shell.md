@@ -34,6 +34,29 @@ close ([WebKit bug 199029](https://bugs.webkit.org/show_bug.cgi?id=199029)).
 Snapshot links in a Home Screen app still open the attachment sheet
 ([attachment delivery](attachment-delivery.md)).
 
+## Touch feedback
+
+Touch screens apply `:hover` on tap and keep it until something else is
+tapped, so a tapped row or button used to stay highlighted after the finger
+lifted, while the press itself got only the browser's gray tap flash. Now:
+
+- `scripts/postcss-hover-for-pointers.mjs`, a PostCSS plugin in
+  `vite.config.ts`, moves every `:hover` selector in the stylesheet into
+  `@media (hover: hover)`. Mice and trackpads keep every hover style; touch
+  screens get none. The rule's other selectors (`:focus-visible`, `.focused`,
+  `.tap-focused`, ...) stay as they were, and a `:hover` inside `:not(...)` is
+  left alone. Write hover styles as usual; the build moves them.
+- A control that only appears on hover needs its own touch rule under
+  `@media (hover: none)`, as the attachment download button and the floating
+  code copy button have.
+- On touch, a pressed button, `[role="button"]`, link or `summary` dims to 55%
+  opacity and comes back on release, and the gray tap highlight is off
+  (`-webkit-tap-highlight-color: transparent`).
+
+`npm run test:phone-controls` checks the pressed state, the missing tap flash
+and that a touch screen shows no hover style, and that a mouse on the desktop
+still does.
+
 ## On-screen keyboard
 
 On iPhone the on-screen keyboard shrinks neither the layout viewport nor
