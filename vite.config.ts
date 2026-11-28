@@ -1,6 +1,7 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { appShellPlugin } from "./scripts/app-shell-plugin.mjs";
+import { hoverForPointers } from "./scripts/postcss-hover-for-pointers.mjs";
 
 function webBackendProxyTarget() {
   if (process.env.LANTOR_WEB_PROXY_TARGET) {
@@ -24,6 +25,9 @@ function webBackendProxyTarget() {
 
 export default defineConfig(({ mode }) => ({
   plugins: [react(), appShellPlugin()],
+  css: {
+    postcss: { plugins: [hoverForPointers()] },
+  },
   resolve: {
     alias: mode === "bench"
       ? [

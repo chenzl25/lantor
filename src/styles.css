@@ -9,6 +9,24 @@
   --font-mono: "Space Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
+/* Touch screens get the pressed state below instead of their gray tap flash. */
+html {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* On a touch screen a control dims while pressed and comes back on release,
+   like a native one. Hover styles only apply to pointers that can hover
+   (scripts/postcss-hover-for-pointers.mjs), so nothing stays highlighted
+   after the finger lifts. */
+@media (hover: none) {
+  button:not(:disabled):active,
+  [role="button"]:not([aria-disabled="true"]):active,
+  a[href]:active,
+  summary:active {
+    opacity: 0.55;
+  }
+}
+
 :root {
   --type-weight-regular: 400;
   --type-weight-medium: 500;
@@ -4746,6 +4764,13 @@ mark {
 .code-block-shell:hover .code-block-copy.floating,
 .code-block-copy.floating:focus-visible {
   opacity: 1;
+}
+
+/* Nothing hovers on a touch screen: the copy button stays visible there. */
+@media (hover: none) {
+  .code-block-copy.floating {
+    opacity: 0.94;
+  }
 }
 
 .code-block-copy:hover {
