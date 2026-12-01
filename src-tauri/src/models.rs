@@ -36,6 +36,9 @@ pub(crate) struct Agent {
     pub(crate) details_loaded: bool,
     pub(crate) daily_budget_micros: i64,
     pub(crate) subscription_status: Option<AgentSubscriptionStatus>,
+    /// Context size of the agent's latest request that reported one, from its
+    /// newest run with `current_input_tokens`; 0 when no run has reported it.
+    pub(crate) context_tokens: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -360,6 +363,7 @@ pub(crate) struct AgentRun {
     pub(crate) exit_code: Option<i32>,
     pub(crate) log: String,
     pub(crate) input_tokens: i64,
+    pub(crate) current_input_tokens: i64,
     pub(crate) output_tokens: i64,
     pub(crate) cost_micros: i64,
     pub(crate) started_at: DateTime<Utc>,
@@ -378,6 +382,7 @@ pub(crate) struct AgentRunPatch {
     pub(crate) pid: Option<i32>,
     pub(crate) exit_code: Option<i32>,
     pub(crate) input_tokens: i64,
+    pub(crate) current_input_tokens: i64,
     pub(crate) output_tokens: i64,
     pub(crate) cost_micros: i64,
     pub(crate) started_at: DateTime<Utc>,

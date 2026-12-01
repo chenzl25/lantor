@@ -646,6 +646,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn agents_and_run_updates_carry_the_latest_context_size() {
+        let Some((pool, schema)) = test_pool().await else {
+            return;
+        };
+        let result: CommandResult<()> = async {
+            let agent_id = insert_test_agent(&pool, "usage-context-agent").await?;
+            let insert_run = |started_at: &'static str, context_tokens: i64| {
+                let pool = pool.clone();
+                async move {
+                    sqlx::query_scalar::<_, Uuid>(
+                        r#"
+                        insert into agent_runs (agent_id, command, status, started_at, current_input_tokens)
+                        values ($1, 'codex app-server', 'exited', $2, $3)
+                        returning id
+                        "#,
+                    )
+                    .bind(agent_id)
+                    .bind(started_at)
+                    .bind(context_tokens)
+                    .fetch_one(&pool)
+                    .await
+                    .map_err(to_string)
+                }
+            };
+            let agent_context = || async {
+                Ok::<_, String>(
+                    crate::agent_profile::load_agents(&pool)
+                        .await?
+                        .into_iter()
+                        .find(|agent| agent.id == agent_id)
+                        .map(|agent| agent.context_tokens),
+                )
+            };
+
+            assert_eq!(agent_context().await?, Some(0), "no run has reported a context");
+            insert_run("2026-11-30T08:00:00Z", 250_000).await?;
+            insert_run("2026-11-30T09:00:00Z", 310_000).await?;
+            // A run that has not finished a request yet keeps the last size.
+            let latest = insert_run("2026-11-30T10:00:00Z", 0).await?;
+            assert_eq!(agent_context().await?, Some(310_000));
+
+            let usage = RunUsage {
+                input_tokens: 10,
+                cached_input_tokens: 120_000,
+                cache_write_tokens: 0,
+                output_tokens: 500,
+            };
+            record_turn_usage(&pool, agent_id, latest, &usage, 120_010, None).await?;
+            assert_eq!(agent_context().await?, Some(120_010));
+            let streamed: i64 = sqlx::query_scalar(
+                r#"
+                select json_extract(event_json, '$.run.current_input_tokens')
+                from ui_events
+                where json_extract(event_json, '$.type') = 'agent_run_upsert'
+                order by id desc
+                limit 1
+                "#,
+            )
+            .fetch_one(&pool)
+            .await
+            .map_err(to_string)?;
+            assert_eq!(streamed, 120_010, "the run update streams the context size");
+            Ok(())
+        }
+        .await;
+        drop_test_schema(pool, schema).await;
+        result.unwrap();
+    }
+
+    #[tokio::test]
     async fn record_run_usage_keeps_peak_and_tracks_current_input_tokens() {
         let Some((pool, schema)) = test_pool().await else {
             return;

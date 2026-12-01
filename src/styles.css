@@ -1600,6 +1600,7 @@ button,
 
 .agent-avatar-profile-name,
 .agent-avatar-profile-handle,
+.agent-avatar-profile-context,
 .agent-avatar-profile-role,
 .agent-avatar-profile-description {
   display: block;
@@ -1624,6 +1625,12 @@ button,
 .agent-avatar-profile-role {
   margin-top: 1px;
   font-weight: var(--type-weight-semibold);
+  white-space: nowrap;
+}
+
+.agent-avatar-profile-context {
+  color: var(--agent-avatar-profile-ink-secondary);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
@@ -9153,6 +9160,10 @@ body.resizing-column * {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;
+}
+
+.detail-grid > .detail-grid-wide {
+  grid-column: 1 / -1;
 }
 
 .detail-grid > div {

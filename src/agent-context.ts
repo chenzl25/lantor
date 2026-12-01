@@ -1,0 +1,77 @@
+import { createContext, useContext, useSyncExternalStore } from "react";
+import type { Agent, AgentRun } from "./types";
+
+type Listener = () => void;
+
+/**
+ * Each agent's context size: the input of its latest request that reported
+ * one. A run in the list is newer than the agent's own figure, which comes
+ * from its newest run when the agents load; the list holds only recent runs,
+ * so an agent without one there keeps that figure.
+ */
+export function latestContextTokens(
+  agents: readonly Agent[],
+  runs: readonly AgentRun[],
+): Map<string, number> {
+  const fromRuns = new Map<string, { startedAt: string; tokens: number }>();
+  for (const run of runs) {
+    const tokens = run.current_input_tokens ?? 0;
+    if (tokens <= 0) continue;
+    const latest = fromRuns.get(run.agent_id);
+    if (!latest || run.started_at > latest.startedAt) {
+      fromRuns.set(run.agent_id, { startedAt: run.started_at, tokens });
+    }
+  }
+  const contexts = new Map<string, number>();
+  for (const agent of agents) {
+    const tokens = fromRuns.get(agent.id)?.tokens ?? agent.context_tokens ?? 0;
+    if (tokens > 0) contexts.set(agent.id, tokens);
+  }
+  return contexts;
+}
+
+/**
+ * Context sizes for the hover card and the profile. Run usage arrives with
+ * every request, so readers subscribe per agent and only the views that show
+ * an agent's size render again when it changes.
+ */
+export class AgentContextStore {
+  private contexts = new Map<string, number>();
+  private listeners = new Set<Listener>();
+
+  get = (agentId: string): number | null => this.contexts.get(agentId) ?? null;
+
+  subscribe = (listener: Listener) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+
+  set(contexts: Map<string, number>) {
+    const changed = contexts.size !== this.contexts.size
+      || [...contexts].some(([agentId, tokens]) => this.contexts.get(agentId) !== tokens);
+    if (!changed) return;
+    this.contexts = contexts;
+    for (const listener of this.listeners) listener();
+  }
+}
+
+export const AgentContextStoreContext = createContext<AgentContextStore | null>(null);
+
+const noopSubscribe = () => () => {};
+const noContext = () => null;
+
+/** The agent's context size, or null when unknown or outside a store. */
+export function useAgentContextTokens(agentId: string): number | null {
+  const store = useContext(AgentContextStoreContext);
+  return useSyncExternalStore(
+    store?.subscribe ?? noopSubscribe,
+    store ? () => store.get(agentId) : noContext,
+  );
+}
+
+/** 425,408 → "425.4k". */
+export function formatTokenCount(value: number) {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
+  return String(value);
+}
