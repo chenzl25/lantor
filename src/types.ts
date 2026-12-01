@@ -115,6 +115,8 @@ export type Agent = {
   details_loaded?: boolean;
   daily_budget_micros: number;
   subscription_status: AgentSubscriptionStatus | null;
+  /** Context size of the agent's latest request that reported one; 0 when none has. */
+  context_tokens?: number;
 };
 
 export type OwnerProfile = {
@@ -583,6 +585,8 @@ export type AgentRun = {
   exit_code: number | null;
   log: string;
   input_tokens: number;
+  /** Input of the run's latest request, which is the context size. */
+  current_input_tokens?: number;
   output_tokens: number;
   cost_micros: number;
   started_at: string;

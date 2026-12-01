@@ -75,6 +75,7 @@ import { NeedsYouModal } from "./components/NeedsYouModal";
 import { GithubInboxModal } from "./components/GithubInboxModal";
 import { DecisionStore, DecisionStoreContext, deriveNeedsYou } from "./decisions";
 import { CliVersionStore, CliVersionStoreContext } from "./cli-versions";
+import { AgentContextStore, AgentContextStoreContext, latestContextTokens } from "./agent-context";
 import { isPushTarget, OPEN_TARGET_MESSAGE, parseOpenTargetHash, setAppBadge, syncPushSubscription, type PushTarget } from "./web-push";
 import { SearchModal } from "./components/SearchModal";
 import { SettingsModal, type ChatTextSize, type FontPreset, type ThemePreference } from "./components/SettingsModal";
@@ -3493,6 +3494,13 @@ function App() {
   const cliVersionStore = cliVersionStoreRef.current;
   cliVersionStore.askAgent = sendOwnerMessageToAgent;
 
+  const agentContextStoreRef = useRef<AgentContextStore | null>(null);
+  if (!agentContextStoreRef.current) agentContextStoreRef.current = new AgentContextStore();
+  const agentContextStore = agentContextStoreRef.current;
+  useEffect(() => {
+    agentContextStore.set(latestContextTokens(data?.agents ?? [], data?.agent_runs ?? []));
+  }, [data?.agents, data?.agent_runs, agentContextStore]);
+
   const needsYou = useMemo(
     () => deriveNeedsYou(data?.decisions, data?.tasks ?? [], data?.thread_activities ?? [], Date.now()),
     // Opening the view re-derives idle ages against the current clock.
@@ -5532,6 +5540,7 @@ function App() {
   return (
     <DecisionStoreContext.Provider value={decisionStore}>
     <CliVersionStoreContext.Provider value={cliVersionStore}>
+    <AgentContextStoreContext.Provider value={agentContextStore}>
     <main
       ref={appRef}
       className={`app theme-liquid ${selectedAgent || showThread ? "" : "thread-hidden"} ${selectedAgent || activeThreadId ? "right-panel-active" : ""} ${threadExpanded && showThread && !selectedAgent ? "thread-expanded" : ""} ${showMobileSidebar ? "mobile-sidebar-open" : ""} ${mobileComposerFocused ? "mobile-composer-focused" : ""}`}
@@ -5975,6 +5984,7 @@ function App() {
       />
 
     </main>
+    </AgentContextStoreContext.Provider>
     </CliVersionStoreContext.Provider>
     </DecisionStoreContext.Provider>
   );

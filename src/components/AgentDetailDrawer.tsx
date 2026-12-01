@@ -30,6 +30,7 @@ import { MessageMarkdown } from "./MessageMarkdown";
 import { Modal } from "./Modal";
 import { sourceKindMeta } from "./ActivityProgressDock";
 import { formatRelativeTime, formatTime } from "../ui-utils";
+import { formatTokenCount, useAgentContextTokens } from "../agent-context";
 import { formatReminderCadence, isLoopReminder, loopActionLabel, loopCheckSummary } from "../reminder-loops";
 
 type AgentPhase = {
@@ -372,12 +373,6 @@ function formatDuration(value: number | null) {
   return `${(value / 1000).toFixed(value < 10_000 ? 1 : 0)} s`;
 }
 
-function formatTokenCount(value: number) {
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
-  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
-  return String(value);
-}
-
 function formatCost(value: number) {
   return `$${(value / 1_000_000).toFixed(value > 10_000 ? 2 : 4)}`;
 }
@@ -480,6 +475,7 @@ export function AgentDetailDrawer({
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [activeDetailTab, setActiveDetailTab] = useState<AgentDetailTab>("activity");
   const activityRunRefs = useRef(new Map<string, HTMLElement>());
+  const contextTokens = useAgentContextTokens(agent.id);
   const deleteDisabled = Boolean(activeRun);
   const agentStatus = agent.status.toLowerCase();
   const restartDisabledReason = activeRun
@@ -708,10 +704,14 @@ export function AgentDetailDrawer({
             <code>{activeRun ? runStatusLabel(activeRun.status) : "Idle"}</code>
           </div>
           <div>
+            <span>Context</span>
+            <code>{contextTokens === null ? "Not reported yet" : `${formatTokenCount(contextTokens)} tokens`}</code>
+          </div>
+          <div>
             <span>Role</span>
             <code>{agent.role || "agent"}</code>
           </div>
-          <div>
+          <div className="detail-grid-wide">
             <span>Description</span>
             <code>{agent.description || "No description"}</code>
           </div>

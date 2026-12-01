@@ -141,6 +141,10 @@ installed. Each suite has an npm script, for example:
   and the avatar hover card: the update offer, the request it sends to the
   agent's DM, and the version read again afterwards (see
   [`agent-runtime.md`](agent-runtime.md#cli-updates)).
+- `npm run test:agent-context` checks the context size in the avatar hover
+  card and the profile: the newest run's size, a usage update while the card
+  is open, an agent without a recent run, and one that never reported a size
+  (see [`agent-runtime.md`](agent-runtime.md#usage-and-cost)).
 - `npm run test:subscription-usage` checks the usage card for an account
   without usage windows in the profile and the avatar hover card: credits,
   the agent's and the account's spend, and a stopped account (see

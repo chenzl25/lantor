@@ -755,7 +755,14 @@ async fn load_agents_with_details(
             subscription.observed_at as subscription_observed_at,
             subscription.billing as subscription_billing,
             subscription.credits_json as subscription_credits_json,
-            subscription.account_id as subscription_account_id
+            subscription.account_id as subscription_account_id,
+            coalesce((
+                select r.current_input_tokens
+                from agent_runs r
+                where r.agent_id = a.id and r.current_input_tokens > 0
+                order by r.started_at desc
+                limit 1
+            ), 0) as context_tokens
         from agents a
         left join agent_subscription_status subscription on subscription.agent_id = a.id
         where ($1 is null or a.id = $1)
@@ -831,6 +838,7 @@ async fn load_agents_with_details(
                 details_loaded: include_details,
                 daily_budget_micros: row.get("daily_budget_micros"),
                 subscription_status,
+                context_tokens: row.get("context_tokens"),
             }
         })
         .collect())

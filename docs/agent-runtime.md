@@ -312,6 +312,12 @@ and an agent's daily budget is compared with the same cost.
   requests, cached input included. `output_tokens` is what the model wrote.
   `current_input_tokens` is the input of the latest request, which is the size
   of the context.
+- The avatar hover card and Profile show an agent's context size: the
+  `current_input_tokens` of its newest run that has reported one. An agent
+  loads with that figure (`context_tokens`), and run updates replace it as each
+  request finishes, so an open card follows a running turn. A run that has not
+  finished a request yet keeps the previous size, and a compacted session shows
+  its smaller size from its next request on (`src/agent-context.ts`).
 - Claude: every finished request adds to a running total, priced from the
   table as input, cache reads, cache writes and output. Claude Code keeps its
   prompt cache for an hour, so a cache write costs twice the input price. The

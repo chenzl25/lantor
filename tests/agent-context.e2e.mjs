@@ -1,0 +1,150 @@
+// Context size in the avatar hover card and the agent profile, against a
+// synthetic API; never starts a real backend. Run npm run build first.
+// LANTOR_UI_SCREENSHOTS saves light/dark evidence of the card and the profile.
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { readFile, mkdir } from "node:fs/promises";
+import { resolve, join } from "node:path";
+import { chromium, webkit } from "playwright";
+
+const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const now = new Date();
+const iso = offsetMinutes => new Date(now.getTime() + offsetMinutes * 60_000).toISOString();
+const channelId = id(1000);
+const baseAgent = { role: "agent", status: "idle", runtime: "claude", model: "opus", reasoning_effort: "", service_tier: "",
+  description: "Builds things", launch_command: "", environment_variables: "", working_directory: "", workspace_exists: false,
+  workspace_memory_path: "", workspace_memory_exists: false, workspace_entries: [], details_loaded: true, daily_budget_micros: 0,
+  subscription_status: null };
+// Aster has a recent run; Birch has none in the list and keeps the size it loaded with; Cedar never reported one.
+const aster = { ...baseAgent, id: id(800), handle: "Aster", display_name: "Aster", avatar: "A", context_tokens: 120_000 };
+const birch = { ...baseAgent, id: id(801), handle: "Birch", display_name: "Birch", avatar: "B", runtime: "codex", context_tokens: 141_873 };
+const cedar = { ...baseAgent, id: id(802), handle: "Cedar", display_name: "Cedar", avatar: "C", context_tokens: 0 };
+const run = (extra = {}) => ({ id: id(900), agent_id: aster.id, agent_handle: "Aster", work_item_id: null, command: "fixture",
+  working_directory: "", status: "running", pid: null, exit_code: null, log: "", started_at: iso(-1), stopped_at: null,
+  input_tokens: 0, current_input_tokens: 425_408, output_tokens: 0, cost_micros: 0, ...extra });
+const message = (n, sender, body) => ({ id: id(n), seq: n, channel_id: channelId, thread_root_id: null,
+  sender_agent_id: sender?.id ?? null, sender_name: sender?.display_name ?? "Owner", sender_role: sender ? "agent" : "owner",
+  body, is_task: false, thread_followed: false, delivery_state: "complete", stream_key: "", task_number: null, task_status: null,
+  attachments: [], artifacts: [], created_at: iso(-60 + n), updated_at: iso(-60 + n) });
+const channels = [{ id: channelId, name: "context-fixture", kind: "channel", dm_agent_id: null,
+  description: "", unread_count: 0, github_unread_count: 0, github_review_synced_at: null }];
+const toolsSection = { state: "ready", message: "", observed_at: null, items: [] };
+
+let state, events = [];
+const clients = new Set();
+const publish = event => {
+  const delivery = { cursor: events.length + 1, event: JSON.stringify(event) };
+  events.push(delivery);
+  for (const client of clients) client.write(`id: ${delivery.cursor}\nevent: lantor\ndata: ${delivery.event}\n\n`);
+};
+const api = createServer(async (req, res) => {
+  const url = new URL(req.url, "http://localhost");
+  if (!url.pathname.startsWith("/api/")) {
+    const file = resolve("dist", url.pathname === "/" ? "index.html" : url.pathname.slice(1));
+    if (!file.startsWith(resolve("dist") + "/")) { res.writeHead(404).end(); return; }
+    try { const mime = { html: "text/html", js: "application/javascript", css: "text/css", png: "image/png", woff: "font/woff", woff2: "font/woff2" };
+      res.writeHead(200, { "content-type": mime[file.split(".").pop()] || "application/octet-stream" }).end(await readFile(file));
+    } catch { res.writeHead(404).end(); }
+    return;
+  }
+  if (url.pathname === "/api/events") {
+    res.writeHead(200, { "content-type": "text/event-stream" }); res.write(": ready\n\n"); clients.add(res); res.on("close", () => clients.delete(res)); return;
+  }
+  let raw = ""; for await (const chunk of req) raw += chunk;
+  const args = raw ? JSON.parse(raw) : {};
+  let result = { ok: true };
+  switch (url.pathname) {
+    case "/api/bootstrap": result = { ...state, ui_event_cursor: events.length }; break;
+    case "/api/load_channel_previews": case "/api/load_activity_messages": case "/api/search_messages": result = []; break;
+    case "/api/load_channel_messages": result = { messages: state.messages, next_before_seq: null, has_more: false }; break;
+    case "/api/load_thread_page": result = { messages: [], next_before_seq: null, has_more: false }; break;
+    case "/api/load_ui_state": result = Object.fromEntries(args.scopes.map(scope => [scope, state[scope]])); break;
+    case "/api/replay_ui_events": result = { cursor: events.length, replayGap: false, events: events.filter(e => e.cursor > args.cursor) }; break;
+    case "/api/load_agent_tools": result = { agent_id: args.agentId, runtime: "claude", checked_at: now.toISOString(),
+      apps: toolsSection, mcp: toolsSection, plugins: toolsSection, skills: toolsSection }; break;
+    case "/api/load_cli_version": result = { runtime: args.runtime, command: args.runtime, installed: "1.0.0", latest: "1.0.0",
+      update_available: false, problem: null, checked_at: now.toISOString() }; break;
+    case "/api/load_agent_spend": result = null; break;
+  }
+  res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result));
+});
+await new Promise(done => api.listen(0, "127.0.0.1", done));
+
+const freshState = () => ({ db_url: "synthetic://agent-context", web_base_url: null,
+  owner_profile: { display_name: "Owner", avatar: "D", description: "", watched_apps: [] },
+  channels, messages: [message(1, null, "Fixture channel"), message(2, aster, "From Aster"), message(3, birch, "From Birch"), message(4, cedar, "From Cedar")],
+  channel_message_history: channels.map(c => ({ channel_id: c.id, before_seq: null, has_more: false })),
+  agents: [aster, birch, cedar], tasks: [],
+  channel_members: [aster, birch, cedar].map(agent => ({ channel_id: channelId, agent_id: agent.id })),
+  thread_activities: [], saved_messages: [], dismissed_inbox_items: {}, read_inbox_items: {}, artifacts: [], reminders: [],
+  agent_runs: [run()], agent_work_items: [], agent_activities: [], supervisor: { pid: null, status: "stopped", updated_at: null },
+  launch_agent: { label: "", plist_path: "", installed: false, loaded: false }, ui_event_cursor: 0 });
+
+async function shoot(page, name, clipTo) {
+  if (!process.env.LANTOR_UI_SCREENSHOTS) return;
+  await mkdir(process.env.LANTOR_UI_SCREENSHOTS, { recursive: true });
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+    await page.waitForTimeout(50);
+    const clip = clipTo ? await clipTo.boundingBox() : undefined;
+    await page.screenshot({ animations: "disabled", clip, path: join(process.env.LANTOR_UI_SCREENSHOTS, `agent-context-${name}-${theme}.png`) });
+  }
+  await page.evaluate(() => { delete document.documentElement.dataset.theme; });
+}
+
+async function hoverCard(page, author) {
+  await page.mouse.move(1, 1);
+  await page.getByRole("tooltip").waitFor({ state: "detached" });
+  await page.locator(`.message-list [data-message-id="${author}"] .agent-avatar-profile-anchor`).first().hover();
+  return page.getByRole("tooltip");
+}
+
+let browser;
+try {
+  for (const [engineName, engine] of Object.entries({ chromium, webkit })) {
+    state = freshState(); events = [];
+    browser = await engine.launch();
+    const page = await (await browser.newContext({ serviceWorkers: "block", viewport: { width: 1440, height: 960 } })).newPage();
+    page.setDefaultTimeout(10000);
+    const errors = []; page.on("pageerror", error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${api.address().port}`, { waitUntil: "domcontentloaded" });
+
+    // The newest run's size wins over the one the agent loaded with.
+    let card = await hoverCard(page, id(2));
+    await card.getByText("@Aster", { exact: true }).waitFor();
+    await card.getByText("Context 425.4k tokens", { exact: true }).waitFor();
+    assert.ok(await card.evaluate(e => e.scrollWidth <= e.clientWidth + 1), "the card has no horizontal overflow");
+    await shoot(page, `hover-${engineName}`, card);
+
+    // A usage update streams in while the card is open.
+    publish({ type: "agent_run_upsert", reason: "run_usage", run: run({ current_input_tokens: 512_000 }) });
+    await card.getByText("Context 512.0k tokens", { exact: true }).waitFor();
+
+    // No run in the list: the size the agent loaded with. None reported: no line.
+    card = await hoverCard(page, id(3));
+    await card.getByText("Context 141.9k tokens", { exact: true }).waitFor();
+    card = await hoverCard(page, id(4));
+    await card.getByText("@Cedar", { exact: true }).waitFor();
+    assert.equal(await card.getByText(/^Context /).count(), 0, "an agent without a reported size shows no context line");
+    await page.mouse.move(1, 1);
+
+    // The profile shows it too, on desktop and on a phone, where there is no hover card.
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
+      if (width === 390) await page.goto(`http://127.0.0.1:${api.address().port}`, { waitUntil: "domcontentloaded" });
+      await page.getByRole("button", { name: "@Aster’s profile", exact: true }).first().click();
+      await page.getByRole("tab", { name: /^Profile/ }).click();
+      const grid = page.locator("section.detail-grid");
+      const cell = grid.locator("div", { has: page.getByText("Context", { exact: true }) });
+      await cell.getByText(width === 390 ? "425.4k tokens" : "512.0k tokens", { exact: true }).waitFor();
+      assert.ok(await grid.evaluate(e => e.scrollWidth <= e.clientWidth + 1), `${width}px detail grid has no horizontal overflow`);
+      await grid.scrollIntoViewIfNeeded();
+      await shoot(page, `profile-${width}-${engineName}`, grid);
+    }
+    assert.deepEqual(errors, []);
+    await browser.close(); browser = null;
+    console.log(`✓ ${engineName}`);
+  }
+} finally {
+  await browser?.close(); api.close(); for (const client of clients) client.end();
+}
