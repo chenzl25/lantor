@@ -505,6 +505,9 @@ pub(crate) async fn run_supervisor() -> CommandResult<()> {
     recover_supervisor_commands_at_startup(&pool).await?;
     let mut self_update = SelfUpdate::for_current_executable();
     record_supervisor_start(&pool, self_update.as_ref()).await?;
+    // Run the reminder/loop worker in the supervisor too so scheduled reminders
+    // and loops keep firing when the desktop app is closed.
+    crate::domain::spawn_reminder_worker(pool.clone());
     let registries = WarmRegistries::default();
     let command_semaphore = Arc::new(Semaphore::new(SUPERVISOR_COMMAND_CONCURRENCY));
     let mut last_command_cleanup = Instant::now() - Duration::from_secs(3600);
@@ -632,8 +635,8 @@ async fn run_supervisor_iteration(
 }
 
 /// Whether nothing is working: no run or request in progress, no command
-/// being carried out, and no warm process in a turn. Queued requests do not
-/// count; the next supervisor starts them.
+/// being carried out, no warm process in a turn, and no reminder loop check in
+/// flight. Queued requests do not count; the next supervisor starts them.
 async fn supervisor_is_idle(
     pool: &SqlitePool,
     registries: &WarmRegistries,
@@ -641,6 +644,7 @@ async fn supervisor_is_idle(
 ) -> CommandResult<bool> {
     if command_semaphore.available_permits() < SUPERVISOR_COMMAND_CONCURRENCY
         || registries.any_busy().await
+        || crate::domain::reminder_checks::has_running_reminder_checks()
     {
         return Ok(false);
     }
@@ -2729,6 +2733,29 @@ done
             .await
             .map_err(|err| err.to_string())?;
             assert_eq!(pending_starts, 1);
+            Ok(())
+        }
+        .await;
+        drop_test_schema(pool, database_path).await;
+        assert!(result.is_ok(), "{:?}", result.err());
+    }
+
+    #[tokio::test]
+    async fn supervisor_is_not_idle_while_a_reminder_loop_check_is_running() {
+        let Some((pool, database_path)) = test_pool().await else {
+            return;
+        };
+        let result: Result<(), String> = async {
+            let registries = WarmRegistries::default();
+            let semaphore = super::Semaphore::new(super::SUPERVISOR_COMMAND_CONCURRENCY);
+            let guard = crate::domain::reminder_checks::RunningCheck::acquire(Uuid::new_v4())
+                .ok_or("could not acquire test reminder check guard")?;
+            assert!(
+                !super::supervisor_is_idle(&pool, &registries, &semaphore).await?,
+                "self-update handover must wait for in-flight loop checks"
+            );
+            drop(guard);
+            assert!(super::supervisor_is_idle(&pool, &registries, &semaphore).await?);
             Ok(())
         }
         .await;

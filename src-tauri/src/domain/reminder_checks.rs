@@ -75,17 +75,24 @@ fn running_checks() -> &'static Mutex<HashSet<Uuid>> {
     RUNNING.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-struct RunningCheck(Uuid);
+pub(crate) struct RunningCheck(Uuid);
 
 impl RunningCheck {
     /// One check per loop at a time: a tick that arrives while the previous
     /// command still runs is skipped rather than queued.
-    fn acquire(reminder_id: Uuid) -> Option<Self> {
+    pub(crate) fn acquire(reminder_id: Uuid) -> Option<Self> {
         let mut running = running_checks()
             .lock()
             .unwrap_or_else(|err| err.into_inner());
         running.insert(reminder_id).then_some(Self(reminder_id))
     }
+}
+
+pub(crate) fn has_running_reminder_checks() -> bool {
+    !running_checks()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .is_empty()
 }
 
 impl Drop for RunningCheck {
