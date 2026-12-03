@@ -756,10 +756,16 @@ async fn load_agents_with_details(
             subscription.billing as subscription_billing,
             subscription.credits_json as subscription_credits_json,
             subscription.account_id as subscription_account_id,
+            a.session_reset_at,
             coalesce((
                 select r.current_input_tokens
                 from agent_runs r
-                where r.agent_id = a.id and r.current_input_tokens > 0
+                where r.agent_id = a.id
+                  and r.current_input_tokens > 0
+                  and (
+                      a.session_reset_at is null
+                      or julianday(r.started_at) > julianday(a.session_reset_at)
+                  )
                 order by r.started_at desc
                 limit 1
             ), 0) as context_tokens
@@ -839,6 +845,7 @@ async fn load_agents_with_details(
                 daily_budget_micros: row.get("daily_budget_micros"),
                 subscription_status,
                 context_tokens: row.get("context_tokens"),
+                session_reset_at: row.get("session_reset_at"),
             }
         })
         .collect())

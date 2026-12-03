@@ -897,6 +897,7 @@ pub(crate) async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     )
     .await?;
     ensure_text_column(pool, "agents", "runtime_restart_requested_at", "text").await?;
+    ensure_text_column(pool, "agents", "session_reset_at", "text").await?;
     ensure_text_column(
         pool,
         "channel_github_repositories",

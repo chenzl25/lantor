@@ -9186,6 +9186,30 @@ body.resizing-column * {
   text-transform: uppercase;
 }
 
+.detail-grid .detail-inline-action {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 5px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  padding: 4px 8px;
+  color: var(--ink-primary);
+  background: var(--surface-elevated);
+  font-size: var(--type-size-meta);
+  font-weight: var(--type-weight-medium);
+  cursor: pointer;
+}
+
+.detail-grid .detail-inline-action:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.detail-grid .detail-inline-action:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .detail-grid code {
   overflow-wrap: anywhere;
   color: var(--ink);

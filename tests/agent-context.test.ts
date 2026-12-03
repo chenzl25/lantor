@@ -3,7 +3,8 @@ import test from "node:test";
 import { AgentContextStore, formatTokenCount, latestContextTokens } from "../src/agent-context";
 import type { Agent, AgentRun } from "../src/types";
 
-const agent = (id: string, context_tokens?: number) => ({ id, context_tokens }) as Agent;
+const agent = (id: string, context_tokens?: number, session_reset_at?: string | null) =>
+  ({ id, context_tokens, session_reset_at }) as Agent;
 const run = (agent_id: string, started_at: string, current_input_tokens: number) =>
   ({ agent_id, started_at, current_input_tokens }) as AgentRun;
 
@@ -44,4 +45,20 @@ test("sizes read as thousands and millions", () => {
   assert.equal(formatTokenCount(425_408), "425.4k");
   assert.equal(formatTokenCount(1_250_000), "1.3M");
   assert.equal(formatTokenCount(900), "900");
+});
+
+test("a session reset ignores older runs until a newer run reports context", () => {
+  const resetAt = "2026-12-01T10:30:00.000+00:00";
+  const oldRuns = [
+    run("a", "2026-12-01T10:00:00.000Z", 310_000),
+    run("a", "2026-12-01T10:30:00.000Z", 320_000),
+  ];
+  assert.deepEqual([...latestContextTokens([agent("a", 0, resetAt)], oldRuns)], []);
+  assert.deepEqual(
+    [...latestContextTokens(
+      [agent("a", 0, resetAt)],
+      [...oldRuns, run("a", "2026-12-01T10:31:00.000Z", 18_500)],
+    )],
+    [["a", 18_500]],
+  );
 });

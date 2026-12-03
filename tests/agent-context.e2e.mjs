@@ -30,7 +30,7 @@ const channels = [{ id: channelId, name: "context-fixture", kind: "channel", dm_
   description: "", unread_count: 0, github_unread_count: 0, github_review_synced_at: null }];
 const toolsSection = { state: "ready", message: "", observed_at: null, items: [] };
 
-let state, events = [];
+let state, events = [], resetCalls = [];
 const clients = new Set();
 const publish = event => {
   const delivery = { cursor: events.length + 1, event: JSON.stringify(event) };
@@ -65,6 +65,14 @@ const api = createServer(async (req, res) => {
     case "/api/load_cli_version": result = { runtime: args.runtime, command: args.runtime, installed: "1.0.0", latest: "1.0.0",
       update_available: false, problem: null, checked_at: now.toISOString() }; break;
     case "/api/load_agent_spend": result = null; break;
+    case "/api/reset_agent_session": {
+      resetCalls.push(args.agentId);
+      const resetAt = new Date().toISOString();
+      state.agents = state.agents.map(agent =>
+        agent.id === args.agentId ? { ...agent, context_tokens: 0, session_reset_at: resetAt } : agent);
+      publish({ type: "refresh", reason: "agent_updated" });
+      break;
+    }
   }
   res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result));
 });
@@ -102,7 +110,7 @@ async function hoverCard(page, author) {
 let browser;
 try {
   for (const [engineName, engine] of Object.entries({ chromium, webkit })) {
-    state = freshState(); events = [];
+    state = freshState(); events = []; resetCalls = [];
     browser = await engine.launch();
     const page = await (await browser.newContext({ serviceWorkers: "block", viewport: { width: 1440, height: 960 } })).newPage();
     page.setDefaultTimeout(10000);
@@ -137,10 +145,26 @@ try {
       const grid = page.locator("section.detail-grid");
       const cell = grid.locator("div", { has: page.getByText("Context", { exact: true }) });
       await cell.getByText(width === 390 ? "425.4k tokens" : "512.0k tokens", { exact: true }).waitFor();
+      assert.equal(await cell.getByRole("button", { name: "New session", exact: true }).isDisabled(), true,
+        "running agent disables New session");
       assert.ok(await grid.evaluate(e => e.scrollWidth <= e.clientWidth + 1), `${width}px detail grid has no horizontal overflow`);
       await grid.scrollIntoViewIfNeeded();
       await shoot(page, `profile-${width}-${engineName}`, grid);
     }
+
+    // An idle agent can clear its session context from Profile.
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.goto(`http://127.0.0.1:${api.address().port}`, { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "@Birch’s profile", exact: true }).first().click();
+    await page.getByRole("tab", { name: /^Profile/ }).click();
+    const birchCell = page.locator("section.detail-grid > div", { has: page.getByText("Context", { exact: true }) });
+    await birchCell.getByText("141.9k tokens", { exact: true }).waitFor();
+    await birchCell.getByRole("button", { name: "New session", exact: true }).click();
+    const confirmDialog = page.getByRole("dialog");
+    await confirmDialog.getByText("Start a new session for @Birch?", { exact: true }).waitFor();
+    await confirmDialog.getByRole("button", { name: "New session", exact: true }).click();
+    await birchCell.getByText("Not reported yet", { exact: true }).waitFor();
+    assert.deepEqual(resetCalls, [birch.id]);
     assert.deepEqual(errors, []);
     await browser.close(); browser = null;
     console.log(`✓ ${engineName}`);

@@ -39,6 +39,8 @@ pub(crate) struct Agent {
     /// Context size of the agent's latest request that reported one, from its
     /// newest run with `current_input_tokens`; 0 when no run has reported it.
     pub(crate) context_tokens: i64,
+    /// When the owner last cleared this agent's provider session context.
+    pub(crate) session_reset_at: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
