@@ -63,6 +63,24 @@ export type HydratedMessageDeltaReconciliation =
   | "covered"
   | "retry";
 
+/**
+ * Counts Unicode code points (matching Rust's `str::chars().count()` and
+ * `Array.from(text).length`) without allocating an intermediate array on every
+ * streaming delta flush.
+ */
+export function unicodeCodePointLength(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1;
+    }
+    count += 1;
+  }
+  return count;
+}
+
 export function reconcileHydratedMessageDelta(
   baselineBody: string,
   delta: MessageDelta,
@@ -78,10 +96,10 @@ export function reconcileHydratedMessageDelta(
     return "covered";
   }
 
-  const baselineLength = Array.from(baselineBody).length;
+  const baselineLength = unicodeCodePointLength(baselineBody);
   if (baselineLength >= targetLength) return "covered";
 
-  const appendLength = Array.from(delta.append).length;
+  const appendLength = unicodeCodePointLength(delta.append);
   return baselineLength === Math.max(0, targetLength - appendLength)
     ? "append"
     : "retry";

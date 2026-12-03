@@ -19,6 +19,7 @@ import { shouldCollapseMessage as shouldCollapseThreadMessage } from "../message
 import { messageToMarkdown } from "../message-share";
 import { appendMessageReferenceToken, messageReferenceToken, parseMessageReferences, removeMessageReferenceToken, withoutMessageReferenceTokens, type MessageReferenceKind, type ResolvedMessageReference } from "../message-references";
 import { openGeneratedFileSheet } from "../attachment-sheet";
+import { pruneTimedLruInPlace, touchTimedLruInPlace } from "../timed-lru";
 import { renderThreadPanelSvg } from "../thread-svg-export";
 import { Agent, AgentActivity, AgentRun, AgentWorkItem, Artifact, Channel, DraftAttachment, Message, OwnerProfile, TASK_STATUSES, Task, type ThreadFindHit } from "../types";
 import { formatClockTime, formatTime, isSameCalendarDay, visibleAgentDescription, visibleChannelDescription } from "../ui-utils";
@@ -169,19 +170,14 @@ function pruneThreadMessageExpansionState(
   entries: Map<string, ThreadMessageExpansionState>,
   now: number,
 ) {
-  const freshEntries = Array.from(entries.entries())
-    .filter(([, entry]) => now - entry.lastTouchedAt <= THREAD_MESSAGE_EXPANSION_TTL_MS)
-    .sort((left, right) => right[1].lastTouchedAt - left[1].lastTouchedAt)
-    .slice(0, THREAD_MESSAGE_EXPANSION_MAX_ENTRIES);
-  return new Map(freshEntries);
-}
-
-function pruneThreadScrollState(entries: Map<string, ThreadScrollState>, now: number) {
-  const freshEntries = Array.from(entries.entries())
-    .filter(([, entry]) => now - entry.lastTouchedAt <= THREAD_SCROLL_STATE_TTL_MS)
-    .sort((left, right) => right[1].lastTouchedAt - left[1].lastTouchedAt)
-    .slice(0, THREAD_SCROLL_STATE_MAX_ENTRIES);
-  return new Map(freshEntries);
+  const next = new Map(entries);
+  pruneTimedLruInPlace(
+    next,
+    now,
+    THREAD_MESSAGE_EXPANSION_TTL_MS,
+    THREAD_MESSAGE_EXPANSION_MAX_ENTRIES,
+  );
+  return next;
 }
 
 export function ThreadPanel({
@@ -447,16 +443,21 @@ export function ThreadPanel({
   function rememberThreadScrollState(threadId: string | null, element: HTMLDivElement | null, anchor: ThreadScrollAnchor | null) {
     if (!threadId || !element) return;
     const now = Date.now();
-    const next = pruneThreadScrollState(threadScrollStateByThreadRef.current, now);
-    next.set(threadId, {
-      scrollHeight: element.scrollHeight,
-      scrollTop: element.scrollTop,
-      clientHeight: element.clientHeight,
-      shouldFollow: shouldFollowThreadRef.current,
-      anchor,
-      lastTouchedAt: now,
-    });
-    threadScrollStateByThreadRef.current = next;
+    touchTimedLruInPlace(
+      threadScrollStateByThreadRef.current,
+      threadId,
+      {
+        scrollHeight: element.scrollHeight,
+        scrollTop: element.scrollTop,
+        clientHeight: element.clientHeight,
+        shouldFollow: shouldFollowThreadRef.current,
+        anchor,
+        lastTouchedAt: now,
+      },
+      now,
+      THREAD_SCROLL_STATE_TTL_MS,
+      THREAD_SCROLL_STATE_MAX_ENTRIES,
+    );
   }
 
   function restoreThreadScrollState(threadId: string) {
@@ -632,10 +633,23 @@ export function ThreadPanel({
       if (activeThreadExpansionKey) {
         const entry = touched.get(activeThreadExpansionKey);
         if (entry && now - entry.lastTouchedAt <= THREAD_MESSAGE_EXPANSION_TTL_MS) {
-          touched.set(activeThreadExpansionKey, { messageIds: entry.messageIds, lastTouchedAt: now });
+          touchTimedLruInPlace(
+            touched,
+            activeThreadExpansionKey,
+            { messageIds: entry.messageIds, lastTouchedAt: now },
+            now,
+            THREAD_MESSAGE_EXPANSION_TTL_MS,
+            THREAD_MESSAGE_EXPANSION_MAX_ENTRIES,
+          );
+          return touched;
         }
       }
-      return pruneThreadMessageExpansionState(touched, now);
+      return pruneTimedLruInPlace(
+        touched,
+        now,
+        THREAD_MESSAGE_EXPANSION_TTL_MS,
+        THREAD_MESSAGE_EXPANSION_MAX_ENTRIES,
+      ) ? touched : current;
     });
   }, [activeThreadExpansionKey]);
 
@@ -755,8 +769,15 @@ export function ThreadPanel({
     setExpandedThreadMessageStateByThread((current) => {
       const now = Date.now();
       const next = pruneThreadMessageExpansionState(current, now);
-      next.set(activeThreadExpansionKey, { messageIds: nextMessageIds, lastTouchedAt: now });
-      return pruneThreadMessageExpansionState(next, now);
+      touchTimedLruInPlace(
+        next,
+        activeThreadExpansionKey,
+        { messageIds: nextMessageIds, lastTouchedAt: now },
+        now,
+        THREAD_MESSAGE_EXPANSION_TTL_MS,
+        THREAD_MESSAGE_EXPANSION_MAX_ENTRIES,
+      );
+      return next;
     });
   }
 
@@ -770,8 +791,15 @@ export function ThreadPanel({
         : new Set<string>();
       const nextMessageIds = updater(currentMessageIds);
       const next = pruneThreadMessageExpansionState(current, now);
-      next.set(activeThreadExpansionKey, { messageIds: nextMessageIds, lastTouchedAt: now });
-      return pruneThreadMessageExpansionState(next, now);
+      touchTimedLruInPlace(
+        next,
+        activeThreadExpansionKey,
+        { messageIds: nextMessageIds, lastTouchedAt: now },
+        now,
+        THREAD_MESSAGE_EXPANSION_TTL_MS,
+        THREAD_MESSAGE_EXPANSION_MAX_ENTRIES,
+      );
+      return next;
     });
   }
 

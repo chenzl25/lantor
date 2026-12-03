@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  followVisualViewport, KEYBOARD_HEIGHT_KEY, KEYBOARD_INSET, keyboardEase, VIEWPORT_FOLLOWERS, VISUAL_VIEWPORT_HEIGHT,
+  followVisualViewport, isIgnoredViewportMutationTarget, KEYBOARD_HEIGHT_KEY, KEYBOARD_INSET, keyboardEase, VIEWPORT_FOLLOWERS, VISUAL_VIEWPORT_HEIGHT,
   VISUAL_VIEWPORT_TOP, visualViewportBox, type KeyboardEnvironment, type VisualViewportBox,
 } from "../src/visual-viewport";
 
@@ -246,4 +246,20 @@ test("a keyboard reported before it stops moving is eased to, not jumped to", ()
   keyboard.advance(300);
   assert.deepEqual(layout.applied.at(-1), { height: 542, top: 0, keyboardInset: 310 });
   stop();
+});
+
+test("mutations inside high-churn message and markdown containers are ignored by viewport follower observation", () => {
+  const fakeNode = (selectors: string[]) => ({
+    closest: (selector: string) => {
+      const parts = selector.split(",").map((part) => part.trim());
+      return parts.some((part) => selectors.includes(part)) ? {} : null;
+    },
+  }) as unknown as Node;
+
+  assert.equal(isIgnoredViewportMutationTarget(fakeNode([".message-list"])), true);
+  assert.equal(isIgnoredViewportMutationTarget(fakeNode([".thread-scroll"])), true);
+  assert.equal(isIgnoredViewportMutationTarget(fakeNode([".markdown-body"])), true);
+  assert.equal(isIgnoredViewportMutationTarget(fakeNode([".agent-drawer-body"])), true);
+  assert.equal(isIgnoredViewportMutationTarget(fakeNode([".app"])), false);
+  assert.equal(isIgnoredViewportMutationTarget(fakeNode([])), false);
 });
