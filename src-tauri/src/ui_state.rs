@@ -5,16 +5,34 @@ use serde_json::{Map, Value};
 use sqlx::SqlitePool;
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct UiStateRequest {
     pub(crate) scopes: Vec<String>,
+    #[serde(default)]
+    pub(crate) thread_activities_channel_id: Option<uuid::Uuid>,
 }
 
+#[cfg(test)]
 pub(crate) async fn load_ui_state_in_pool(
     pool: &SqlitePool,
     scopes: Vec<String>,
 ) -> CommandResult<Value> {
+    load_ui_state_request_in_pool(
+        pool,
+        UiStateRequest {
+            scopes,
+            thread_activities_channel_id: None,
+        },
+    )
+    .await
+}
+
+pub(crate) async fn load_ui_state_request_in_pool(
+    pool: &SqlitePool,
+    request: UiStateRequest,
+) -> CommandResult<Value> {
     let mut patch = Map::new();
-    for scope in scopes {
+    for scope in request.scopes {
         if patch.contains_key(&scope) {
             continue;
         }
@@ -26,9 +44,13 @@ pub(crate) async fn load_ui_state_in_pool(
             "channel_members" => {
                 serde_json::to_value(crate::channels::load_channel_members(pool).await?)
             }
-            "thread_activities" => {
-                serde_json::to_value(crate::channels::load_thread_activities(pool).await?)
-            }
+            "thread_activities" => serde_json::to_value(
+                crate::channels::load_channel_thread_activities(
+                    pool,
+                    request.thread_activities_channel_id,
+                )
+                .await?,
+            ),
             "agents" => serde_json::to_value(crate::agent_profile::load_agents(pool).await?),
             "github_inbox" => serde_json::to_value(crate::github::load_github_inbox(pool).await?),
             "saved_messages" => {

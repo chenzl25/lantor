@@ -83,7 +83,7 @@ export type ApiContract = {
     result: ThreadMessagePage;
   };
   load_ui_state: {
-    args: { scopes: UiStateScope[] };
+    args: { scopes: UiStateScope[]; threadActivitiesChannelId?: string };
     result: UiStatePatch;
   };
   replay_ui_events: {

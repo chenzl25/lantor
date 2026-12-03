@@ -672,3 +672,79 @@ test("an empty streaming placeholder sorts after messages posted while the agent
     ["followup", "placeholder", "optimistic"],
   );
 });
+
+test("scoped thread_activities patches merge one channel without dropping others or duplicating full mocks", async () => {
+  const { applyUiStatePatch, buildThreadUnreadCounts, reconcileShallowRecord } = await import("../src/ui-state-sync");
+  const optimistic = {
+    messages: new Map(),
+    channels: new Map(),
+    removedChannelIds: new Set<string>(),
+    savedToggles: new Map(),
+  };
+  const threadA1 = {
+    thread_root_id: "root-a1",
+    channel_id: "ch-a",
+    reply_count: 1,
+    unread_count: 1,
+    latest_message_id: "m1",
+    latest_activity_at: "2026-12-03T10:00:00.000Z",
+  };
+  const threadB1 = {
+    thread_root_id: "root-b1",
+    channel_id: "ch-b",
+    reply_count: 2,
+    unread_count: 2,
+    latest_message_id: "m2",
+    latest_activity_at: "2026-12-03T11:00:00.000Z",
+  };
+  const current = bootstrap({
+    channels: [channel("ch-a"), channel("ch-b")],
+    thread_activities: [threadB1, threadA1],
+  });
+
+  // Scoped update for ch-a updates ch-a and preserves ch-b.
+  const threadA1Updated = {
+    ...threadA1,
+    reply_count: 2,
+    unread_count: 0,
+    latest_message_id: "m3",
+    latest_activity_at: "2026-12-03T12:00:00.000Z",
+  };
+  const merged = applyUiStatePatch(
+    current,
+    { thread_activities: [threadA1Updated] },
+    optimistic,
+    { threadActivitiesChannelId: "ch-a" },
+  );
+  assert.deepEqual(
+    merged.thread_activities.map((row) => [row.thread_root_id, row.reply_count, row.unread_count]),
+    [["root-a1", 2, 0], ["root-b1", 2, 2]],
+  );
+
+  // Scoped empty response for ch-a clears ch-a while keeping ch-b intact.
+  const clearedA = applyUiStatePatch(
+    merged,
+    { thread_activities: [] },
+    optimistic,
+    { threadActivitiesChannelId: "ch-a" },
+  );
+  assert.deepEqual(clearedA.thread_activities.map((row) => row.thread_root_id), ["root-b1"]);
+
+  // Compatibility with synthetic servers that return all channels despite the filter.
+  const fromFullMock = applyUiStatePatch(
+    current,
+    { thread_activities: [threadB1, threadA1Updated] },
+    optimistic,
+    { threadActivitiesChannelId: "ch-a" },
+  );
+  assert.deepEqual(fromFullMock.thread_activities.map((row) => row.thread_root_id), ["root-a1", "root-b1"]);
+
+  // Shallow record reconciliation keeps referential identity when counts are unchanged.
+  const initialUnread = buildThreadUnreadCounts(merged.thread_activities);
+  assert.deepEqual(initialUnread, { "root-b1": 2 });
+  const sameUnread = reconcileShallowRecord(initialUnread, buildThreadUnreadCounts(merged.thread_activities));
+  assert.strictEqual(sameUnread, initialUnread);
+  const changedUnread = reconcileShallowRecord(initialUnread, buildThreadUnreadCounts(current.thread_activities));
+  assert.notStrictEqual(changedUnread, initialUnread);
+  assert.deepEqual(changedUnread, { "root-b1": 2, "root-a1": 1 });
+});
