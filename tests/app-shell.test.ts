@@ -40,3 +40,22 @@ test("app-shell build is content-versioned and precaches only verified emitted s
   await writeFile(join(directory, "assets/app-abcdefgh.js"), "console.log('build two')");
   assert.notEqual((await build()).version, first.version, "even same-name content changes invalidate the manifest");
 });
+
+test("app-shell skips redundant legacy font formats when a modern sibling is emitted", async () => {
+  const { selectPrecacheAssets } = await import("../scripts/app-shell-plugin.mjs");
+  const selected = selectPrecacheAssets([
+    "assets/KaTeX_Main-Regular-11111111.woff2",
+    "assets/KaTeX_Main-Regular-22222222.woff",
+    "assets/KaTeX_Main-Regular-33333333.ttf",
+    "assets/KaTeX_Size3-Regular-44444444.woff",
+    "assets/KaTeX_Size3-Regular-55555555.ttf",
+    "assets/SoloLegacy-66666666.ttf",
+    "assets/app-77777777.js",
+  ]);
+  assert.deepEqual(selected, [
+    "assets/KaTeX_Main-Regular-11111111.woff2",
+    "assets/KaTeX_Size3-Regular-44444444.woff",
+    "assets/SoloLegacy-66666666.ttf",
+    "assets/app-77777777.js",
+  ]);
+});

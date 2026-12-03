@@ -249,8 +249,12 @@ try {
   state.messages.push(stream); publish({type:"message_upsert",message:stream});
   await page.getByText(stream.body,{exact:true}).waitFor();
   brokenAsset=null;
+  const unchangedAsset=manifests.b.entries.find((e)=>e.url.endsWith(".woff2")&&manifests.a.entries.some((a)=>a.url===e.url&&a.integrity===e.integrity)).url;
+  const requestsBeforeUpdate=requests.length;
   await page.evaluate(async()=> (await navigator.serviceWorker.getRegistration()).update());
   await page.getByText("New version ready.",{exact:true}).waitFor();
+  const updateAssetRequests=requests.slice(requestsBeforeUpdate).map((r)=>r.path);
+  assert.ok(!updateAssetRequests.includes(unchangedAsset),`deploy update must reuse unchanged hashed asset ${unchangedAsset} from prior cache`);
   assert.equal(await page.evaluate(()=>window.__shellFixtureBuild),"a","activation never reloads an open page");
   assert.equal(await draft.inputValue(),"Keep my unsent draft");
   stream.body+=" — still streaming after deploy";
