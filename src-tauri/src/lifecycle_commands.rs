@@ -10,6 +10,10 @@ use crate::{
 };
 
 pub(crate) async fn start_agent_in_pool(pool: &SqlitePool, agent_id: Uuid) -> CommandResult<()> {
+    let mut transaction = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(to_string)?;
     let active_run: Option<Uuid> = sqlx::query_scalar(
         r#"
         select id
@@ -21,11 +25,12 @@ pub(crate) async fn start_agent_in_pool(pool: &SqlitePool, agent_id: Uuid) -> Co
         "#,
     )
     .bind(agent_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *transaction)
     .await
     .map_err(to_string)?;
 
     if active_run.is_some() {
+        transaction.rollback().await.map_err(to_string)?;
         return Err("agent already has an active run".to_owned());
     }
 
@@ -40,15 +45,15 @@ pub(crate) async fn start_agent_in_pool(pool: &SqlitePool, agent_id: Uuid) -> Co
         "#,
     )
     .bind(agent_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *transaction)
     .await
     .map_err(to_string)?;
 
     if pending_start.is_some() {
+        transaction.rollback().await.map_err(to_string)?;
         return Err("agent already has a pending start command".to_owned());
     }
 
-    let mut transaction = pool.begin().await.map_err(to_string)?;
     mark_agent_queued_in_tx(&mut transaction, agent_id, false).await?;
     request_restart_in_tx(&mut transaction, agent_id).await?;
     enqueue_ui_event_in_tx(
@@ -61,8 +66,19 @@ pub(crate) async fn start_agent_in_pool(pool: &SqlitePool, agent_id: Uuid) -> Co
     transaction.commit().await.map_err(to_string)?;
     let (redispatched_tasks, inbox_wake_available) =
         dispatch_agent_restart_backlog(pool, agent_id).await?;
-    let pending_start_after_backlog: Option<Uuid> = sqlx::query_scalar(
+
+    let mut fallback_tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(to_string)?;
+    let active_or_pending_after_backlog: Option<Uuid> = sqlx::query_scalar(
         r#"
+        select id
+        from agent_runs
+        where agent_id = $1
+          and stopped_at is null
+          and status in ('starting', 'running', 'stopping')
+        union all
         select id
         from supervisor_commands
         where command_type = 'start_agent'
@@ -72,11 +88,10 @@ pub(crate) async fn start_agent_in_pool(pool: &SqlitePool, agent_id: Uuid) -> Co
         "#,
     )
     .bind(agent_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *fallback_tx)
     .await
     .map_err(to_string)?;
-    if pending_start_after_backlog.is_none() {
-        let mut transaction = pool.begin().await.map_err(to_string)?;
+    if active_or_pending_after_backlog.is_none() {
         sqlx::query(
             r#"
             insert into supervisor_commands (command_type, agent_id)
@@ -84,18 +99,20 @@ pub(crate) async fn start_agent_in_pool(pool: &SqlitePool, agent_id: Uuid) -> Co
             "#,
         )
         .bind(agent_id)
-        .execute(&mut *transaction)
+        .execute(&mut *fallback_tx)
         .await
         .map_err(to_string)?;
         enqueue_ui_event_in_tx(
-            &mut transaction,
+            &mut fallback_tx,
             &UiEvent::Refresh {
                 reason: "supervisor_command",
             },
         )
         .await?;
-        transaction.commit().await.map_err(to_string)?;
+        fallback_tx.commit().await.map_err(to_string)?;
         let _ = notify_supervisor_wake(pool).await;
+    } else {
+        fallback_tx.rollback().await.map_err(to_string)?;
     }
     record_agent_activity(
         pool,

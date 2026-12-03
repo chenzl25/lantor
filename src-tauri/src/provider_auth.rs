@@ -7,7 +7,7 @@
 //! card, or the periodic retry, moves the runtime to `probing`: one turn may
 //! start, and its success reopens dispatch for every agent of the runtime.
 
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, SqliteConnection, SqlitePool};
 use uuid::Uuid;
 
 use crate::app::{to_string, CommandResult};
@@ -48,8 +48,17 @@ fn login_command(runtime: &str) -> &'static str {
 
 /// Whether a new turn may start for an agent on `runtime`. A paused runtime
 /// starts nothing; a probing one starts a single turn at a time.
+#[cfg(test)]
 pub(crate) async fn provider_allows_start(
     pool: &SqlitePool,
+    runtime: Option<&str>,
+) -> CommandResult<bool> {
+    let mut conn = pool.acquire().await.map_err(to_string)?;
+    provider_allows_start_on_conn(&mut conn, runtime).await
+}
+
+pub(crate) async fn provider_allows_start_on_conn(
+    conn: &mut SqliteConnection,
     runtime: Option<&str>,
 ) -> CommandResult<bool> {
     let Some(runtime) = runtime.and_then(normalized_runtime) else {
@@ -58,12 +67,12 @@ pub(crate) async fn provider_allows_start(
     let status: Option<String> =
         sqlx::query_scalar("select status from provider_auth_state where runtime = $1")
             .bind(runtime)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *conn)
             .await
             .map_err(to_string)?;
     match status.as_deref() {
         None | Some(STATUS_OK) => Ok(true),
-        Some(STATUS_PROBING) => Ok(!runtime_has_turn_in_flight(pool, runtime).await?),
+        Some(STATUS_PROBING) => Ok(!runtime_has_turn_in_flight(conn, runtime).await?),
         Some(_) => Ok(false),
     }
 }
@@ -86,7 +95,10 @@ pub(crate) async fn provider_needs_login(
     Ok(status.as_deref() == Some(STATUS_NEEDS_LOGIN))
 }
 
-async fn runtime_has_turn_in_flight(pool: &SqlitePool, runtime: &str) -> CommandResult<bool> {
+async fn runtime_has_turn_in_flight(
+    conn: &mut SqliteConnection,
+    runtime: &str,
+) -> CommandResult<bool> {
     sqlx::query_scalar(
         r#"
         select exists(
@@ -107,7 +119,7 @@ async fn runtime_has_turn_in_flight(pool: &SqlitePool, runtime: &str) -> Command
         "#,
     )
     .bind(runtime)
-    .fetch_one(pool)
+    .fetch_one(&mut *conn)
     .await
     .map_err(to_string)
 }

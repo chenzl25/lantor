@@ -1,6 +1,7 @@
 use super::{
-    build_steer_followup_prompt, create_agent_inbox_item, ensure_agent_inbox_wake_work_item,
-    inbox_wake_context, inbox_wake_context_with_wiki, AgentInboxItemInput, InboxWakeItem,
+    build_steer_followup_prompt, create_agent_inbox_item, enqueue_agent_work_if_available,
+    ensure_agent_inbox_wake_work_item, inbox_wake_context, inbox_wake_context_with_wiki,
+    AgentInboxItemInput, InboxWakeItem,
 };
 use crate::channels::open_dm_with_agent_in_pool;
 use crate::context_tool::short_id;
@@ -8,7 +9,9 @@ use crate::message_store::send_owner_message_in_pool;
 use crate::models::AttachmentUpload;
 use crate::prompts::WORK_ITEM_FINISH_PROMPT;
 use crate::runtime::surface::render_surface_context;
-use crate::test_support::{drop_test_schema, insert_test_agent, insert_test_channel, test_pool};
+use crate::test_support::{
+    drop_test_schema, insert_test_agent, insert_test_channel, test_pool, test_pool_with_connections,
+};
 use crate::ui_notifications::reconcile_work_item_change;
 use chrono::Utc;
 use serde_json::json;
@@ -584,6 +587,136 @@ async fn inbox_wake_batches_unread_items_for_same_thread() {
         .await
         .map_err(|err| err.to_string())?;
         assert_eq!(archived, 2);
+        Ok(())
+    }
+    .await;
+    drop_test_schema(pool, schema).await;
+    assert!(result.is_ok(), "{:?}", result.err());
+}
+
+#[tokio::test]
+async fn concurrent_enqueue_for_idle_codex_agent_schedules_only_one_start() {
+    let Some((pool, schema)) = test_pool_with_connections(4).await else {
+        return;
+    };
+    let result: Result<(), String> = async {
+        let agent_id = insert_test_agent(&pool, "codex-idle-race").await?;
+        let channel_a = insert_test_channel(&pool, "codex-race-a").await?;
+        let channel_b = insert_test_channel(&pool, "codex-race-b").await?;
+        let item_a: Uuid = sqlx::query_scalar(
+            r#"
+            insert into agent_work_items (agent_id, channel_id, title, context, status)
+            values ($1, $2, 'item A', 'item A', 'queued')
+            returning id
+            "#,
+        )
+        .bind(agent_id)
+        .bind(channel_a)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        let item_b: Uuid = sqlx::query_scalar(
+            r#"
+            insert into agent_work_items (agent_id, channel_id, title, context, status)
+            values ($1, $2, 'item B', 'item B', 'queued')
+            returning id
+            "#,
+        )
+        .bind(agent_id)
+        .bind(channel_b)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+
+        let (res_a, res_b) = tokio::join!(
+            enqueue_agent_work_if_available(&pool, agent_id, item_a),
+            enqueue_agent_work_if_available(&pool, agent_id, item_b),
+        );
+        let scheduled_count = usize::from(res_a?) + usize::from(res_b?);
+        assert_eq!(scheduled_count, 1);
+
+        let start_commands: i64 = sqlx::query_scalar(
+            r#"
+            select count(*)
+            from supervisor_commands
+            where agent_id = $1
+              and command_type = 'start_agent'
+              and status in ('pending', 'running')
+            "#,
+        )
+        .bind(agent_id)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        assert_eq!(start_commands, 1);
+        Ok(())
+    }
+    .await;
+    drop_test_schema(pool, schema).await;
+    assert!(result.is_ok(), "{:?}", result.err());
+}
+
+#[tokio::test]
+async fn enqueue_still_allows_codex_steer_while_run_is_active() {
+    let Some((pool, schema)) = test_pool().await else {
+        return;
+    };
+    let result: Result<(), String> = async {
+        let agent_id = insert_test_agent(&pool, "codex-active-steer").await?;
+        let channel_id = insert_test_channel(&pool, "codex-steer-ch").await?;
+        let first_item: Uuid = sqlx::query_scalar(
+            r#"
+            insert into agent_work_items (agent_id, channel_id, title, context, status)
+            values ($1, $2, 'running item', 'running item', 'running')
+            returning id
+            "#,
+        )
+        .bind(agent_id)
+        .bind(channel_id)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        sqlx::query(
+            r#"
+            insert into agent_runs (agent_id, work_item_id, command, status)
+            values ($1, $2, 'codex', 'running')
+            "#,
+        )
+        .bind(agent_id)
+        .bind(first_item)
+        .execute(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        let second_item: Uuid = sqlx::query_scalar(
+            r#"
+            insert into agent_work_items (agent_id, channel_id, title, context, status)
+            values ($1, $2, 'followup item', 'followup item', 'queued')
+            returning id
+            "#,
+        )
+        .bind(agent_id)
+        .bind(channel_id)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+
+        assert!(enqueue_agent_work_if_available(&pool, agent_id, second_item).await?);
+        let start_commands: i64 = sqlx::query_scalar(
+            r#"
+            select count(*)
+            from supervisor_commands
+            where agent_id = $1
+              and command_type = 'start_agent'
+              and work_item_id = $2
+              and status = 'pending'
+            "#,
+        )
+        .bind(agent_id)
+        .bind(second_item)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        assert_eq!(start_commands, 1);
         Ok(())
     }
     .await;

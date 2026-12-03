@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use sqlx::{sqlite::SqliteRow, Row, Sqlite, SqlitePool, Transaction};
+use sqlx::{sqlite::SqliteRow, Row, Sqlite, SqliteConnection, SqlitePool, Transaction};
 use uuid::Uuid;
 
 use crate::ui_notifications::{
@@ -819,13 +819,13 @@ pub(crate) async fn agent_runtime(
 const FAILED_START_COOLDOWN_SECS: i64 = 60;
 
 /// True while an agent flagged `error` had a launch failure within the cooldown.
-pub(crate) async fn agent_start_cooldown_active(
-    pool: &SqlitePool,
+async fn agent_start_cooldown_active_on_conn(
+    conn: &mut SqliteConnection,
     agent_id: Uuid,
 ) -> CommandResult<bool> {
     let Some(row) = sqlx::query("select handle, status from agents where id = $1")
         .bind(agent_id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *conn)
         .await
         .map_err(to_string)?
     else {
@@ -850,7 +850,7 @@ pub(crate) async fn agent_start_cooldown_active(
     .bind(agent_id)
     .bind(handle)
     .bind(format!("-{FAILED_START_COOLDOWN_SECS} seconds"))
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(to_string)?;
     Ok(recent_failure.is_some())
@@ -859,7 +859,7 @@ pub(crate) async fn agent_start_cooldown_active(
 /// Whether a running (not stopping) run of the agent answers the same channel
 /// and thread as `work_item_id`.
 async fn active_run_shares_surface(
-    pool: &SqlitePool,
+    conn: &mut SqliteConnection,
     agent_id: Uuid,
     work_item_id: Uuid,
 ) -> CommandResult<bool> {
@@ -880,13 +880,13 @@ async fn active_run_shares_surface(
     )
     .bind(agent_id)
     .bind(work_item_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(to_string)?;
     Ok(shared.is_some())
 }
 
-async fn agent_has_active_run(pool: &SqlitePool, agent_id: Uuid) -> CommandResult<bool> {
+async fn agent_has_active_run(conn: &mut SqliteConnection, agent_id: Uuid) -> CommandResult<bool> {
     let active_run: Option<Uuid> = sqlx::query_scalar(
         r#"
         select id
@@ -898,18 +898,18 @@ async fn agent_has_active_run(pool: &SqlitePool, agent_id: Uuid) -> CommandResul
         "#,
     )
     .bind(agent_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(to_string)?;
 
     Ok(active_run.is_some())
 }
 
-pub(crate) async fn agent_has_active_or_pending_start(
-    pool: &SqlitePool,
+async fn agent_has_active_or_pending_start_on_conn(
+    conn: &mut SqliteConnection,
     agent_id: Uuid,
 ) -> CommandResult<bool> {
-    if agent_has_active_run(pool, agent_id).await? {
+    if agent_has_active_run(conn, agent_id).await? {
         return Ok(true);
     }
 
@@ -924,11 +924,19 @@ pub(crate) async fn agent_has_active_or_pending_start(
         "#,
     )
     .bind(agent_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(to_string)?;
 
     Ok(pending_start.is_some())
+}
+
+pub(crate) async fn agent_has_active_or_pending_start(
+    pool: &SqlitePool,
+    agent_id: Uuid,
+) -> CommandResult<bool> {
+    let mut conn = pool.acquire().await.map_err(to_string)?;
+    agent_has_active_or_pending_start_on_conn(&mut conn, agent_id).await
 }
 
 pub(crate) async fn enqueue_agent_work_if_available(
@@ -936,33 +944,52 @@ pub(crate) async fn enqueue_agent_work_if_available(
     agent_id: Uuid,
     work_item_id: Uuid,
 ) -> CommandResult<bool> {
+    // Acquire SQLite's write lock before checking active runs and pending start
+    // commands so concurrent dispatchers cannot enqueue two start commands for
+    // the same idle agent.
+    let mut transaction = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(to_string)?;
+
     let status: Option<String> =
         sqlx::query_scalar("select status from agent_work_items where id = $1 and agent_id = $2")
             .bind(work_item_id)
             .bind(agent_id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *transaction)
             .await
             .map_err(to_string)?;
     if status.as_deref() != Some("queued") {
+        transaction.rollback().await.map_err(to_string)?;
         return Ok(false);
     }
-    if agent_start_cooldown_active(pool, agent_id).await? {
+    if agent_start_cooldown_active_on_conn(&mut transaction, agent_id).await? {
+        transaction.rollback().await.map_err(to_string)?;
         return Ok(false);
     }
-    let runtime = agent_runtime(pool, agent_id).await?;
+    let runtime: Option<String> = sqlx::query_scalar("select runtime from agents where id = $1")
+        .bind(agent_id)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(to_string)?;
     let is_codex = runtime
         .as_deref()
         .is_some_and(|runtime| runtime.eq_ignore_ascii_case("codex"));
     let is_claude = runtime
         .as_deref()
         .is_some_and(|runtime| runtime.eq_ignore_ascii_case("claude"));
-    let has_active_run = agent_has_active_run(pool, agent_id).await?;
+    let has_active_run = agent_has_active_run(&mut transaction, agent_id).await?;
     // Codex decides per start whether to steer; Claude only takes follow-ups
-    // for the surface its running turn is answering.
+    // for the surface its running turn is answering. When idle, no runtime may
+    // enqueue a second start command while one is already pending or running.
     let joins_active_turn = has_active_run
         && (is_codex
-            || (is_claude && active_run_shares_surface(pool, agent_id, work_item_id).await?));
-    if !is_codex && !joins_active_turn && agent_has_active_or_pending_start(pool, agent_id).await? {
+            || (is_claude
+                && active_run_shares_surface(&mut transaction, agent_id, work_item_id).await?));
+    if !joins_active_turn
+        && agent_has_active_or_pending_start_on_conn(&mut transaction, agent_id).await?
+    {
+        transaction.rollback().await.map_err(to_string)?;
         return Ok(false);
     }
 
@@ -977,20 +1004,25 @@ pub(crate) async fn enqueue_agent_work_if_available(
         "#,
     )
     .bind(work_item_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *transaction)
     .await
     .map_err(to_string)?;
     if pending_for_work.is_some() {
+        transaction.rollback().await.map_err(to_string)?;
         return Ok(true);
     }
     // While the provider login is broken the request waits in the queue.
     if !joins_active_turn
-        && !crate::provider_auth::provider_allows_start(pool, runtime.as_deref()).await?
+        && !crate::provider_auth::provider_allows_start_on_conn(
+            &mut transaction,
+            runtime.as_deref(),
+        )
+        .await?
     {
+        transaction.rollback().await.map_err(to_string)?;
         return Ok(false);
     }
 
-    let mut transaction = pool.begin().await.map_err(to_string)?;
     sqlx::query(
         r#"
         insert into supervisor_commands (command_type, agent_id, work_item_id)

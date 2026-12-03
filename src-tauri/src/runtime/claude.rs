@@ -33,8 +33,8 @@ use crate::runtime::{
         reconcile_streaming_agent_message, start_streaming_agent_text_block,
     },
     warm::{
-        reusable_runtime, wait_for_warm_process, warm_stderr_reader, WarmProvider, WarmRegistry,
-        WarmRuntime, WarmState,
+        wait_for_warm_process, warm_stderr_reader, WarmProvider, WarmRegistry, WarmRuntime,
+        WarmState,
     },
 };
 use crate::subscription_status::{
@@ -323,15 +323,11 @@ async fn get_or_spawn_warm_claude_runtime(
     agent_id: Uuid,
     config: ClaudeRuntimeConfig<'_>,
 ) -> CommandResult<Arc<WarmClaudeRuntime>> {
-    if let Some(runtime) =
-        reusable_runtime(pool, registry, agent_id, config.environment_variables).await?
-    {
-        return Ok(runtime);
-    }
-
-    let runtime = spawn_warm_claude_runtime(pool, registry.clone(), agent_id, config).await?;
-    registry.insert(agent_id, runtime.clone()).await;
-    Ok(runtime)
+    registry
+        .get_or_spawn(pool, agent_id, config.environment_variables, || {
+            spawn_warm_claude_runtime(pool, registry.clone(), agent_id, config)
+        })
+        .await
 }
 
 /// Common CLI flags/environment for warm turns and read-only tool discovery.

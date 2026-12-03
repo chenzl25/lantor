@@ -46,8 +46,8 @@ use crate::runtime::{
         reconcile_streaming_agent_message, start_streaming_agent_text_block,
     },
     warm::{
-        reusable_runtime, stop_idle_process, wait_for_warm_process, warm_stderr_reader,
-        WarmProvider, WarmRegistry, WarmRuntime, WarmState,
+        stop_idle_process, wait_for_warm_process, warm_stderr_reader, WarmProvider, WarmRegistry,
+        WarmRuntime, WarmState,
     },
 };
 use crate::ui_notifications::reconcile_work_item_change;
@@ -177,14 +177,11 @@ async fn get_or_spawn_warm_antigravity_runtime(
     agent_id: Uuid,
     config: AntigravityRuntimeConfig<'_>,
 ) -> CommandResult<Arc<WarmAntigravityRuntime>> {
-    if let Some(runtime) =
-        reusable_runtime(pool, registry, agent_id, config.environment_variables).await?
-    {
-        return Ok(runtime);
-    }
-    let runtime = spawn_warm_antigravity_runtime(pool, registry.clone(), agent_id, config).await?;
-    registry.insert(agent_id, runtime.clone()).await;
-    Ok(runtime)
+    registry
+        .get_or_spawn(pool, agent_id, config.environment_variables, || {
+            spawn_warm_antigravity_runtime(pool, registry.clone(), agent_id, config)
+        })
+        .await
 }
 
 /// The conversation an earlier process left, unless that process never got

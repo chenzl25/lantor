@@ -42,8 +42,8 @@ use crate::runtime::{
     },
     surface::{codex_active_turn_schedule_state, same_codex_surface, CodexActiveTurnScheduleState},
     warm::{
-        reusable_runtime, wait_for_warm_process, warm_stderr_reader, WarmProvider, WarmRegistry,
-        WarmRuntime, WarmState,
+        wait_for_warm_process, warm_stderr_reader, WarmProvider, WarmRegistry, WarmRuntime,
+        WarmState,
     },
 };
 use crate::subscription_status::{
@@ -291,24 +291,20 @@ async fn get_or_spawn_warm_codex_runtime(
     working_directory: &str,
     environment_variables: &str,
 ) -> CommandResult<Arc<WarmCodexRuntime>> {
-    if let Some(runtime) = reusable_runtime(pool, registry, agent_id, environment_variables).await?
-    {
-        return Ok(runtime);
-    }
-
-    let runtime = spawn_warm_codex_runtime(
-        pool,
-        registry.clone(),
-        agent_id,
-        handle,
-        model,
-        service_tier,
-        working_directory,
-        environment_variables,
-    )
-    .await?;
-    registry.insert(agent_id, runtime.clone()).await;
-    Ok(runtime)
+    registry
+        .get_or_spawn(pool, agent_id, environment_variables, || {
+            spawn_warm_codex_runtime(
+                pool,
+                registry.clone(),
+                agent_id,
+                handle,
+                model,
+                service_tier,
+                working_directory,
+                environment_variables,
+            )
+        })
+        .await
 }
 
 pub(super) fn app_server_command(
