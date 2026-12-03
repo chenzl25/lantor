@@ -347,10 +347,12 @@ async fn adopt_follow_up_turn(
     if failure.is_none() {
         let mut state = runtime.state.lock().await;
         if state.alive && state.active.is_none() {
-            state.last_activity = Instant::now();
+            let now = Instant::now();
+            state.last_activity = now;
             state.active = Some(ClaudeActiveTurn {
                 run_id,
-                started_at: Instant::now(),
+                started_at: now,
+                last_event_at: now,
                 first_delta_at: None,
                 work_item_id: Some(steer.work_item_id),
                 channel_id: steer.channel_id,

@@ -179,6 +179,9 @@ impl WarmState for WarmClaudeState {
 struct ClaudeActiveTurn {
     run_id: Uuid,
     started_at: Instant,
+    // Bumped on every Claude stdout line while this turn is active so the
+    // reaper can recover a wedged process that never emits a `result` event.
+    last_event_at: Instant,
     first_delta_at: Option<Instant>,
     work_item_id: Option<Uuid>,
     channel_id: Option<Uuid>,
@@ -501,13 +504,14 @@ async fn spawn_warm_claude_runtime(
     }
     tokio::spawn(wait_for_warm_process(
         pool.clone(),
-        registry,
+        registry.clone(),
         agent_id,
         runtime.clone(),
         child,
     ));
     tokio::spawn(claude_warm_idle_reaper(
         pool.clone(),
+        registry,
         agent_id,
         runtime.clone(),
     ));
@@ -727,10 +731,12 @@ pub(crate) async fn supervisor_start_claude_streaming_agent(
         } else if state.is_busy() {
             Err(CLAUDE_BUSY_BEFORE_TURN_START.to_owned())
         } else {
-            state.last_activity = Instant::now();
+            let now = Instant::now();
+            state.last_activity = now;
             state.active = Some(ClaudeActiveTurn {
                 run_id,
-                started_at: Instant::now(),
+                started_at: now,
+                last_event_at: now,
                 first_delta_at: None,
                 work_item_id,
                 channel_id,
@@ -945,13 +951,15 @@ async fn apply_claude_warm_stdout_line(
     line: &str,
 ) -> CommandResult<ClaudeLineFlow> {
     let active_run_id = {
-        runtime
-            .state
-            .lock()
-            .await
-            .active
-            .as_ref()
-            .map(|active| active.run_id)
+        let mut state = runtime.state.lock().await;
+        let now = Instant::now();
+        state.last_activity = now;
+        if let Some(active) = state.active.as_mut() {
+            active.last_event_at = now;
+            Some(active.run_id)
+        } else {
+            None
+        }
     };
     let value = serde_json::from_str::<Value>(line);
     let replayed_uuid = value
@@ -1227,6 +1235,7 @@ mod tests {
                 active: Some(ClaudeActiveTurn {
                     run_id,
                     started_at: Instant::now(),
+                    last_event_at: Instant::now(),
                     first_delta_at: None,
                     work_item_id: Some(work_item_id),
                     channel_id: Some(channel_id),

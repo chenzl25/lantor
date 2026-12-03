@@ -8,7 +8,7 @@
 //! rest: spawning and the handshake, the stdout protocol, turns, follow-ups
 //! and interrupts.
 
-use std::{collections::HashMap, future::Future, sync::Arc};
+use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
 
 use sqlx::{Sqlite, SqlitePool, Transaction};
 use tokio::{
@@ -26,6 +26,11 @@ use crate::app::{to_string, CommandResult};
 use crate::events::activity::{record_agent_activity, record_agent_activity_throttled};
 use crate::run_log::append_run_log;
 use crate::ui_notifications::notify_supervisor_wake;
+
+/// An in-flight warm turn that produces no provider stdout for this long is
+/// treated as wedged so it cannot strand its run and work item in `running`
+/// forever. Kept well above any realistic single silent tool or model step.
+pub(crate) const WARM_TURN_STALL_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
 /// What the shared code reads and writes in a provider's process state.
 pub(crate) trait WarmState: Send + 'static {
@@ -445,6 +450,46 @@ pub(crate) async fn stop_idle_process<P: WarmProvider>(
             .await;
         }
     }
+}
+
+/// Recovers a warm process whose active turn stopped emitting provider output:
+/// finishes the turn as failed, terminates the process group, marks the
+/// session failed, removes the runtime from the registry, and wakes the
+/// supervisor so queued work starts on a fresh process.
+pub(crate) async fn recover_stalled_warm_process<P: WarmProvider>(
+    pool: &SqlitePool,
+    registry: &WarmRegistry<P>,
+    agent_id: Uuid,
+    runtime: &Arc<WarmRuntime<P>>,
+    detail: String,
+) -> CommandResult<()> {
+    P::finish_turn_after_exit(pool, agent_id, runtime, detail.clone()).await;
+    if let Some(pid) = runtime.pid {
+        if let Err(err) = terminate_process_group(pid).await {
+            let _ = record_agent_activity(
+                pool,
+                Some(agent_id),
+                None,
+                "run_error",
+                format!("{} stalled turn stop failed", P::PROCESS_TITLE),
+                err,
+            )
+            .await;
+        }
+    }
+    let _ = set_session_status(pool, agent_id, runtime, "failed").await;
+    registry.remove_if_same(agent_id, runtime).await;
+    record_agent_activity(
+        pool,
+        Some(agent_id),
+        None,
+        "run_error",
+        format!("{} stalled turn recovered", P::PROCESS_TITLE),
+        detail,
+    )
+    .await?;
+    let _ = notify_supervisor_wake(pool).await;
+    Ok(())
 }
 
 /// Sets the status of the process's session row.
