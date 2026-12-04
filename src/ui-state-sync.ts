@@ -1,4 +1,4 @@
-import type { Bootstrap } from "./types";
+import type { Bootstrap, ThreadActivity } from "./types";
 import { removeChannelsFromBootstrap, savedMessagesWithState, type SnapshotOptimisticState } from "./state-sync";
 
 export type UiStateScope = "owner_profile" | "channels" | "channel_members" | "thread_activities"
@@ -6,6 +6,48 @@ export type UiStateScope = "owner_profile" | "channels" | "channel_members" | "t
   | "tasks" | "decisions" | "reminders" | "agent_runs" | "agent_work_items"
   | "agent_activities" | "supervisor" | "launch_agent";
 export type UiStatePatch = Partial<Pick<Bootstrap, UiStateScope>>;
+export type UiStatePatchOptions = {
+  threadActivitiesChannelId?: string;
+};
+
+export function shallowEqualRecord<T>(current: Record<string, T>, next: Record<string, T>): boolean {
+  if (current === next) return true;
+  const currentKeys = Object.keys(current);
+  const nextKeys = Object.keys(next);
+  if (currentKeys.length !== nextKeys.length) return false;
+  for (const key of currentKeys) {
+    if (!Object.prototype.hasOwnProperty.call(next, key) || current[key] !== next[key]) return false;
+  }
+  return true;
+}
+
+export function reconcileShallowRecord<T>(current: Record<string, T>, next: Record<string, T>): Record<string, T> {
+  return shallowEqualRecord(current, next) ? current : next;
+}
+
+export function buildThreadUnreadCounts(activities: readonly ThreadActivity[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const activity of activities) {
+    if (activity.unread_count > 0) counts[activity.thread_root_id] = activity.unread_count;
+  }
+  return counts;
+}
+
+function mergeScopedThreadActivities(
+  current: readonly ThreadActivity[],
+  incoming: readonly ThreadActivity[],
+  channelId: string,
+): ThreadActivity[] {
+  const replacedChannelIds = new Set<string>([channelId]);
+  for (const activity of incoming) replacedChannelIds.add(activity.channel_id);
+  const merged = current.filter((activity) => !replacedChannelIds.has(activity.channel_id));
+  merged.push(...incoming);
+  merged.sort((left, right) => {
+    const timeDiff = right.latest_activity_at.localeCompare(left.latest_activity_at);
+    return timeDiff !== 0 ? timeDiff : right.thread_root_id.localeCompare(left.thread_root_id);
+  });
+  return merged;
+}
 
 // A refresh event invalidates these collections, not the entire workspace.
 // Unknown protocol events and expired replay cursors deliberately recover with a snapshot.
@@ -38,8 +80,18 @@ export function scopesForRefresh(reason?: string): UiStateScope[] | null {
   return null;
 }
 
-export function applyUiStatePatch(current: Bootstrap, patch: UiStatePatch, optimistic: SnapshotOptimisticState): Bootstrap {
-  let next = { ...current, ...patch };
+export function applyUiStatePatch(
+  current: Bootstrap,
+  patch: UiStatePatch,
+  optimistic: SnapshotOptimisticState,
+  options?: UiStatePatchOptions,
+): Bootstrap {
+  const nextThreadActivities = patch.thread_activities && options?.threadActivitiesChannelId
+    ? mergeScopedThreadActivities(current.thread_activities, patch.thread_activities, options.threadActivitiesChannelId)
+    : patch.thread_activities;
+  let next = nextThreadActivities
+    ? { ...current, ...patch, thread_activities: nextThreadActivities }
+    : { ...current, ...patch };
   if (patch.channels) {
     const persisted = new Set(patch.channels.map((channel) => channel.id));
     const removed = new Set(current.channels.filter((channel) => !persisted.has(channel.id)

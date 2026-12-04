@@ -1400,7 +1400,7 @@ async fn api_load_ui_state(
     Json(request): Json<crate::ui_state::UiStateRequest>,
 ) -> Result<impl IntoResponse, Response> {
     let desktop = is_desktop_request(&headers);
-    crate::ui_state::load_ui_state_in_pool(&state.pool, request.scopes)
+    crate::ui_state::load_ui_state_request_in_pool(&state.pool, request)
         .await
         .map(|mut patch| {
             if !desktop {

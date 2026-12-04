@@ -34,7 +34,14 @@ import {
 } from "./apiClient";
 import { githubInboxUnreadCount } from "./github-inbox";
 import type { ApiArgsTuple, ApiCommand, ApiResult } from "./api-contract";
-import { applyUiStatePatch, scopesForRefresh, type UiStateScope } from "./ui-state-sync";
+import {
+  applyUiStatePatch,
+  buildThreadUnreadCounts,
+  reconcileShallowRecord,
+  scopesForRefresh,
+  type UiStatePatchOptions,
+  type UiStateScope,
+} from "./ui-state-sync";
 import { streamingMessages, type StreamingMessageSnapshot } from "./streaming-message-store";
 import { mergeHydratedRows, mergeThreadActivities } from "./bootstrap-hydration";
 import { eventRetryDelay, type EventSubscription } from "./web-event-stream";
@@ -1035,6 +1042,7 @@ function App() {
   const agentDetailRequestsRef = useRef(new Map<string, Promise<ApiResult<"load_agent_detail">>>());
   const backendSubscriptionRef = useRef<EventSubscription | null>(null);
   const uiStateScopesRef = useRef(new Set<UiStateScope>());
+  const uiStateThreadActivitiesChannelRef = useRef<string | null | undefined>(undefined);
   const uiStateLoadingScopesRef = useRef(new Set<UiStateScope>());
   const uiStateVersionsRef = useRef(new Map<UiStateScope, number>());
   const uiStatePromiseRef = useRef<Promise<void> | null>(null);
@@ -1394,10 +1402,20 @@ function App() {
     }, UI_REFRESH_DEBOUNCE_MS);
   }
 
-  function queueUiState(scopes: UiStateScope[]) {
+  function queueUiState(scopes: UiStateScope[], options?: UiStatePatchOptions) {
     for (const scope of scopes) {
       uiStateScopesRef.current.add(scope);
       uiStateVersionsRef.current.set(scope, (uiStateVersionsRef.current.get(scope) ?? 0) + 1);
+    }
+    if (scopes.includes("thread_activities")) {
+      const requestedChannel = options?.threadActivitiesChannelId ?? null;
+      const pendingChannel = uiStateThreadActivitiesChannelRef.current;
+      if (pendingChannel === undefined) {
+        uiStateThreadActivitiesChannelRef.current = requestedChannel;
+      } else if (pendingChannel !== requestedChannel) {
+        // Multiple channels (or a full invalidation) coalesced: reload all channels.
+        uiStateThreadActivitiesChannelRef.current = null;
+      }
     }
   }
 
@@ -1409,15 +1427,27 @@ function App() {
         uiStateLastStartedRef.current = performance.now();
         const scopes = Array.from(uiStateScopesRef.current);
         uiStateScopesRef.current.clear();
+        const threadActivitiesChannelId = scopes.includes("thread_activities")
+          ? (uiStateThreadActivitiesChannelRef.current ?? undefined)
+          : undefined;
+        if (scopes.includes("thread_activities")) {
+          uiStateThreadActivitiesChannelRef.current = undefined;
+        }
         const versions = new Map(uiStateVersionsRef.current);
         uiStateLoadingScopesRef.current = new Set(scopes);
         let patch;
         try {
-          patch = await apiInvoke("load_ui_state", { scopes });
+          patch = await apiInvoke(
+            "load_ui_state",
+            threadActivitiesChannelId ? { scopes, threadActivitiesChannelId } : { scopes },
+          );
         } catch (err) {
           failed = true;
           // Retain failed invalidations for the next foreground/periodic retry.
           for (const scope of scopes) uiStateScopesRef.current.add(scope);
+          if (scopes.includes("thread_activities")) {
+            uiStateThreadActivitiesChannelRef.current = null;
+          }
           throw err;
         } finally {
           uiStateLoadingScopesRef.current.clear();
@@ -1431,7 +1461,8 @@ function App() {
           removedChannelIds: new Set(optimisticRemovedChannelsRef.current),
           savedToggles: new Map(pendingSavedToggleOverridesRef.current),
         };
-        setData((current) => current ? applyUiStatePatch(current, patch, optimistic) : current);
+        const patchOptions = threadActivitiesChannelId ? { threadActivitiesChannelId } : undefined;
+        setData((current) => current ? applyUiStatePatch(current, patch, optimistic, patchOptions) : current);
         if (patch.channels) {
           const channels = patch.channels;
           for (const channel of channels) optimisticChannelsRef.current.delete(channel.id);
@@ -1461,8 +1492,8 @@ function App() {
     if (uiStateScopesRef.current.size > 0) await flushUiState();
   }
 
-  function requestUiState(scopes: UiStateScope[]) {
-    queueUiState(scopes);
+  function requestUiState(scopes: UiStateScope[], options?: UiStatePatchOptions) {
+    queueUiState(scopes, options);
     scheduleUiState();
   }
 
@@ -1648,7 +1679,11 @@ function App() {
     void (prefetched?.page ?? apiInvoke("load_thread_page", request)).then((page) => {
       if (cancelled) return;
       applyThreadPage(threadId, page, baseline);
-      requestUiState(["thread_activities", "read_inbox_items", "dismissed_inbox_items"]);
+      const threadChannelId = page.messages[0]?.channel_id ?? activeChannelId;
+      requestUiState(
+        ["thread_activities", "read_inbox_items", "dismissed_inbox_items"],
+        threadChannelId ? { threadActivitiesChannelId: threadChannelId } : undefined,
+      );
     }).catch((err) => {
       if (!cancelled) setAppError(errorMessage(err, "Couldn’t load thread"));
     }).finally(() => {
@@ -2178,7 +2213,15 @@ function App() {
           // would race with deltas on the same message id.
           applyMessageUpsert(event.message);
           if (event.message.delivery_state !== "streaming") {
-            requestUiState(["channels", "thread_activities", ...(event.message.is_task ? ["tasks" as const] : [])]);
+            const scopes: UiStateScope[] = ["channels"];
+            if (event.message.thread_root_id) scopes.push("thread_activities");
+            if (event.message.is_task) scopes.push("tasks");
+            requestUiState(
+              scopes,
+              event.message.thread_root_id
+                ? { threadActivitiesChannelId: event.message.channel_id }
+                : undefined,
+            );
           }
           continue;
         }
@@ -2770,20 +2813,18 @@ function App() {
   }, [showImageThumbnails]);
 
   useEffect(() => {
-    setDismissedActivityFeedItems(data?.dismissed_inbox_items ?? {});
+    const next = data?.dismissed_inbox_items ?? {};
+    setDismissedActivityFeedItems((current) => reconcileShallowRecord(current, next));
   }, [data?.dismissed_inbox_items]);
 
   useEffect(() => {
-    setReadActivityFeedItems(data?.read_inbox_items ?? {});
+    const next = data?.read_inbox_items ?? {};
+    setReadActivityFeedItems((current) => reconcileShallowRecord(current, next));
   }, [data?.read_inbox_items]);
 
   useEffect(() => {
-    const unreadCounts = Object.fromEntries(
-      (data?.thread_activities ?? [])
-        .filter((activity) => activity.unread_count > 0)
-        .map((activity) => [activity.thread_root_id, activity.unread_count]),
-    );
-    setThreadUnreadCounts(unreadCounts);
+    const next = buildThreadUnreadCounts(data?.thread_activities ?? []);
+    setThreadUnreadCounts((current) => reconcileShallowRecord(current, next));
   }, [data?.thread_activities]);
 
   function adjustChatTextSize(delta: number) {

@@ -254,6 +254,7 @@ pub(crate) async fn load_channel_thread_activities(
                 substr(hex(root.id), 21, 12)
               )
             where root.thread_root_id is null
+              and ($1 is null or root.channel_id = $1)
         ),
         totals as (
         select
@@ -289,6 +290,7 @@ pub(crate) async fn load_channel_thread_activities(
         join visible_thread_replies reply on reply.thread_root_id = root.id
         left join thread_read_markers read_marker on read_marker.thread_root_id = root.id
         where root.thread_root_id is null
+          and ($1 is null or root.channel_id = $1)
         group by root.id, root.channel_id
         ),
         thread_participants as (

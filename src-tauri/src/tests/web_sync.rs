@@ -200,3 +200,64 @@ async fn client_message_ids_match_responses_replay_and_thread_history() {
     assert_eq!(replay["events"], json!([]));
     drop_test_schema(pool, path).await;
 }
+
+#[tokio::test]
+async fn load_ui_state_can_scope_thread_activities_to_a_single_channel() {
+    let (pool, path) = test_pool().await.expect("SQLite fixture");
+    let channel_a = insert_test_channel(&pool, "scoped-ta-a").await.unwrap();
+    let channel_b = insert_test_channel(&pool, "scoped-ta-b").await.unwrap();
+    let app = web_router(
+        Arc::new(WebState {
+            pool: pool.clone(),
+            db_url: "synthetic".into(),
+        }),
+        PathBuf::from("/nonexistent"),
+    );
+
+    let root_a = post(
+        &app,
+        "send_message",
+        json!({"channelId": channel_a, "body": "Root A", "asTask": false}),
+    )
+    .await;
+    post(
+        &app,
+        "send_message",
+        json!({"channelId": channel_a, "threadRootId": root_a["id"], "body": "Reply A", "asTask": false}),
+    )
+    .await;
+
+    let root_b = post(
+        &app,
+        "send_message",
+        json!({"channelId": channel_b, "body": "Root B", "asTask": false}),
+    )
+    .await;
+    post(
+        &app,
+        "send_message",
+        json!({"channelId": channel_b, "threadRootId": root_b["id"], "body": "Reply B", "asTask": false}),
+    )
+    .await;
+
+    let scoped = post(
+        &app,
+        "load_ui_state",
+        json!({"scopes": ["thread_activities"], "threadActivitiesChannelId": channel_a}),
+    )
+    .await;
+    let scoped_rows = scoped["thread_activities"].as_array().unwrap();
+    assert_eq!(scoped_rows.len(), 1);
+    assert_eq!(scoped_rows[0]["channel_id"], channel_a.to_string());
+    assert_eq!(scoped_rows[0]["thread_root_id"], root_a["id"]);
+
+    let all = post(
+        &app,
+        "load_ui_state",
+        json!({"scopes": ["thread_activities"]}),
+    )
+    .await;
+    assert_eq!(all["thread_activities"].as_array().unwrap().len(), 2);
+
+    drop_test_schema(pool, path).await;
+}
