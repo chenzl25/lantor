@@ -358,8 +358,23 @@ export async function subscribeBackendEvents(
   return subscribeWebEvents(handler, options, (cursor) => apiInvoke("replay_ui_events", { cursor }));
 }
 
+let desktopWebBaseUrl: string | null = null;
+
+/**
+ * Records the embedded loopback web server origin for Tauri desktop so inline
+ * image thumbnails can use the backend's resized `/api/attachments/:id?w=480`
+ * cache instead of decoding full-resolution originals on the WebView thread.
+ */
+export function setDesktopWebBaseUrl(url: string | null) {
+  const trimmed = url?.trim() ?? "";
+  desktopWebBaseUrl = trimmed ? trimmed.replace(/\/+$/, "") : null;
+}
+
 export function attachmentAssetUrl(storagePath: string, attachmentId: string, thumbnail = false) {
   if (isTauriRuntime()) {
+    if (thumbnail && desktopWebBaseUrl) {
+      return `${desktopWebBaseUrl}/api/attachments/${attachmentId}?w=480`;
+    }
     return convertFileSrc(storagePath);
   }
   return `/api/attachments/${attachmentId}${thumbnail ? "?w=480" : ""}`;

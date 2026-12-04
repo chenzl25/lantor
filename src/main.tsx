@@ -5,7 +5,9 @@ import { UI_ERROR_EVENT } from "./ui-notice";
 import { reportClientCrash, watchWindowErrors } from "./crash-report";
 import {
   Component,
+  lazy,
   Profiler,
+  Suspense,
   type CSSProperties,
   type ErrorInfo,
   type ProfilerOnRenderCallback,
@@ -30,6 +32,7 @@ import {
   isTauriRuntime,
   openExternalUrl,
   sendMessage,
+  setDesktopWebBaseUrl,
   subscribeBackendEvents,
 } from "./apiClient";
 import { githubInboxUnreadCount } from "./github-inbox";
@@ -63,7 +66,6 @@ import {
   type HistoryMode,
   type NavigationAction,
 } from "./navigation";
-import { AgentDetailDrawer } from "./components/AgentDetailDrawer";
 import type { AgentPerformance } from "./components/AgentDetailDrawer";
 import { AgentFormModal } from "./components/AgentFormModal";
 import { randomDylanAvatarSpec } from "./avatar-utils";
@@ -73,18 +75,30 @@ import { ConfirmModal } from "./components/ConfirmModal";
 import { Conversation } from "./components/Conversation";
 import { CreateChannelModal } from "./components/CreateChannelModal";
 import { buildActivityFeedItems } from "./activity-feed";
-import { ActivityFeedModal } from "./components/ActivityFeedModal";
-import { ArtifactReader } from "./components/ArtifactReader";
 import { OwnerProfileModal, ownerProfileToForm, type OwnerProfileForm } from "./components/OwnerProfileModal";
 import { DEFAULT_WATCHED_APPS } from "./components/AgentTools";
 import { SavedMessagesModal } from "./components/SavedMessagesModal";
 import { NeedsYouModal } from "./components/NeedsYouModal";
-import { GithubInboxModal } from "./components/GithubInboxModal";
+
+const AgentDetailDrawer = lazy(() =>
+  import("./components/AgentDetailDrawer").then((module) => ({ default: module.AgentDetailDrawer })),
+);
+const ActivityFeedModal = lazy(() =>
+  import("./components/ActivityFeedModal").then((module) => ({ default: module.ActivityFeedModal })),
+);
+const ArtifactReader = lazy(() =>
+  import("./components/ArtifactReader").then((module) => ({ default: module.ArtifactReader })),
+);
+const GithubInboxModal = lazy(() =>
+  import("./components/GithubInboxModal").then((module) => ({ default: module.GithubInboxModal })),
+);
+const SearchModal = lazy(() =>
+  import("./components/SearchModal").then((module) => ({ default: module.SearchModal })),
+);
 import { DecisionStore, DecisionStoreContext, deriveNeedsYou } from "./decisions";
 import { CliVersionStore, CliVersionStoreContext } from "./cli-versions";
 import { AgentContextStore, AgentContextStoreContext, latestContextTokens } from "./agent-context";
 import { isPushTarget, OPEN_TARGET_MESSAGE, parseOpenTargetHash, setAppBadge, syncPushSubscription, type PushTarget } from "./web-push";
-import { SearchModal } from "./components/SearchModal";
 import { SettingsModal, type ChatTextSize, type FontPreset, type ThemePreference } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { ThreadPanel } from "./components/ThreadPanel";
@@ -1254,6 +1268,7 @@ function App() {
     const { payload, measurement } = perf
       ? await apiInvokeMeasured("bootstrap", bootstrapArgs)
       : { payload: await apiInvoke("bootstrap", bootstrapArgs), measurement: null };
+    setDesktopWebBaseUrl(payload.web_base_url ?? null);
     if (
       uiEventCursorRef.current === null
       && Number.isSafeInteger(payload.ui_event_cursor)
@@ -5663,78 +5678,98 @@ function App() {
         }}
         onResizeStart={startSidebarResize}
       />
-      <SearchModal
-        open={showSearchModal}
-        mobileNavigation={mobileBottomNavigation}
-        loading={messageSearchLoading}
-        query={searchQuery}
-        scope={searchScope}
-        timeRange={searchTimeRange}
-        results={searchResults}
-        agents={data.agents}
-        ownerProfile={data.owner_profile}
-        onQueryChange={setSearchQuery}
-        onScopeChange={setSearchScope}
-        onTimeRangeChange={setSearchTimeRange}
-        onOpenResult={openSearchResult}
-        onClear={() => setSearchQuery("")}
-        onClose={() => closeAppModal("search", () => dismissAppModal("search"))}
-      />
+      {showSearchModal && (
+        <Suspense fallback={null}>
+          <SearchModal
+            open={showSearchModal}
+            mobileNavigation={mobileBottomNavigation}
+            loading={messageSearchLoading}
+            query={searchQuery}
+            scope={searchScope}
+            timeRange={searchTimeRange}
+            results={searchResults}
+            agents={data.agents}
+            ownerProfile={data.owner_profile}
+            onQueryChange={setSearchQuery}
+            onScopeChange={setSearchScope}
+            onTimeRangeChange={setSearchTimeRange}
+            onOpenResult={openSearchResult}
+            onClear={() => setSearchQuery("")}
+            onClose={() => closeAppModal("search", () => dismissAppModal("search"))}
+          />
+        </Suspense>
+      )}
 
-      <ActivityFeedModal
-        open={showActivityFeedModal}
-        mobileNavigation={mobileBottomNavigation}
-        items={activityFeedItems}
-        snapshotVersion={activityFeedSnapshotVersion}
-        agents={data.agents}
-        ownerProfile={data.owner_profile}
-        onOpenItem={openActivityFeedItem}
-        onMarkItemRead={markActivityFeedItemRead}
-        onDismissItem={dismissActivityFeedItem}
-        onDismissItems={dismissActivityFeedItems}
-        onMarkAllRead={markAllActivityFeedRead}
-        onClose={() => closeAppModal("activity", () => dismissAppModal("activity"))}
-      />
+      {showActivityFeedModal && (
+        <Suspense fallback={null}>
+          <ActivityFeedModal
+            open={showActivityFeedModal}
+            mobileNavigation={mobileBottomNavigation}
+            items={activityFeedItems}
+            snapshotVersion={activityFeedSnapshotVersion}
+            agents={data.agents}
+            ownerProfile={data.owner_profile}
+            onOpenItem={openActivityFeedItem}
+            onMarkItemRead={markActivityFeedItemRead}
+            onDismissItem={dismissActivityFeedItem}
+            onDismissItems={dismissActivityFeedItems}
+            onMarkAllRead={markAllActivityFeedRead}
+            onClose={() => closeAppModal("activity", () => dismissAppModal("activity"))}
+          />
+        </Suspense>
+      )}
 
-      <SavedMessagesModal
-        open={showSavedModal}
-        mobileNavigation={mobileBottomNavigation}
-        items={data.saved_messages}
-        agents={data.agents}
-        ownerProfile={data.owner_profile}
-        onOpenItem={openSavedMessage}
-        onUnsaveItem={unsaveSavedMessage}
-        onClose={() => closeAppModal("saved", () => dismissAppModal("saved"))}
-      />
+      {showSavedModal && (
+        <SavedMessagesModal
+          open={showSavedModal}
+          mobileNavigation={mobileBottomNavigation}
+          items={data.saved_messages}
+          agents={data.agents}
+          ownerProfile={data.owner_profile}
+          onOpenItem={openSavedMessage}
+          onUnsaveItem={unsaveSavedMessage}
+          onClose={() => closeAppModal("saved", () => dismissAppModal("saved"))}
+        />
+      )}
 
-      <GithubInboxModal
-        open={showGithubInboxModal}
-        mobileNavigation={mobileBottomNavigation}
-        inbox={data.github_inbox}
-        channels={data.channels}
-        reviewAgents={channelTaskAgents}
-        onRefresh={refreshGithubInbox}
-        onMarkRead={markGithubInboxRead}
-        onMarkDone={markGithubInboxDone}
-        onOpenUrl={openGithubUrl}
-        onOpenThread={openGithubInboxThread}
-        onOpenChannel={openGithubInboxChannel}
-        onCreateReviewTask={createGithubInboxReviewTask}
-        onClose={() => closeAppModal("github", () => dismissAppModal("github"))}
-      />
+      {showGithubInboxModal && (
+        <Suspense fallback={null}>
+          <GithubInboxModal
+            open={showGithubInboxModal}
+            mobileNavigation={mobileBottomNavigation}
+            inbox={data.github_inbox}
+            channels={data.channels}
+            reviewAgents={channelTaskAgents}
+            onRefresh={refreshGithubInbox}
+            onMarkRead={markGithubInboxRead}
+            onMarkDone={markGithubInboxDone}
+            onOpenUrl={openGithubUrl}
+            onOpenThread={openGithubInboxThread}
+            onOpenChannel={openGithubInboxChannel}
+            onCreateReviewTask={createGithubInboxReviewTask}
+            onClose={() => closeAppModal("github", () => dismissAppModal("github"))}
+          />
+        </Suspense>
+      )}
 
-      <NeedsYouModal
-        open={showNeedsYouModal}
-        mobileNavigation={mobileBottomNavigation}
-        needsYou={needsYou}
-        agents={data.agents}
-        onOpenDecision={openDecision}
-        onOpenTask={openNeedsYouTask}
-        onMarkTaskDone={(task) => updateTaskStatus(task, "done")}
-        onClose={() => closeAppModal("needs", () => dismissAppModal("needs"))}
-      />
+      {showNeedsYouModal && (
+        <NeedsYouModal
+          open={showNeedsYouModal}
+          mobileNavigation={mobileBottomNavigation}
+          needsYou={needsYou}
+          agents={data.agents}
+          onOpenDecision={openDecision}
+          onOpenTask={openNeedsYouTask}
+          onMarkTaskDone={(task) => updateTaskStatus(task, "done")}
+          onClose={() => closeAppModal("needs", () => dismissAppModal("needs"))}
+        />
+      )}
 
-      <ArtifactReader artifact={artifactViewer} onClose={closeArtifactViewer} />
+      {artifactViewer && (
+        <Suspense fallback={null}>
+          <ArtifactReader artifact={artifactViewer} onClose={closeArtifactViewer} />
+        </Suspense>
+      )}
 
       <OwnerProfileModal
         open={showOwnerProfileModal}
@@ -5837,34 +5872,36 @@ function App() {
       />
 
       {selectedAgent ? (
-        <AgentDetailDrawer
-          agent={selectedAgent}
-          activeRun={selectedAgentRun}
-          phase={selectedAgentPhase}
-          activities={selectedAgentActivities}
-          performance={selectedAgentPerformance}
-          workItems={selectedAgentWorkItems}
-          reminders={data.reminders}
-          onClose={() => slidePanelOut(closeSelectedAgent)}
-          onDelete={deleteAgent}
-          onEdit={(agent) => {
-            startEditAgent(agent);
-          }}
-          onRestart={restartAgent}
-          onResetSession={resetAgentSession}
-          watchedApps={data.owner_profile.watched_apps ?? DEFAULT_WATCHED_APPS}
-          onSaveWatchedApps={async (apps) => {
-            await mutate("update_watched_apps", { apps });
-          }}
-          onStopReminder={stopReminder}
-          channels={data.channels}
-          messages={data.messages}
-          onOpenWorkItem={(item, focusedMessageIdOverride) => {
-            openWorkItem(item, focusedMessageIdOverride);
-            dispatchNavigation({ type: "closeAgent" });
-          }}
-          onResizeStart={startAgentDrawerResize}
-        />
+        <Suspense fallback={null}>
+          <AgentDetailDrawer
+            agent={selectedAgent}
+            activeRun={selectedAgentRun}
+            phase={selectedAgentPhase}
+            activities={selectedAgentActivities}
+            performance={selectedAgentPerformance}
+            workItems={selectedAgentWorkItems}
+            reminders={data.reminders}
+            onClose={() => slidePanelOut(closeSelectedAgent)}
+            onDelete={deleteAgent}
+            onEdit={(agent) => {
+              startEditAgent(agent);
+            }}
+            onRestart={restartAgent}
+            onResetSession={resetAgentSession}
+            watchedApps={data.owner_profile.watched_apps ?? DEFAULT_WATCHED_APPS}
+            onSaveWatchedApps={async (apps) => {
+              await mutate("update_watched_apps", { apps });
+            }}
+            onStopReminder={stopReminder}
+            channels={data.channels}
+            messages={data.messages}
+            onOpenWorkItem={(item, focusedMessageIdOverride) => {
+              openWorkItem(item, focusedMessageIdOverride);
+              dispatchNavigation({ type: "closeAgent" });
+            }}
+            onResizeStart={startAgentDrawerResize}
+          />
+        </Suspense>
       ) : showThread && (
         <ThreadPanel
           channel={channel}
@@ -6001,40 +6038,44 @@ function App() {
         onClose={() => setShowChannelAgentsModal(false)}
       />
 
-      <AgentFormModal
-        open={showCreateAgentModal}
-        title="New agent"
-        form={agentDraft}
-        runtimeChecks={runtimeChecks}
-        submitLabel="Add agent"
-        createMode
-        onChange={setAgentDraft}
-        onRuntimeChange={updateDraftRuntime}
-        onCancel={() => {
-          const shouldReturnToCreateChannel = returnToCreateChannelAfterAgent;
-          setAgentDraft(newAgentDraft());
-          setShowCreateAgentModal(false);
-          setReturnToCreateChannelAfterAgent(false);
-          createAgentOpenedFromMobileHomeRef.current = false;
-          if (shouldReturnToCreateChannel) {
-            setShowCreateChannelModal(true);
-          }
-        }}
-        onSubmit={createAgent}
-      />
+      {showCreateAgentModal && (
+        <AgentFormModal
+          open={showCreateAgentModal}
+          title="New agent"
+          form={agentDraft}
+          runtimeChecks={runtimeChecks}
+          submitLabel="Add agent"
+          createMode
+          onChange={setAgentDraft}
+          onRuntimeChange={updateDraftRuntime}
+          onCancel={() => {
+            const shouldReturnToCreateChannel = returnToCreateChannelAfterAgent;
+            setAgentDraft(newAgentDraft());
+            setShowCreateAgentModal(false);
+            setReturnToCreateChannelAfterAgent(false);
+            createAgentOpenedFromMobileHomeRef.current = false;
+            if (shouldReturnToCreateChannel) {
+              setShowCreateChannelModal(true);
+            }
+          }}
+          onSubmit={createAgent}
+        />
+      )}
 
-      <AgentFormModal
-        open={Boolean(editingAgentId)}
-        title="Edit agent"
-        form={agentEdit}
-        runtimeChecks={runtimeChecks}
-        submitLabel="Save"
-        showNotes
-        onChange={setAgentEdit}
-        onRuntimeChange={updateEditRuntime}
-        onCancel={cancelEditAgent}
-        onSubmit={saveAgent}
-      />
+      {Boolean(editingAgentId) && (
+        <AgentFormModal
+          open={Boolean(editingAgentId)}
+          title="Edit agent"
+          form={agentEdit}
+          runtimeChecks={runtimeChecks}
+          submitLabel="Save"
+          showNotes
+          onChange={setAgentEdit}
+          onRuntimeChange={updateEditRuntime}
+          onCancel={cancelEditAgent}
+          onSubmit={saveAgent}
+        />
+      )}
 
     </main>
     </AgentContextStoreContext.Provider>

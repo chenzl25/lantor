@@ -237,7 +237,10 @@ fn api_router(state: Arc<WebState>) -> Router {
         )
         .route("/api/check_runtime", post(api_check_runtime))
         .route("/api/load_cli_version", post(api_load_cli_version))
-        .route("/api/load_agent_spend", post(api_load_agent_spend))
+        .route(
+            "/api/load_agent_spend",
+            post(api_load_agent_spend).layer(CompressionLayer::new()),
+        )
         .route("/api/report_client_crash", post(api_report_client_crash))
         .route("/api/events", get(api_events))
         .route(
@@ -329,19 +332,19 @@ fn api_router(state: Arc<WebState>) -> Router {
         )
         .route(
             "/api/load_github_review_comparisons",
-            post(api_load_github_review_comparisons),
+            post(api_load_github_review_comparisons).layer(CompressionLayer::new()),
         )
         .route(
             "/api/load_github_review_queue",
-            post(api_load_github_review_queue),
+            post(api_load_github_review_queue).layer(CompressionLayer::new()),
         )
         .route(
             "/api/load_github_references",
-            post(api_load_github_references),
+            post(api_load_github_references).layer(CompressionLayer::new()),
         )
         .route(
             "/api/lookup_github_references",
-            post(api_lookup_github_references),
+            post(api_lookup_github_references).layer(CompressionLayer::new()),
         )
         .route(
             "/api/set_github_reference_alias",
@@ -349,11 +352,11 @@ fn api_router(state: Arc<WebState>) -> Router {
         )
         .route(
             "/api/refresh_github_review_queue",
-            post(api_refresh_github_review_queue),
+            post(api_refresh_github_review_queue).layer(CompressionLayer::new()),
         )
         .route(
             "/api/refresh_github_issue_queue",
-            post(api_refresh_github_issue_queue),
+            post(api_refresh_github_issue_queue).layer(CompressionLayer::new()),
         )
         .route(
             "/api/mark_github_review_attention_read",
@@ -361,7 +364,7 @@ fn api_router(state: Arc<WebState>) -> Router {
         )
         .route(
             "/api/load_github_issue_detail",
-            post(api_load_github_issue_detail),
+            post(api_load_github_issue_detail).layer(CompressionLayer::new()),
         )
         .route(
             "/api/bind_github_repository",
@@ -418,14 +421,23 @@ fn api_router(state: Arc<WebState>) -> Router {
             "/api/uninstall_supervisor_service",
             post(api_uninstall_supervisor_service),
         )
-        .route("/api/artifact_read", post(api_artifact_read))
+        .route(
+            "/api/artifact_read",
+            post(api_artifact_read).layer(CompressionLayer::new()),
+        )
         .route("/api/open_dm_with_agent", post(api_open_dm_with_agent))
-        .route("/api/agent_workspace_list", post(api_agent_workspace_list))
-        .route("/api/load_agent_tools", post(api_load_agent_tools))
+        .route(
+            "/api/agent_workspace_list",
+            post(api_agent_workspace_list).layer(CompressionLayer::new()),
+        )
+        .route(
+            "/api/load_agent_tools",
+            post(api_load_agent_tools).layer(CompressionLayer::new()),
+        )
         .route("/api/update_watched_apps", post(api_update_watched_apps))
         .route(
             "/api/agent_workspace_read_file",
-            post(api_agent_workspace_read_file),
+            post(api_agent_workspace_read_file).layer(CompressionLayer::new()),
         )
         .with_state(state)
 }
