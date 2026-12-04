@@ -139,7 +139,7 @@ struct CachedAuthorStats {
 }
 
 enum Outcome {
-    Found(StoredDetail),
+    Found(Box<StoredDetail>),
     Missing,
     Failed,
 }
@@ -200,23 +200,22 @@ where
     let mut errors = Vec::new();
     for (repository_key, (name_with_owner, numbers)) in stale {
         for batch in numbers.chunks(DETAIL_BATCH_SIZE) {
-            let outcomes = match fetch_detail_batch(&run, &name_with_owner, batch).await {
-                Ok(outcomes) => outcomes,
-                Err(error) => {
-                    errors.push(format!("{name_with_owner}: {error}"));
-                    details.extend(
-                        batch
-                            .iter()
-                            .filter_map(|number| cached_detail(&(repository_key.clone(), *number))),
-                    );
-                    continue;
-                }
-            };
+            let outcomes =
+                match fetch_detail_batch(&run, &name_with_owner, batch).await {
+                    Ok(outcomes) => outcomes,
+                    Err(error) => {
+                        errors.push(format!("{name_with_owner}: {error}"));
+                        details.extend(batch.iter().filter_map(|number| {
+                            cached_detail(&(repository_key.clone(), *number))
+                        }));
+                        continue;
+                    }
+                };
             store_details(pool, &repository_key, &name_with_owner, &outcomes, now).await?;
             let mut failed = false;
             for (number, outcome) in outcomes {
                 match outcome {
-                    Outcome::Found(detail) => details.push(detail),
+                    Outcome::Found(detail) => details.push(*detail),
                     Outcome::Missing => {}
                     Outcome::Failed => {
                         failed = true;
@@ -322,10 +321,7 @@ fn normalized_requests(requests: Vec<GithubInboxDetailKey>) -> Vec<NormalizedReq
         }
         let repository_key = name_with_owner.to_ascii_lowercase();
         let key = (repository_key.clone(), request.number);
-        let hint = request
-            .updated_at
-            .as_deref()
-            .and_then(parse_rfc3339);
+        let hint = request.updated_at.as_deref().and_then(parse_rfc3339);
         if let Some(&index) = seen.get(&key) {
             if let (Some(new_hint), current) = (hint, out[index].hint_updated_at) {
                 if current.is_none_or(|old| new_hint > old) {
@@ -461,7 +457,7 @@ async fn store_details(
     for (number, outcome) in outcomes {
         let missing;
         let detail = match outcome {
-            Outcome::Found(detail) => detail,
+            Outcome::Found(detail) => detail.as_ref(),
             Outcome::Missing => {
                 missing = StoredDetail {
                     name_with_owner: name_with_owner.to_owned(),
@@ -604,9 +600,9 @@ where
     let stale: Vec<(String, String, AuthorKey)> = pull_authors
         .into_iter()
         .filter(|(_, _, key)| {
-            stats
-                .get(key)
-                .is_none_or(|entry| now.signed_duration_since(entry.fetched_at) >= author_stats_ttl())
+            stats.get(key).is_none_or(|entry| {
+                now.signed_duration_since(entry.fetched_at) >= author_stats_ttl()
+            })
         })
         .take(MAX_AUTHOR_STATS_PER_REQUEST)
         .collect();
@@ -1297,7 +1293,7 @@ fn parse_detail_batch(
                     .ok()
                     .filter(|node| node.number == *number)
                     .and_then(|node| stored_detail(node, name_with_owner))
-                    .map_or(Outcome::Failed, Outcome::Found),
+                    .map_or(Outcome::Failed, |detail| Outcome::Found(Box::new(detail))),
             };
             (*number, outcome)
         })
