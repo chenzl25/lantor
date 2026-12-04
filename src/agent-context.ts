@@ -13,10 +13,21 @@ export function latestContextTokens(
   agents: readonly Agent[],
   runs: readonly AgentRun[],
 ): Map<string, number> {
+  const resetAtByAgent = new Map<string, number>();
+  for (const agent of agents) {
+    if (!agent.session_reset_at) continue;
+    const ms = Date.parse(agent.session_reset_at);
+    if (Number.isFinite(ms)) resetAtByAgent.set(agent.id, ms);
+  }
   const fromRuns = new Map<string, { startedAt: string; tokens: number }>();
   for (const run of runs) {
     const tokens = run.current_input_tokens ?? 0;
     if (tokens <= 0) continue;
+    const resetAtMs = resetAtByAgent.get(run.agent_id);
+    if (resetAtMs !== undefined) {
+      const startedAtMs = Date.parse(run.started_at);
+      if (Number.isFinite(startedAtMs) && startedAtMs <= resetAtMs) continue;
+    }
     const latest = fromRuns.get(run.agent_id);
     if (!latest || run.started_at > latest.startedAt) {
       fromRuns.set(run.agent_id, { startedAt: run.started_at, tokens });

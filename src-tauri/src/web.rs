@@ -63,7 +63,7 @@ use crate::application::{
 };
 use crate::domain::reminders::{cancel_reminder_in_pool, complete_reminder_in_pool};
 use crate::launch_agent;
-use crate::lifecycle_commands::start_agent_in_pool;
+use crate::lifecycle_commands::{reset_agent_session_in_pool, start_agent_in_pool};
 use crate::system_commands::{
     check_runtime_in_env, report_client_crash_in_pool, ClientCrashReport,
 };
@@ -383,6 +383,7 @@ fn api_router(state: Arc<WebState>) -> Router {
         .route("/api/update_agent", post(api_update_agent))
         .route("/api/delete_agent", post(api_delete_agent))
         .route("/api/start_agent", post(api_start_agent))
+        .route("/api/reset_agent_session", post(api_reset_agent_session))
         .route(
             "/api/set_channel_agent_membership",
             post(api_set_channel_agent_membership),
@@ -973,6 +974,16 @@ async fn api_start_agent(
     Json(request): Json<AgentIdRequest>,
 ) -> Result<impl IntoResponse, Response> {
     start_agent_in_pool(&state.pool, request.agent_id)
+        .await
+        .map(|_| Json(json!({ "ok": true })))
+        .map_err(api_error)
+}
+
+async fn api_reset_agent_session(
+    State(state): State<Arc<WebState>>,
+    Json(request): Json<AgentIdRequest>,
+) -> Result<impl IntoResponse, Response> {
+    reset_agent_session_in_pool(&state.pool, request.agent_id)
         .await
         .map(|_| Json(json!({ "ok": true })))
         .map_err(api_error)

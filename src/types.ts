@@ -117,6 +117,8 @@ export type Agent = {
   subscription_status: AgentSubscriptionStatus | null;
   /** Context size of the agent's latest request that reported one; 0 when none has. */
   context_tokens?: number;
+  /** When the owner last cleared this agent's provider session context. */
+  session_reset_at?: string | null;
 };
 
 export type OwnerProfile = {

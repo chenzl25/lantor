@@ -99,6 +99,14 @@ thread. A process that is in a turn is replaced at the first start after that
 turn. Use it when something the provider reads only at startup has changed,
 such as an MCP login.
 
+**New session** in the agent's Profile Context card (`reset_agent_session`)
+clears the agent's saved provider session (`runtime_sessions`) and surface
+context watermarks (`agent_target_watermarks`), marks `session_reset_at`, and
+sets `runtime_restart_requested_at`. It is disabled while the agent has an
+active run or pending start. The next turn retires any idle warm process and
+starts a fresh Claude session, Codex thread, or Antigravity conversation while
+preserving `MEMORY.md`, workspace files, and chat history.
+
 Lantor does not limit how large a session grows. Claude Code and Codex compact
 a session themselves when it nears the model's context window, keeping a
 summary of earlier turns, and each compaction shows as a "Compacting context"

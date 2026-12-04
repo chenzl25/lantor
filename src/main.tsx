@@ -4892,6 +4892,17 @@ function App() {
     await mutate("start_agent", { agentId: agent.id });
   }
 
+  function resetAgentSession(agent: Agent) {
+    setConfirmRequest({
+      title: `Start a new session for @${agent.handle}?`,
+      body: "This clears the agent's saved provider conversation context and restarts its warm process on the next turn. MEMORY.md, workspace files, and chat history stay intact.",
+      confirmLabel: "New session",
+      onConfirm: async () => {
+        await mutate("reset_agent_session", { agentId: agent.id });
+      },
+    });
+  }
+
   function stopReminder(reminder: Reminder) {
     const loop = Boolean(reminder.check_command?.trim());
     setConfirmRequest({
@@ -5799,6 +5810,7 @@ function App() {
             startEditAgent(agent);
           }}
           onRestart={restartAgent}
+          onResetSession={resetAgentSession}
           watchedApps={data.owner_profile.watched_apps ?? DEFAULT_WATCHED_APPS}
           onSaveWatchedApps={async (apps) => {
             await mutate("update_watched_apps", { apps });

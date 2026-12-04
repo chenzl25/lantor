@@ -65,6 +65,7 @@ type AgentDetailDrawerProps = {
   onDelete: (agent: Agent) => void;
   onEdit: (agent: Agent) => void;
   onRestart: (agent: Agent) => void;
+  onResetSession: (agent: Agent) => void;
   watchedApps: string[];
   onSaveWatchedApps: (apps: string[]) => Promise<void>;
   onStopReminder: (reminder: Reminder) => void;
@@ -459,6 +460,7 @@ export function AgentDetailDrawer({
   onDelete,
   onEdit,
   onRestart,
+  onResetSession,
   watchedApps,
   onSaveWatchedApps,
   onStopReminder,
@@ -706,6 +708,17 @@ export function AgentDetailDrawer({
           <div>
             <span>Context</span>
             <code>{contextTokens === null ? "Not reported yet" : `${formatTokenCount(contextTokens)} tokens`}</code>
+            {(isCodex || isClaude || isAntigravity) && (
+              <button
+                type="button"
+                className="detail-inline-action"
+                disabled={restartDisabled}
+                title={restartDisabledReason || "Clear saved session context and start fresh on the next turn"}
+                onClick={() => onResetSession(agent)}
+              >
+                New session
+              </button>
+            )}
           </div>
           <div>
             <span>Role</span>

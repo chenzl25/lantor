@@ -327,6 +327,10 @@ export type ApiContract = {
     args: { agentId: string };
     result: MutationResult;
   };
+  reset_agent_session: {
+    args: { agentId: string };
+    result: MutationResult;
+  };
   set_channel_agent_membership: {
     args: {
       channelId: string;
@@ -495,6 +499,7 @@ const API_COMMAND_NAMES = {
   update_agent: true,
   delete_agent: true,
   start_agent: true,
+  reset_agent_session: true,
   set_channel_agent_membership: true,
   set_message_saved: true,
   update_owner_profile: true,
