@@ -83,6 +83,28 @@ pub(crate) fn agent_environment_value(environment_variables: &str, key: &str) ->
         .map(|variable| variable.value)
 }
 
+pub(crate) const CLAUDE_AUTO_COMPACT_WINDOW_ENV: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+
+/// Merges `CLAUDE_CODE_AUTO_COMPACT_WINDOW` into a Claude agent's environment
+/// when `context_limit_tokens > 0` and the owner has not explicitly overridden
+/// that variable in `environment_variables`.
+pub(crate) fn effective_claude_environment(
+    environment_variables: &str,
+    context_limit_tokens: i64,
+) -> String {
+    if context_limit_tokens <= 0
+        || agent_environment_value(environment_variables, CLAUDE_AUTO_COMPACT_WINDOW_ENV).is_some()
+    {
+        return environment_variables.to_owned();
+    }
+    let trimmed = environment_variables.trim();
+    if trimmed.is_empty() {
+        format!("{CLAUDE_AUTO_COMPACT_WINDOW_ENV}={context_limit_tokens}")
+    } else {
+        format!("{trimmed}\n{CLAUDE_AUTO_COMPACT_WINDOW_ENV}={context_limit_tokens}")
+    }
+}
+
 pub(crate) fn apply_agent_environment_variables(
     command: &mut Command,
     environment_variables: &str,
@@ -95,7 +117,31 @@ pub(crate) fn apply_agent_environment_variables(
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_agent_environment_variables;
+    use super::{
+        agent_environment_value, effective_claude_environment,
+        normalize_agent_environment_variables, CLAUDE_AUTO_COMPACT_WINDOW_ENV,
+    };
+
+    #[test]
+    fn effective_claude_environment_sets_auto_compact_without_overriding_manual_env() {
+        assert_eq!(effective_claude_environment("", 0), "");
+        assert_eq!(
+            effective_claude_environment("", 300_000),
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW=300000"
+        );
+        let merged = effective_claude_environment("HTTP_PROXY=http://127.0.0.1:7897", 250_000);
+        assert_eq!(
+            agent_environment_value(&merged, CLAUDE_AUTO_COMPACT_WINDOW_ENV).as_deref(),
+            Some("250000")
+        );
+        assert_eq!(
+            agent_environment_value(&merged, "HTTP_PROXY").as_deref(),
+            Some("http://127.0.0.1:7897")
+        );
+        // Explicit user override wins over the form setting.
+        let manual = "CLAUDE_CODE_AUTO_COMPACT_WINDOW=180000";
+        assert_eq!(effective_claude_environment(manual, 300_000), manual);
+    }
 
     #[test]
     fn normalizes_agent_environment_variables() {

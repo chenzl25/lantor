@@ -35,6 +35,9 @@ pub(crate) struct Agent {
     pub(crate) workspace_entries: Vec<AgentWorkspaceEntry>,
     pub(crate) details_loaded: bool,
     pub(crate) daily_budget_micros: i64,
+    /// Optional per-agent context token cap (0 = disabled). Used for UI
+    /// watermark alerts, Claude's auto-compact window, and post-turn rotation.
+    pub(crate) context_limit_tokens: i64,
     pub(crate) subscription_status: Option<AgentSubscriptionStatus>,
     /// Context size of the agent's latest request that reported one, from its
     /// newest run with `current_input_tokens`; 0 when no run has reported it.

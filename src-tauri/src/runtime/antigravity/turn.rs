@@ -234,6 +234,14 @@ pub(super) async fn finish_warm_antigravity_turn(
         )
         .await,
     );
+    if success && !was_cancelled {
+        let _ = crate::lifecycle_commands::maybe_rotate_agent_session_for_context_limit(
+            pool,
+            agent_id,
+            active.run_id,
+        )
+        .await;
+    }
     let _ = notify_supervisor_wake(pool).await;
     first_error.map_or(Ok(()), Err)
 }

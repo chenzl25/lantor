@@ -82,7 +82,13 @@ import { NeedsYouModal } from "./components/NeedsYouModal";
 import { GithubInboxModal } from "./components/GithubInboxModal";
 import { DecisionStore, DecisionStoreContext, deriveNeedsYou } from "./decisions";
 import { CliVersionStore, CliVersionStoreContext } from "./cli-versions";
-import { AgentContextStore, AgentContextStoreContext, latestContextTokens } from "./agent-context";
+import {
+  AgentContextStore,
+  AgentContextStoreContext,
+  formatContextLimitInput,
+  latestContextTokens,
+  parseContextLimitTokens,
+} from "./agent-context";
 import { isPushTarget, OPEN_TARGET_MESSAGE, parseOpenTargetHash, setAppBadge, syncPushSubscription, type PushTarget } from "./web-push";
 import { SearchModal } from "./components/SearchModal";
 import { SettingsModal, type ChatTextSize, type FontPreset, type ThemePreference } from "./components/SettingsModal";
@@ -4779,6 +4785,7 @@ function App() {
       environmentVariables: nextForm.environmentVariables,
       workingDirectory: nextForm.workingDirectory,
       dailyBudgetMicros: budgetMicrosFromForm(nextForm.dailyBudgetUsd),
+      contextLimitTokens: parseContextLimitTokens(nextForm.contextLimitTokens) ?? 0,
     });
     await reloadUiState(["agents", "channel_members"]);
     setAgentDraft(newAgentDraft());
@@ -4867,6 +4874,7 @@ function App() {
       environmentVariables: agent.environment_variables,
       workingDirectory: agent.working_directory,
       dailyBudgetUsd: budgetUsdFromMicros(agent.daily_budget_micros),
+      contextLimitTokens: formatContextLimitInput(agent.context_limit_tokens),
     });
   }
 
@@ -4899,6 +4907,7 @@ function App() {
       environmentVariables: nextForm.environmentVariables,
       workingDirectory: nextForm.workingDirectory,
       dailyBudgetMicros: budgetMicrosFromForm(nextForm.dailyBudgetUsd),
+      contextLimitTokens: parseContextLimitTokens(nextForm.contextLimitTokens) ?? 0,
     });
     setEditingAgentId(null);
     setAgentEdit(EMPTY_AGENT_FORM);

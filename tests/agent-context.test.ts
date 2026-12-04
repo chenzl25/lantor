@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { AgentContextStore, formatTokenCount, latestContextTokens } from "../src/agent-context";
+import {
+  AgentContextStore,
+  contextWatermarkTone,
+  formatContextLimitInput,
+  formatContextSummary,
+  formatTokenCount,
+  latestContextTokens,
+  parseContextLimitTokens,
+} from "../src/agent-context";
 import type { Agent, AgentRun } from "../src/types";
 
 const agent = (id: string, context_tokens?: number, session_reset_at?: string | null) =>
@@ -61,4 +69,26 @@ test("a session reset ignores older runs until a newer run reports context", () 
     )],
     [["a", 18_500]],
   );
+});
+
+test("watermark tone escalates at 80% warn and 95% critical against configured limits", () => {
+  assert.equal(contextWatermarkTone(200_000, 300_000), "normal");
+  assert.equal(contextWatermarkTone(240_000, 300_000), "warn");
+  assert.equal(contextWatermarkTone(285_000, 300_000), "critical");
+  // Unconfigured agents use the default soft high-context threshold.
+  assert.equal(contextWatermarkTone(499_999, 0), "normal");
+  assert.equal(contextWatermarkTone(500_000, 0), "warn");
+  assert.equal(formatContextSummary(240_000, 300_000), "240.0k / 300.0k tokens");
+  assert.equal(formatContextSummary(240_000, 0), "240.0k tokens");
+});
+
+test("context limit input parses plain integers and k/m suffixes", () => {
+  assert.equal(parseContextLimitTokens(""), 0);
+  assert.equal(parseContextLimitTokens("300000"), 300_000);
+  assert.equal(parseContextLimitTokens("300k"), 300_000);
+  assert.equal(parseContextLimitTokens("1.5M"), 1_500_000);
+  assert.equal(parseContextLimitTokens("300,000"), 300_000);
+  assert.equal(parseContextLimitTokens("abc"), null);
+  assert.equal(formatContextLimitInput(300_000), "300000");
+  assert.equal(formatContextLimitInput(0), "");
 });

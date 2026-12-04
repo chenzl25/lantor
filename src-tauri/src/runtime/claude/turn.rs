@@ -348,6 +348,14 @@ pub(super) async fn finish_warm_claude_active_turn(
         &mut first_error,
         settle_claude_follow_ups(pool, agent_id, runtime).await,
     );
+    if success && !was_cancelled && !auth_required && network_retry.is_none() {
+        let _ = crate::lifecycle_commands::maybe_rotate_agent_session_for_context_limit(
+            pool,
+            agent_id,
+            active.run_id,
+        )
+        .await;
+    }
     let _ = notify_supervisor_wake(pool).await;
     first_error.map_or(Ok(()), Err)
 }

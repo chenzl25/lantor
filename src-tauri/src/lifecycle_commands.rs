@@ -1,4 +1,4 @@
-use sqlx::SqlitePool;
+use sqlx::{Row, SqlitePool};
 use uuid::Uuid;
 
 use crate::{
@@ -235,9 +235,106 @@ pub(crate) async fn reset_agent_session_in_pool(
     Ok(())
 }
 
+/// Rotates an agent's persisted provider session after a successful turn when
+/// its latest reported context size reached or exceeded `context_limit_tokens`.
+/// Skips rotation if another run is still live for the agent.
+pub(crate) async fn maybe_rotate_agent_session_for_context_limit(
+    pool: &SqlitePool,
+    agent_id: Uuid,
+    run_id: Uuid,
+) -> CommandResult<bool> {
+    let Some(row) = sqlx::query(
+        r#"
+        select a.context_limit_tokens, r.current_input_tokens
+        from agents a
+        join agent_runs r on r.id = $2 and r.agent_id = a.id
+        where a.id = $1
+        "#,
+    )
+    .bind(agent_id)
+    .bind(run_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(to_string)?
+    else {
+        return Ok(false);
+    };
+    let limit: i64 = row.get("context_limit_tokens");
+    let context_tokens: i64 = row.get("current_input_tokens");
+    if limit <= 0 || context_tokens < limit {
+        return Ok(false);
+    }
+
+    let mut transaction = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(to_string)?;
+    let active_run: Option<Uuid> = sqlx::query_scalar(
+        r#"
+        select id
+        from agent_runs
+        where agent_id = $1
+          and stopped_at is null
+          and status in ('starting', 'running', 'stopping')
+        limit 1
+        "#,
+    )
+    .bind(agent_id)
+    .fetch_optional(&mut *transaction)
+    .await
+    .map_err(to_string)?;
+    if active_run.is_some() {
+        transaction.rollback().await.map_err(to_string)?;
+        return Ok(false);
+    }
+
+    sqlx::query("delete from runtime_sessions where agent_id = $1")
+        .bind(agent_id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(to_string)?;
+    sqlx::query(
+        "update agent_target_watermarks set context_seq = 0, context_thread_id = '' where agent_id = $1",
+    )
+    .bind(agent_id)
+    .execute(&mut *transaction)
+    .await
+    .map_err(to_string)?;
+    request_restart_in_tx(&mut transaction, agent_id).await?;
+    sqlx::query(
+        "update agents set session_reset_at = strftime('%Y-%m-%dT%H:%M:%f+00:00','now') where id = $1",
+    )
+    .bind(agent_id)
+    .execute(&mut *transaction)
+    .await
+    .map_err(to_string)?;
+    enqueue_ui_event_in_tx(
+        &mut transaction,
+        &UiEvent::Refresh {
+            reason: "agent_context_rotated",
+        },
+    )
+    .await?;
+    transaction.commit().await.map_err(to_string)?;
+
+    record_agent_activity(
+        pool,
+        Some(agent_id),
+        Some(run_id),
+        "run",
+        "Context limit reached; rotated session",
+        format!(
+            "Context reached {context_tokens} tokens (limit {limit}); next turn starts a fresh session"
+        ),
+    )
+    .await?;
+
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::reset_agent_session_in_pool;
+    use super::{maybe_rotate_agent_session_for_context_limit, reset_agent_session_in_pool};
     use crate::agent_profile::load_agent_detail_in_pool;
     use crate::runtime::process::{load_runtime_thread_id, upsert_runtime_thread_id};
     use crate::runtime::session_context::{load_surface_delivery, store_surface_delivery};
@@ -365,6 +462,66 @@ mod tests {
                 load_runtime_thread_id(&pool, agent_id, "codex").await?,
                 Some("thread-busy".to_owned())
             );
+            Ok(())
+        }
+        .await;
+        drop_test_schema(pool, schema).await;
+        result.unwrap();
+    }
+
+    #[tokio::test]
+    async fn context_limit_rotates_idle_session_only_when_threshold_reached() {
+        let Some((pool, schema)) = test_pool().await else {
+            return;
+        };
+        let result: Result<(), String> = async {
+            let agent_id = insert_test_agent(&pool, "rotate-ctx").await?;
+            let channel_id = insert_test_channel(&pool, "rotate-ch").await?;
+            upsert_runtime_thread_id(&pool, agent_id, "codex", "thread-old", "idle").await?;
+            sqlx::query(
+                "insert into agent_target_watermarks (agent_id, channel_id, thread_root_id, last_seen_seq) values ($1, $2, null, 1)",
+            )
+            .bind(agent_id)
+            .bind(channel_id)
+            .execute(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+            store_surface_delivery(&pool, agent_id, channel_id, None, "thread-old", 1).await?;
+            sqlx::query("update agents set context_limit_tokens = 300000 where id = $1")
+                .bind(agent_id)
+                .execute(&pool)
+                .await
+                .map_err(|err| err.to_string())?;
+
+            // Below limit: no rotation.
+            let below_run: uuid::Uuid = sqlx::query_scalar(
+                "insert into agent_runs (agent_id, command, status, current_input_tokens, started_at, stopped_at) values ($1, 'codex', 'exited', 250000, strftime('%Y-%m-%dT%H:%M:%f+00:00','now','-5 minutes'), strftime('%Y-%m-%dT%H:%M:%f+00:00','now','-4 minutes')) returning id",
+            )
+            .bind(agent_id)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+            assert!(!maybe_rotate_agent_session_for_context_limit(&pool, agent_id, below_run).await?);
+            assert_eq!(
+                load_runtime_thread_id(&pool, agent_id, "codex").await?,
+                Some("thread-old".to_owned())
+            );
+
+            // At/above limit while idle: rotates session and clears context/watermarks.
+            let over_run: uuid::Uuid = sqlx::query_scalar(
+                "insert into agent_runs (agent_id, command, status, current_input_tokens, started_at, stopped_at) values ($1, 'codex', 'exited', 310000, strftime('%Y-%m-%dT%H:%M:%f+00:00','now','-2 minutes'), strftime('%Y-%m-%dT%H:%M:%f+00:00','now','-1 minutes')) returning id",
+            )
+            .bind(agent_id)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+            assert!(maybe_rotate_agent_session_for_context_limit(&pool, agent_id, over_run).await?);
+            assert_eq!(load_runtime_thread_id(&pool, agent_id, "codex").await?, None);
+            assert_eq!(load_surface_delivery(&pool, agent_id, channel_id, None).await?, None);
+            let detail = load_agent_detail_in_pool(&pool, agent_id).await?;
+            assert_eq!(detail.context_limit_tokens, 300_000);
+            assert!(detail.session_reset_at.is_some());
+            assert_eq!(detail.context_tokens, 0);
             Ok(())
         }
         .await;

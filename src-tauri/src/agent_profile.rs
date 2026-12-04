@@ -20,6 +20,17 @@ const DEFAULT_OWNER_DESCRIPTION: &str = "local owner";
 const DEFAULT_WATCHED_APPS: [&str; 3] = ["Notion", "Slack", "Gmail"];
 const MAX_WATCHED_APPS: usize = 30;
 const MAX_WATCHED_APP_NAME_CHARS: usize = 60;
+pub(crate) const MIN_CONTEXT_LIMIT_TOKENS: i64 = 20_000;
+
+fn normalize_context_limit_tokens(value: Option<i64>) -> CommandResult<i64> {
+    let limit = value.unwrap_or_default().max(0);
+    if limit > 0 && limit < MIN_CONTEXT_LIMIT_TOKENS {
+        return Err(format!(
+            "context limit must be at least {MIN_CONTEXT_LIMIT_TOKENS} tokens (or 0 to disable)"
+        ));
+    }
+    Ok(limit)
+}
 
 fn default_watched_apps() -> Vec<String> {
     DEFAULT_WATCHED_APPS.map(str::to_owned).to_vec()
@@ -316,6 +327,7 @@ pub(crate) async fn create_agent_in_pool(
     environment_variables: Option<String>,
     working_directory: String,
     daily_budget_micros: Option<i64>,
+    context_limit_tokens: Option<i64>,
 ) -> CommandResult<Uuid> {
     let normalized_handle = handle.trim().trim_start_matches('@');
     if normalized_handle.is_empty() {
@@ -349,6 +361,7 @@ pub(crate) async fn create_agent_in_pool(
         .filter(|value| !value.is_empty())
         .unwrap_or("Local agent");
     let daily_budget_micros = daily_budget_micros.unwrap_or_default().max(0);
+    let context_limit_tokens = normalize_context_limit_tokens(context_limit_tokens)?;
     let working_directory = expand_home_path(&working_directory);
     ensure_agent_workspace(&working_directory, normalized_handle)?;
     let runtime = runtime.trim();
@@ -365,7 +378,7 @@ pub(crate) async fn create_agent_in_pool(
     let environment_variables =
         normalize_agent_environment_variables(environment_variables.as_deref())?;
     let stored = sqlx::query(
-        "select runtime, model, reasoning_effort, environment_variables from agents where handle = $1",
+        "select runtime, model, reasoning_effort, environment_variables, context_limit_tokens from agents where handle = $1",
     )
     .bind(normalized_handle)
     .fetch_optional(pool)
@@ -375,9 +388,11 @@ pub(crate) async fn create_agent_in_pool(
         row.get::<String, _>("runtime") != runtime
             || row.get::<String, _>("environment_variables") != environment_variables
     });
-    let restart_needed = stored
-        .as_ref()
-        .is_some_and(|row| claude_launch_flags_changed(row, runtime, model, &reasoning_effort));
+    let restart_needed = stored.as_ref().is_some_and(|row| {
+        claude_launch_flags_changed(row, runtime, model, &reasoning_effort)
+            || (runtime.eq_ignore_ascii_case("claude")
+                && row.get::<i64, _>("context_limit_tokens") != context_limit_tokens)
+    });
 
     let mut transaction = pool.begin().await.map_err(to_string)?;
     let agent_id: Uuid = sqlx::query_scalar(
@@ -385,9 +400,9 @@ pub(crate) async fn create_agent_in_pool(
         insert into agents (
             handle, display_name, role, status, runtime, model, avatar, description,
             launch_command, environment_variables, working_directory, daily_budget_micros,
-            reasoning_effort, service_tier
+            context_limit_tokens, reasoning_effort, service_tier
         )
-        values ($1, $2, $3, 'idle', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        values ($1, $2, $3, 'idle', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
         on conflict (handle) do update set
             display_name = excluded.display_name,
             role = excluded.role,
@@ -399,6 +414,7 @@ pub(crate) async fn create_agent_in_pool(
             environment_variables = excluded.environment_variables,
             working_directory = excluded.working_directory,
             daily_budget_micros = excluded.daily_budget_micros,
+            context_limit_tokens = excluded.context_limit_tokens,
             reasoning_effort = excluded.reasoning_effort,
             service_tier = excluded.service_tier
         returning id
@@ -415,6 +431,7 @@ pub(crate) async fn create_agent_in_pool(
     .bind(&environment_variables)
     .bind(&working_directory)
     .bind(daily_budget_micros)
+    .bind(context_limit_tokens)
     .bind(&reasoning_effort)
     .bind(&service_tier)
     .fetch_one(&mut *transaction)
@@ -470,6 +487,7 @@ pub(crate) async fn update_agent_in_pool(
     environment_variables: Option<String>,
     working_directory: String,
     daily_budget_micros: Option<i64>,
+    context_limit_tokens: Option<i64>,
 ) -> CommandResult<()> {
     let normalized_handle = handle.trim().trim_start_matches('@');
     if normalized_handle.is_empty() {
@@ -500,6 +518,7 @@ pub(crate) async fn update_agent_in_pool(
     // Web forms echo the served `/api/avatars/...` URL back; keep the stored image.
     let avatar = (!crate::web_avatar::is_avatar_url(&avatar)).then_some(avatar);
     let daily_budget_micros = daily_budget_micros.unwrap_or_default().max(0);
+    let context_limit_tokens = normalize_context_limit_tokens(context_limit_tokens)?;
     let working_directory = expand_home_path(&working_directory);
     ensure_agent_workspace(&working_directory, normalized_handle)?;
     let runtime = runtime.trim();
@@ -516,7 +535,7 @@ pub(crate) async fn update_agent_in_pool(
     let environment_variables =
         normalize_agent_environment_variables(environment_variables.as_deref())?;
     let stored = sqlx::query(
-        "select runtime, model, reasoning_effort, environment_variables from agents where id = $1",
+        "select runtime, model, reasoning_effort, environment_variables, context_limit_tokens from agents where id = $1",
     )
     .bind(agent_id)
     .fetch_optional(pool)
@@ -526,9 +545,11 @@ pub(crate) async fn update_agent_in_pool(
         row.get::<String, _>("runtime") != runtime
             || row.get::<String, _>("environment_variables") != environment_variables
     });
-    let restart_needed = stored
-        .as_ref()
-        .is_some_and(|row| claude_launch_flags_changed(row, runtime, model, &reasoning_effort));
+    let restart_needed = stored.as_ref().is_some_and(|row| {
+        claude_launch_flags_changed(row, runtime, model, &reasoning_effort)
+            || (runtime.eq_ignore_ascii_case("claude")
+                && row.get::<i64, _>("context_limit_tokens") != context_limit_tokens)
+    });
 
     let mut transaction = pool.begin().await.map_err(to_string)?;
     sqlx::query(
@@ -545,8 +566,9 @@ pub(crate) async fn update_agent_in_pool(
             environment_variables = $10,
             working_directory = $11,
             daily_budget_micros = $12,
-            reasoning_effort = $13,
-            service_tier = $14
+            context_limit_tokens = $13,
+            reasoning_effort = $14,
+            service_tier = $15
         where id = $1
         "#,
     )
@@ -562,6 +584,7 @@ pub(crate) async fn update_agent_in_pool(
     .bind(&environment_variables)
     .bind(&working_directory)
     .bind(daily_budget_micros)
+    .bind(context_limit_tokens)
     .bind(&reasoning_effort)
     .bind(&service_tier)
     .execute(&mut *transaction)
@@ -748,6 +771,7 @@ async fn load_agents_with_details(
             case when $2 then environment_variables else '' end as environment_variables,
             working_directory,
             daily_budget_micros,
+            context_limit_tokens,
             subscription.provider as subscription_provider,
             subscription.plan as subscription_plan,
             subscription.status as subscription_status,
@@ -843,6 +867,7 @@ async fn load_agents_with_details(
                 workspace_entries: workspace.map(|value| value.entries).unwrap_or_default(),
                 details_loaded: include_details,
                 daily_budget_micros: row.get("daily_budget_micros"),
+                context_limit_tokens: row.get("context_limit_tokens"),
                 subscription_status,
                 context_tokens: row.get("context_tokens"),
                 session_reset_at: row.get("session_reset_at"),
@@ -1115,6 +1140,7 @@ mod tests {
             String::new(),
             None,
             String::new(),
+            None,
             None,
         )
         .await

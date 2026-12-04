@@ -1634,6 +1634,16 @@ button,
   white-space: nowrap;
 }
 
+.agent-avatar-profile-context[data-tone="warn"],
+.detail-context-value[data-tone="warn"] {
+  color: var(--badge-phase-command-ink);
+}
+
+.agent-avatar-profile-context[data-tone="critical"],
+.detail-context-value[data-tone="critical"] {
+  color: var(--badge-phase-error-ink);
+}
+
 .agent-avatar-profile-description {
   display: -webkit-box;
   color: var(--agent-avatar-profile-ink-secondary);

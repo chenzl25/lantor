@@ -15,6 +15,7 @@ import {
   normalizeCodexReasoningEffortForModel,
 } from "../types";
 import { APP_DISPLAY_NAME } from "../branding";
+import { MIN_CONTEXT_LIMIT_TOKENS, parseContextLimitTokens } from "../agent-context";
 import { AgentAvatar } from "./AgentAvatar";
 import { AvatarPicker } from "./AvatarPicker";
 
@@ -87,7 +88,14 @@ export function AgentFormModal({
     avatar: form.avatar,
   };
   const retiredModel = isCodex && isRetiredCodexModel(form.model);
-  const canSubmit = !retiredModel && Boolean(form.displayName.trim() || form.handle.trim());
+  const parsedContextLimit = parseContextLimitTokens(form.contextLimitTokens);
+  const invalidContextLimit =
+    parsedContextLimit === null ||
+    (parsedContextLimit > 0 && parsedContextLimit < MIN_CONTEXT_LIMIT_TOKENS);
+  const canSubmit =
+    !retiredModel &&
+    !invalidContextLimit &&
+    Boolean(form.displayName.trim() || form.handle.trim());
   const runtimeSelect = (
     <label className="agent-select-field">
       <span>Runs on</span>
@@ -212,6 +220,22 @@ export function AgentFormModal({
       </div>
     </div>
   );
+  const contextLimitField = (
+    <label>
+      <span>Context limit (tokens)</span>
+      <input
+        value={form.contextLimitTokens}
+        onChange={(event) => onChange({ ...form, contextLimitTokens: event.target.value })}
+        placeholder="Optional, e.g. 300k"
+        spellCheck={false}
+      />
+      <small>
+        {invalidContextLimit
+          ? `Enter at least ${MIN_CONTEXT_LIMIT_TOKENS.toLocaleString()} tokens (e.g. 300k), or leave blank to disable.`
+          : "Soft/hard token cap: sets Claude auto-compact window and starts a fresh session after a turn exceeds the limit."}
+      </small>
+    </label>
+  );
   const environmentField = (
     <label>
       <span>Environment variables</span>
@@ -273,6 +297,7 @@ export function AgentFormModal({
                   placeholder="~/Library/Application Support/Lantor/agents/<handle>"
                 />
               </label>
+              {contextLimitField}
               {environmentField}
             </details>
           </>
@@ -317,6 +342,7 @@ export function AgentFormModal({
               />
               <small>{APP_DISPLAY_NAME} loads MEMORY.md from this directory as persistent context when the agent runs.</small>
             </label>
+            {contextLimitField}
             {environmentField}
           </>
         )}

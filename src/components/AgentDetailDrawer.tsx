@@ -30,7 +30,12 @@ import { MessageMarkdown } from "./MessageMarkdown";
 import { Modal } from "./Modal";
 import { sourceKindMeta } from "./ActivityProgressDock";
 import { formatRelativeTime, formatTime } from "../ui-utils";
-import { formatTokenCount, useAgentContextTokens } from "../agent-context";
+import {
+  contextWatermarkTone,
+  formatContextSummary,
+  formatTokenCount,
+  useAgentContextTokens,
+} from "../agent-context";
 import { formatReminderCadence, isLoopReminder, loopActionLabel, loopCheckSummary } from "../reminder-loops";
 
 type AgentPhase = {
@@ -707,7 +712,16 @@ export function AgentDetailDrawer({
           </div>
           <div>
             <span>Context</span>
-            <code>{contextTokens === null ? "Not reported yet" : `${formatTokenCount(contextTokens)} tokens`}</code>
+            <code
+              className="detail-context-value"
+              data-tone={contextTokens === null ? "normal" : contextWatermarkTone(contextTokens, agent.context_limit_tokens)}
+            >
+              {contextTokens === null
+                ? agent.context_limit_tokens && agent.context_limit_tokens > 0
+                  ? `0 / ${formatTokenCount(agent.context_limit_tokens)} tokens`
+                  : "Not reported yet"
+                : formatContextSummary(contextTokens, agent.context_limit_tokens)}
+            </code>
             {(isCodex || isClaude || isAntigravity) && (
               <button
                 type="button"
