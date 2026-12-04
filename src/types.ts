@@ -114,6 +114,8 @@ export type Agent = {
   workspace_entries: AgentWorkspaceEntry[];
   details_loaded?: boolean;
   daily_budget_micros: number;
+  /** Optional context token cap (0 = disabled). */
+  context_limit_tokens?: number;
   subscription_status: AgentSubscriptionStatus | null;
   /** Context size of the agent's latest request that reported one; 0 when none has. */
   context_tokens?: number;
@@ -785,6 +787,7 @@ export type AgentForm = {
   environmentVariables: string;
   workingDirectory: string;
   dailyBudgetUsd: string;
+  contextLimitTokens: string;
 };
 
 export const EMPTY_AGENT_FORM: AgentForm = {
@@ -801,6 +804,7 @@ export const EMPTY_AGENT_FORM: AgentForm = {
   environmentVariables: "",
   workingDirectory: "",
   dailyBudgetUsd: "",
+  contextLimitTokens: "",
 };
 
 export const TASK_STATUSES = ["todo", "in_progress", "in_review", "done"] as const;

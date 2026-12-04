@@ -2,13 +2,17 @@ import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, 
 import { createPortal } from "react-dom";
 import { cachedIdenticon, diceBearAvatarCache, diceBearKey, parseDiceBearAvatar } from "../avatar-rendering";
 import type { Agent } from "../types";
-import { formatTokenCount, useAgentContextTokens } from "../agent-context";
+import {
+  contextWatermarkTone,
+  formatContextSummary,
+  useAgentContextTokens,
+} from "../agent-context";
 import { AgentCliUpdateHint } from "./AgentCliVersion";
 import { AgentSubscriptionUsage } from "./AgentSubscriptionUsage";
 
 type AgentAvatarProps = {
   agent: Pick<Agent, "handle" | "display_name" | "status"> &
-    Partial<Pick<Agent, "id" | "runtime" | "model" | "role" | "avatar" | "description" | "subscription_status">>;
+    Partial<Pick<Agent, "id" | "runtime" | "model" | "role" | "avatar" | "description" | "subscription_status" | "context_limit_tokens">>;
   size?: "sm" | "md" | "lg";
   className?: string;
   title?: string;
@@ -202,10 +206,21 @@ const AgentAvatarImage = memo(function AgentAvatarImage({ agent, size = "md", cl
 ));
 
 /** The size of the agent's context, read when the card opens and kept current while it is open. */
-function AgentProfileContext({ agentId }: { agentId: string }) {
+function AgentProfileContext({
+  agentId,
+  limitTokens,
+}: {
+  agentId: string;
+  limitTokens?: number | null;
+}) {
   const tokens = useAgentContextTokens(agentId);
   if (tokens === null) return null;
-  return <span className="agent-avatar-profile-context">Context {formatTokenCount(tokens)} tokens</span>;
+  const tone = contextWatermarkTone(tokens, limitTokens);
+  return (
+    <span className="agent-avatar-profile-context" data-tone={tone}>
+      Context {formatContextSummary(tokens, limitTokens)}
+    </span>
+  );
 }
 
 export function AgentAvatarWithProfile({
@@ -310,7 +325,9 @@ export function AgentAvatarWithProfile({
             <span className="agent-avatar-profile-copy">
               <span className="agent-avatar-profile-name">{agent.display_name}</span>
               <span className="agent-avatar-profile-handle">@{agent.handle}</span>
-              {agent.id && agent.status !== "deleted" ? <AgentProfileContext agentId={agent.id} /> : null}
+              {agent.id && agent.status !== "deleted" ? (
+                <AgentProfileContext agentId={agent.id} limitTokens={agent.context_limit_tokens} />
+              ) : null}
               {!hasSubscription && role ? <span className="agent-avatar-profile-role">{role}</span> : null}
               {!hasSubscription && description ? <span className="agent-avatar-profile-description">{description}</span> : null}
             </span>

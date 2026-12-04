@@ -59,6 +59,7 @@ type AgentDraftRequest = {
   environmentVariables?: string | null;
   workingDirectory: string;
   dailyBudgetMicros?: number | null;
+  contextLimitTokens?: number | null;
 };
 
 export type ApiContract = {

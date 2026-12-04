@@ -936,7 +936,7 @@ async fn supervisor_start_agent(
     let row = sqlx::query(
         r#"
         select handle, runtime, model, reasoning_effort, service_tier, launch_command,
-               environment_variables, working_directory, avatar
+               environment_variables, working_directory, avatar, context_limit_tokens
         from agents
         where id = $1
         "#,
@@ -955,6 +955,7 @@ async fn supervisor_start_agent(
     let environment_variables: String = row.get("environment_variables");
     let working_directory: String = row.get::<String, _>("working_directory").trim().to_owned();
     let avatar: Option<String> = row.get("avatar");
+    let context_limit_tokens: i64 = row.get("context_limit_tokens");
     // Queued before the login broke: leave the request queued for the resume.
     if let Some(work_item_id) = work_item_id {
         if provider_needs_login(pool, Some(&runtime)).await? {
@@ -1117,6 +1118,10 @@ async fn supervisor_start_agent(
         .await;
     }
     if runtime.eq_ignore_ascii_case("claude") {
+        let claude_env = crate::agent_environment::effective_claude_environment(
+            &environment_variables,
+            context_limit_tokens,
+        );
         return claude::supervisor_start_claude_streaming_agent(
             pool,
             &registries.claude,
@@ -1126,7 +1131,7 @@ async fn supervisor_start_agent(
             model,
             reasoning_effort,
             working_directory,
-            environment_variables,
+            claude_env,
             work_item_prompt,
             rendered_context_max_seq,
             surface_delivery,

@@ -34,6 +34,7 @@ pub(crate) struct CreateAgentRequest {
     pub(crate) environment_variables: Option<String>,
     pub(crate) working_directory: String,
     pub(crate) daily_budget_micros: Option<i64>,
+    pub(crate) context_limit_tokens: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -53,6 +54,7 @@ pub(crate) struct UpdateAgentRequest {
     pub(crate) environment_variables: Option<String>,
     pub(crate) working_directory: String,
     pub(crate) daily_budget_micros: Option<i64>,
+    pub(crate) context_limit_tokens: Option<i64>,
 }
 
 pub(crate) async fn update_owner_profile(
@@ -87,6 +89,7 @@ pub(crate) async fn create_agent(
         request.environment_variables,
         request.working_directory,
         request.daily_budget_micros,
+        request.context_limit_tokens,
     )
     .await
     .map(|agent_id| agent_id.to_string())
@@ -112,6 +115,7 @@ pub(crate) async fn update_agent(
         request.environment_variables,
         request.working_directory,
         request.daily_budget_micros,
+        request.context_limit_tokens,
     )
     .await
 }

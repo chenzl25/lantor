@@ -86,3 +86,47 @@ export function formatTokenCount(value: number) {
   if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
   return String(value);
 }
+
+/** Soft visual cue for agents with no configured hard context limit. */
+export const DEFAULT_HIGH_CONTEXT_WARN_TOKENS = 500_000;
+export const MIN_CONTEXT_LIMIT_TOKENS = 20_000;
+
+export type ContextWatermarkTone = "normal" | "warn" | "critical";
+
+export function contextWatermarkTone(
+  tokens: number,
+  limitTokens?: number | null,
+): ContextWatermarkTone {
+  if (tokens <= 0) return "normal";
+  if (limitTokens && limitTokens > 0) {
+    const ratio = tokens / limitTokens;
+    if (ratio >= 0.95) return "critical";
+    if (ratio >= 0.8) return "warn";
+    return "normal";
+  }
+  return tokens >= DEFAULT_HIGH_CONTEXT_WARN_TOKENS ? "warn" : "normal";
+}
+
+export function formatContextSummary(tokens: number, limitTokens?: number | null): string {
+  if (limitTokens && limitTokens > 0) {
+    return `${formatTokenCount(tokens)} / ${formatTokenCount(limitTokens)} tokens`;
+  }
+  return `${formatTokenCount(tokens)} tokens`;
+}
+
+/** Parses owner form input such as "300000", "300k", or "1m" into a token cap (0 when empty). */
+export function parseContextLimitTokens(raw: string): number | null {
+  const trimmed = raw.trim().toLowerCase().replace(/[,\s_]+/g, "");
+  if (!trimmed) return 0;
+  const match = trimmed.match(/^(\d+(?:\.\d+)?)([km])?$/);
+  if (!match) return null;
+  const base = Number(match[1]);
+  if (!Number.isFinite(base) || base < 0) return null;
+  const multiplier = match[2] === "m" ? 1_000_000 : match[2] === "k" ? 1_000 : 1;
+  return Math.round(base * multiplier);
+}
+
+export function formatContextLimitInput(limitTokens?: number | null): string {
+  if (!limitTokens || limitTokens <= 0) return "";
+  return String(limitTokens);
+}

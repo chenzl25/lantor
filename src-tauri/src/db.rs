@@ -328,6 +328,7 @@ pub(crate) async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             environment_variables text not null default '',
             working_directory text not null default '',
             daily_budget_micros integer not null default 0,
+            context_limit_tokens integer not null default 0,
             reasoning_effort text not null default 'medium',
             service_tier text not null default '',
             created_at text not null default (strftime('%Y-%m-%dT%H:%M:%f+00:00','now'))
@@ -898,6 +899,13 @@ pub(crate) async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     .await?;
     ensure_text_column(pool, "agents", "runtime_restart_requested_at", "text").await?;
     ensure_text_column(pool, "agents", "session_reset_at", "text").await?;
+    ensure_text_column(
+        pool,
+        "agents",
+        "context_limit_tokens",
+        "integer not null default 0",
+    )
+    .await?;
     ensure_text_column(
         pool,
         "channel_github_repositories",
