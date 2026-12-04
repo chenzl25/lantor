@@ -1,7 +1,8 @@
-import { Image, MessageSquare, Monitor, Moon, Sun, Type } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Image, LogOut, MessageSquare, Monitor, Moon, Sun, Type } from "lucide-react";
 import { setAgentReplyMode, useAgentReplyMode } from "../hooks/useAgentReplyMode";
 import { supervisorStatusLines } from "../supervisor-status";
-import type { SupervisorStatus } from "../types";
+import type { SupervisorStatus, WebAccessSession } from "../types";
 import { Modal } from "./Modal";
 
 export type ThemePreference = "auto" | "light" | "dark";
@@ -15,6 +16,8 @@ type SettingsModalProps = {
   fontPreset: FontPreset;
   showImageThumbnails: boolean;
   supervisor?: SupervisorStatus;
+  webAccess?: WebAccessSession | null;
+  onSignOutWebAccess?: () => Promise<void>;
   onThemePreferenceChange: (value: ThemePreference) => void;
   onChatTextSizeChange: (value: ChatTextSize) => void;
   onFontPresetChange: (value: FontPreset) => void;
@@ -57,6 +60,8 @@ export function SettingsModal({
   fontPreset,
   showImageThumbnails,
   supervisor,
+  webAccess,
+  onSignOutWebAccess,
   onThemePreferenceChange,
   onChatTextSizeChange,
   onFontPresetChange,
@@ -64,7 +69,26 @@ export function SettingsModal({
   onClose,
 }: SettingsModalProps) {
   const agentReplyMode = useAgentReplyMode();
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const [supervisorState, ...supervisorNotes] = supervisorStatusLines(supervisor);
+
+  useEffect(() => {
+    if (!open) {
+      setConfirmSignOut(false);
+      setSigningOut(false);
+    }
+  }, [open]);
+
+  async function handleConfirmSignOut() {
+    if (!onSignOutWebAccess || signingOut) return;
+    setSigningOut(true);
+    try {
+      await onSignOutWebAccess();
+    } catch {
+      setSigningOut(false);
+    }
+  }
   return (
     <Modal open={open} title="Settings" onClose={onClose} width={560}>
       <section className="settings-panel">
@@ -161,6 +185,51 @@ export function SettingsModal({
             {supervisorNotes.map((note) => <p key={note}>{note}</p>)}
           </div>
         </fieldset>
+        {webAccess && onSignOutWebAccess && (
+          <fieldset className="settings-fieldset">
+            <legend>Cloudflare Access</legend>
+            <div className="settings-status settings-access-card">
+              <div className="settings-access-copy">
+                <strong>{webAccess.email || "Signed in via Cloudflare Access"}</strong>
+                <p>
+                  Signing out ends this browser&apos;s Cloudflare Access session, turns off push
+                  notifications on this device, and clears cached offline messages and unsent drafts.
+                </p>
+              </div>
+              <div className="settings-access-actions">
+                {confirmSignOut ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={signingOut}
+                      onClick={() => setConfirmSignOut(false)}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="danger"
+                      disabled={signingOut}
+                      onClick={() => void handleConfirmSignOut()}
+                    >
+                      <LogOut size={15} />
+                      {signingOut ? "Signing out…" : "Confirm sign out"}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="danger"
+                    onClick={() => setConfirmSignOut(true)}
+                  >
+                    <LogOut size={15} />
+                    Sign out
+                  </button>
+                )}
+              </div>
+            </div>
+          </fieldset>
+        )}
       </section>
     </Modal>
   );

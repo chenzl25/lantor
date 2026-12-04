@@ -93,6 +93,7 @@ export function composerDraftKey(scope: ComposerDraftScope, id: string | null | 
 let pendingDrafts = new Map<string, string>();
 let saveTimer: number | undefined;
 let listeningForHide = false;
+let writesSuspended = false;
 
 /**
  * Queues the latest text of one composer. Composers report every edit, before
@@ -101,7 +102,7 @@ let listeningForHide = false;
  * since iOS may discard a hidden page without another event.
  */
 export function rememberComposerDraft(key: string | null, text: string) {
-  if (!key || typeof window === "undefined") return;
+  if (writesSuspended || !key || typeof window === "undefined") return;
   pendingDrafts.set(key, text);
   if (!listeningForHide) {
     listeningForHide = true;
@@ -115,12 +116,40 @@ export function rememberComposerDraft(key: string | null, text: string) {
 }
 
 export function flushComposerDrafts() {
-  window.clearTimeout(saveTimer);
+  if (typeof window !== "undefined") window.clearTimeout(saveTimer);
   saveTimer = undefined;
-  if (pendingDrafts.size === 0) return;
+  if (writesSuspended || pendingDrafts.size === 0) {
+    pendingDrafts = new Map();
+    return;
+  }
   const changes = pendingDrafts;
   pendingDrafts = new Map();
   saveComposerDrafts(changes);
+}
+
+/**
+ * Drops every stored and queued draft. Pass `suspendFutureWrites: true` during
+ * sign-out so `pagehide` cannot flush an in-memory draft back into storage.
+ */
+export function clearAllComposerDrafts(options?: {
+  storage?: Storage;
+  suspendFutureWrites?: boolean;
+}) {
+  if (options?.suspendFutureWrites) writesSuspended = true;
+  if (typeof window !== "undefined") window.clearTimeout(saveTimer);
+  saveTimer = undefined;
+  pendingDrafts = new Map();
+  const storage = options?.storage ?? (typeof window !== "undefined" ? window.localStorage : undefined);
+  if (!storage) return;
+  try {
+    storage.removeItem(COMPOSER_DRAFTS_STORAGE_KEY);
+  } catch {
+    // Storage may be unavailable; ignore during sign-out cleanup.
+  }
+}
+
+export function resumeComposerDraftWritesForTests() {
+  writesSuspended = false;
 }
 
 function draftTexts(channelDrafts: Record<string, { text: string }>, threadDrafts: Record<string, { text: string }>) {

@@ -4,8 +4,12 @@ import {
   COMPOSER_DRAFTS_STORAGE_KEY,
   MAX_STORED_DRAFTS,
   STORED_DRAFT_MAX_AGE_MS,
+  clearAllComposerDrafts,
   composerDraftChanges,
+  flushComposerDrafts,
   loadComposerDrafts,
+  rememberComposerDraft,
+  resumeComposerDraftWritesForTests,
   saveComposerDrafts,
 } from "../src/composer-drafts";
 
@@ -78,4 +82,15 @@ test("only changed drafts are written", () => {
     "thread:t2": "new",
     "thread:t1": "",
   });
+});
+
+test("clearAllComposerDrafts removes stored drafts and suspends future flushes during sign-out", (t) => {
+  t.after(() => resumeComposerDraftWritesForTests());
+  const storage = new MemoryStorage();
+  saveComposerDrafts(new Map([["channel:c1", "sensitive draft"]]), storage, 1_000);
+  clearAllComposerDrafts({ storage, suspendFutureWrites: true });
+  assert.equal(storage.getItem(COMPOSER_DRAFTS_STORAGE_KEY), null);
+  rememberComposerDraft("channel:c1", "should not persist");
+  flushComposerDrafts();
+  assert.equal(storage.getItem(COMPOSER_DRAFTS_STORAGE_KEY), null);
 });

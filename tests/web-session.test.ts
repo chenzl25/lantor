@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { apiInvoke, apiInvokeMeasured, sendMessage } from "../src/apiClient";
-import { checkWebSession, isWebSessionExpired, sessionFetch, subscribeWebSession } from "../src/web-session";
+import {
+  DEFAULT_CLOUDFLARE_ACCESS_LOGOUT_URL,
+  checkWebSession,
+  isWebSessionExpired,
+  isWebSigningOut,
+  resetWebSigningOutForTests,
+  safeSameOriginLogoutUrl,
+  sessionFetch,
+  signOutWebAccess,
+  subscribeWebSession,
+} from "../src/web-session";
 
 test("proxy expiry pauses requests, preserves mutations, and recovers only on a valid health response", async (t) => {
   const originalFetch = globalThis.fetch;
@@ -94,4 +104,54 @@ test("proxy expiry pauses requests, preserves mutations, and recovers only on a 
   respond = async () => Response.json({ ok: true });
   await checkWebSession();
   assert.deepEqual(states, [true, false, true, false]);
+});
+
+test("safeSameOriginLogoutUrl allows only same-origin relative paths", () => {
+  assert.equal(safeSameOriginLogoutUrl("/cdn-cgi/access/logout"), "/cdn-cgi/access/logout");
+  assert.equal(safeSameOriginLogoutUrl("  /cdn-cgi/access/logout?returnTo=/  "), "/cdn-cgi/access/logout?returnTo=/");
+  assert.equal(safeSameOriginLogoutUrl("https://evil.example/logout"), DEFAULT_CLOUDFLARE_ACCESS_LOGOUT_URL);
+  assert.equal(safeSameOriginLogoutUrl("//evil.example/logout"), DEFAULT_CLOUDFLARE_ACCESS_LOGOUT_URL);
+  assert.equal(safeSameOriginLogoutUrl("/bad\npath"), DEFAULT_CLOUDFLARE_ACCESS_LOGOUT_URL);
+  assert.equal(safeSameOriginLogoutUrl(""), DEFAULT_CLOUDFLARE_ACCESS_LOGOUT_URL);
+});
+
+test("signOutWebAccess runs cleanup in order, survives failures, and navigates to logout", async (t) => {
+  t.after(() => resetWebSigningOutForTests());
+  const order: string[] = [];
+  let navigatedTo = "";
+
+  await signOutWebAccess("/cdn-cgi/access/logout", {
+    disablePush: async () => {
+      assert.equal(isWebSigningOut(), true);
+      order.push("push");
+      throw new Error("offline");
+    },
+    clearResumeCache: async () => {
+      order.push("resume");
+    },
+    clearAppBadge: async () => {
+      order.push("badge");
+    },
+    clearDrafts: () => {
+      order.push("drafts");
+    },
+    navigate: (url) => {
+      order.push("navigate");
+      navigatedTo = url;
+    },
+  });
+
+  assert.equal(navigatedTo, "/cdn-cgi/access/logout");
+  assert.deepEqual(order.slice(0, 3).sort(), ["badge", "push", "resume"]);
+  assert.deepEqual(order.slice(3), ["drafts", "navigate"]);
+
+  // A stalled push/cache operation must not block sign-out past the timeout.
+  resetWebSigningOutForTests();
+  let timedOutNav = "";
+  await signOutWebAccess("https://evil.example/logout", {
+    disablePush: () => new Promise(() => {}),
+    cleanupTimeoutMs: 20,
+    navigate: (url) => { timedOutNav = url; },
+  });
+  assert.equal(timedOutNav, DEFAULT_CLOUDFLARE_ACCESS_LOGOUT_URL);
 });

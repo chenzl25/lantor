@@ -394,6 +394,7 @@ async fn load_bootstrap_with_options(
     let mut bootstrap = Bootstrap {
         db_url,
         web_base_url: configured_web_base_url(),
+        web_access: None,
         owner_profile,
         channels,
         thread_activities,

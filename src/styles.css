@@ -8446,6 +8446,51 @@ body.resizing-column * {
   overflow-wrap: anywhere;
 }
 
+.settings-access-card {
+  gap: 10px;
+}
+
+.settings-access-copy {
+  display: grid;
+  gap: 4px;
+}
+
+.settings-access-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.settings-access-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-control-flat);
+  color: var(--ink);
+  font-size: var(--type-size-meta);
+  font-weight: var(--type-weight-semibold);
+}
+
+.settings-access-actions button:hover:not(:disabled) {
+  background: var(--bg-control-hover);
+}
+
+.settings-access-actions button.danger {
+  border-color: transparent;
+  background: var(--badge-phase-error-bg);
+  color: var(--badge-phase-error-ink);
+}
+
+.settings-access-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
+}
+
 .settings-toggle-row input {
   width: 18px;
   height: 18px;

@@ -4,7 +4,7 @@ const PREFIX = "lantor-shell-v1-";
 const CACHE = PREFIX + version;
 const paths = new Set(entries.map((entry) => entry.url));
 const hashedAsset = /^\/assets\/[^/]+-[\w-]{8,}\.(?:js|css|woff2?|ttf|otf|png|svg|webp|avif|ico)$/;
-const privatePath = (path) => /^(?:\/api|\/attachments)(?:\/|$)/.test(path);
+const privatePath = (path) => /^(?:\/api|\/attachments|\/cdn-cgi)(?:\/|$)/.test(path);
 
 async function matchesIntegrity(response, expectedIntegrity) {
   if (!response?.ok || !expectedIntegrity?.startsWith("sha256-") || !self.crypto?.subtle) return false;

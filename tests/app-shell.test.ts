@@ -37,6 +37,8 @@ test("app-shell build is content-versioned and precaches only verified emitted s
   }
   assert.match(await readFile(join(directory, "index.html"), "utf8"), new RegExp(`name="lantor-shell-version" content="${first.version}"`));
   assert.equal((await build()).version, first.version, "identical inputs keep the worker version stable");
+  const swText = await readFile(join(directory, "sw.js"), "utf8");
+  assert.match(swText, /\/cdn-cgi/, "service worker explicitly bypasses Cloudflare Access /cdn-cgi paths");
   await writeFile(join(directory, "assets/app-abcdefgh.js"), "console.log('build two')");
   assert.notEqual((await build()).version, first.version, "even same-name content changes invalidate the manifest");
 });
