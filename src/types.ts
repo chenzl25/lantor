@@ -473,6 +473,46 @@ export type GithubInbox = {
   items: GithubInboxItem[];
 };
 
+export type GithubActorSummary = {
+  login: string;
+  avatar_url: string;
+};
+
+export type GithubReactionCount = {
+  content: string;
+  count: number;
+};
+
+export type GithubInboxDetail = {
+  name_with_owner: string;
+  number: number;
+  kind: "pull" | "issue";
+  state: string;
+  is_draft: boolean;
+  author_login: string;
+  author_avatar_url: string;
+  author_association: string;
+  author_pr_count: number | null;
+  author_merged_pr_count: number | null;
+  review_decision: string;
+  approvers: GithubActorSummary[];
+  changes_requested_by: GithubActorSummary[];
+  reactions: GithubReactionCount[];
+  comments_count: number;
+  reviews_count: number;
+  last_comment_at: string;
+  last_comment_author: string;
+  last_activity_kind: string;
+  last_activity_at: string;
+  last_activity_author: string;
+  updated_at: string;
+};
+
+export type GithubInboxDetailLookup = {
+  items: GithubInboxDetail[];
+  error: string | null;
+};
+
 export type GithubReferences = {
   repositories: GithubReferenceRepository[];
   items: GithubReferenceItem[];

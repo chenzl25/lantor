@@ -15024,12 +15024,167 @@ body.resizing-column * {
   white-space: nowrap;
 }
 
+.github-inbox-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 10px;
+  margin-top: 5px;
+  color: var(--ink-muted);
+  font-size: var(--type-size-meta);
+  line-height: 18px;
+}
+
+.github-inbox-author {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--ink-secondary);
+}
+
+.github-inbox-author-login {
+  font-weight: var(--type-weight-medium);
+  white-space: nowrap;
+}
+
+.github-inbox-avatar {
+  flex: 0 0 auto;
+  border-radius: 999px;
+  object-fit: cover;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-recessed);
+}
+
+.github-inbox-avatar.fallback {
+  display: inline-grid;
+  place-items: center;
+  color: var(--ink-secondary);
+  font-size: 10px;
+  font-weight: var(--type-weight-semibold);
+}
+
+.github-inbox-pr-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-recessed) 70%, transparent);
+  color: var(--ink-muted);
+  font-size: var(--type-size-caption);
+  font-weight: var(--type-weight-medium);
+  line-height: 17px;
+  white-space: nowrap;
+}
+
+.github-inbox-pr-count.first-time {
+  border-color: var(--accent-soft-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.github-inbox-review-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 7px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  font-size: var(--type-size-caption);
+  font-weight: var(--type-weight-semibold);
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.github-inbox-review-badge.approved {
+  border-color: color-mix(in srgb, var(--status-success) 28%, transparent);
+  background: var(--status-success-soft);
+  color: var(--status-success);
+}
+
+.github-inbox-review-badge.changes {
+  border-color: var(--status-danger-border);
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
+}
+
+.github-inbox-review-badge.pending {
+  background: color-mix(in srgb, var(--bg-recessed) 65%, transparent);
+  color: var(--ink-muted);
+  font-weight: var(--type-weight-medium);
+}
+
+.github-inbox-avatar-stack {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 2px;
+}
+
+.github-inbox-avatar-stack .github-inbox-avatar {
+  border: 1px solid var(--bg-panel);
+}
+
+.github-inbox-avatar-stack .github-inbox-avatar + .github-inbox-avatar {
+  margin-left: -4px;
+}
+
+.github-inbox-reactions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.github-inbox-reaction {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-recessed) 55%, transparent);
+  color: var(--ink-secondary);
+  font-size: var(--type-size-caption);
+  font-weight: var(--type-weight-medium);
+  line-height: 17px;
+  white-space: nowrap;
+}
+
+.github-inbox-reaction.overflow {
+  color: var(--ink-muted);
+}
+
+.github-inbox-activity,
+.github-inbox-activity-event {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ink-secondary);
+  font-size: var(--type-size-caption);
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.github-inbox-activity.muted {
+  color: var(--ink-muted);
+}
+
+.github-inbox-activity-sep {
+  color: var(--ink-muted);
+}
+
+.github-inbox-activity-event {
+  color: var(--ink-muted);
+}
+
 .github-inbox-links {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 14px;
-  margin-top: 4px;
+  margin-top: 6px;
 }
 
 .github-inbox-thread,

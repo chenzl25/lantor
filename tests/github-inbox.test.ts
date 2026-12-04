@@ -12,8 +12,14 @@ import {
   githubNotificationsByResource,
   matchesGithubInboxFilter,
 } from "../src/github-inbox";
+import {
+  githubAuthorPrBadge,
+  githubDiscussionSummary,
+  githubReactionEmoji,
+  githubReviewBadge,
+} from "../src/github-inbox-details";
 import { scopesForRefresh } from "../src/ui-state-sync";
-import type { GithubInbox, GithubInboxItem } from "../src/types";
+import type { GithubInbox, GithubInboxDetail, GithubInboxItem } from "../src/types";
 
 function item(thread_id: string, reason: string, unread: boolean, repository = "org/repo"): GithubInboxItem {
   return {
@@ -109,4 +115,111 @@ test("a bound channel shows the pull request and issue threads of its repository
   assert.equal(byResource.get(githubNotificationKey("Issue", 7))?.thread_id, "7");
   // Pull request 7 and issue 7 are different resources.
   assert.equal(byResource.get(githubNotificationKey("PullRequest", 7)), undefined);
+});
+
+function detailFixture(extra: Partial<GithubInboxDetail> = {}): GithubInboxDetail {
+  return {
+    name_with_owner: "org/repo",
+    number: 101,
+    kind: "pull",
+    state: "open",
+    is_draft: false,
+    author_login: "alice",
+    author_avatar_url: "https://avatars.githubusercontent.com/u/1?s=64",
+    author_association: "CONTRIBUTOR",
+    author_pr_count: 14,
+    author_merged_pr_count: 11,
+    review_decision: "",
+    approvers: [],
+    changes_requested_by: [],
+    reactions: [],
+    comments_count: 0,
+    reviews_count: 0,
+    last_comment_at: "",
+    last_comment_author: "",
+    last_activity_kind: "",
+    last_activity_at: "",
+    last_activity_author: "",
+    updated_at: "2026-12-04T10:00:00Z",
+    ...extra,
+  };
+}
+
+test("author PR badge highlights first-time PRs and summarizes repo history", () => {
+  const repeat = githubAuthorPrBadge(detailFixture());
+  assert.deepEqual(repeat, {
+    label: "14 PRs",
+    title: "@alice · 14 PRs in org/repo · 11 merged · Contributor",
+    highlight: false,
+  });
+
+  const first = githubAuthorPrBadge(detailFixture({
+    author_pr_count: 1,
+    author_merged_pr_count: 0,
+    author_association: "FIRST_TIME_CONTRIBUTOR",
+  }));
+  assert.deepEqual(first, {
+    label: "1st PR",
+    title: "@alice · 1 PR in org/repo · 0 merged · First-time contributor",
+    highlight: true,
+  });
+
+  assert.equal(githubAuthorPrBadge(detailFixture({ author_pr_count: null })), null);
+});
+
+test("review badge distinguishes changes requested, approvals, and open PRs awaiting review", () => {
+  const approved = githubReviewBadge(detailFixture({
+    review_decision: "APPROVED",
+    approvers: [
+      { login: "bob", avatar_url: "" },
+      { login: "carol", avatar_url: "" },
+    ],
+  }));
+  assert.equal(approved?.tone, "approved");
+  assert.equal(approved?.label, "2 approved");
+  assert.equal(approved?.title, "Approved by @bob, @carol");
+
+  const changes = githubReviewBadge(detailFixture({
+    review_decision: "CHANGES_REQUESTED",
+    approvers: [{ login: "carol", avatar_url: "" }],
+    changes_requested_by: [{ login: "bob", avatar_url: "" }],
+  }));
+  assert.equal(changes?.tone, "changes");
+  assert.equal(changes?.label, "Changes requested");
+
+  const pending = githubReviewBadge(detailFixture());
+  assert.equal(pending?.tone, "pending");
+  assert.equal(pending?.label, "Needs review");
+
+  assert.equal(githubReviewBadge(detailFixture({ is_draft: true })), null);
+  assert.equal(githubReviewBadge(detailFixture({ kind: "issue" })), null);
+});
+
+test("discussion summary tracks latest comment and newer non-comment activity", () => {
+  const withPush = githubDiscussionSummary(detailFixture({
+    comments_count: 3,
+    reviews_count: 2,
+    last_comment_at: "2026-12-04T09:00:00Z",
+    last_comment_author: "bob",
+    last_activity_kind: "pushed",
+    last_activity_at: "2026-12-04T09:30:00Z",
+    last_activity_author: "alice",
+  }));
+  assert.equal(withPush.totalDiscussions, 5);
+  assert.equal(withPush.lastCommentAuthor, "bob");
+  assert.equal(withPush.latestNonCommentActivity?.verb, "pushed");
+  assert.equal(withPush.latestNonCommentActivity?.author, "alice");
+
+  const commentOnly = githubDiscussionSummary(detailFixture({
+    comments_count: 1,
+    last_comment_at: "2026-12-04T09:00:00Z",
+    last_comment_author: "bob",
+    last_activity_kind: "commented",
+    last_activity_at: "2026-12-04T09:00:00Z",
+    last_activity_author: "bob",
+  }));
+  assert.equal(commentOnly.latestNonCommentActivity, null);
+
+  assert.equal(githubReactionEmoji("THUMBS_UP"), "👍");
+  assert.equal(githubReactionEmoji("ROCKET"), "🚀");
 });

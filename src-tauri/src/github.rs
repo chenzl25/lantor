@@ -18,10 +18,14 @@ use crate::{
 
 mod comparisons;
 mod inbox;
+mod inbox_details;
 mod pull_requests;
 mod reference_states;
 mod references;
 
+pub(crate) use inbox_details::{
+    lookup_github_inbox_details, GithubInboxDetailKey, GithubInboxDetailLookup,
+};
 pub(crate) use reference_states::{
     lookup_github_reference_states, GithubReferenceKey, GithubReferenceLookup,
 };

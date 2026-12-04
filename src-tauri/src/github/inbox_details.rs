@@ -1,0 +1,1308 @@
+//! Rich metadata for GitHub notification rows: author profile and repository
+//! PR count, review approvals / change requests, reactions, and latest comment
+//! or timeline activity.
+//!
+//! Looked up on demand per visible repository batch through `gh api graphql`
+//! and cached in SQLite (`github_inbox_detail_cache` and
+//! `github_author_repo_pr_cache`) so chat `#123` lookups stay lightweight and
+//! reopening the inbox is instant.
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    future::Future,
+};
+
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::{Row, SqlitePool};
+
+use super::{parse_json, run_github_graphql_partial};
+use crate::app::{to_string, CommandResult};
+
+/// Upper bound per request; extra items are ignored.
+const MAX_LOOKUP_DETAILS: usize = 100;
+/// Keep GraphQL queries modest so large repositories do not 504.
+const DETAIL_BATCH_SIZE: usize = 20;
+/// Five authors × two search aliases (total + merged PRs) per GraphQL query.
+const AUTHOR_STATS_BATCH_SIZE: usize = 5;
+/// Cap author search lookups per request to stay well clear of search limits.
+const MAX_AUTHOR_STATS_PER_REQUEST: usize = 20;
+const MISSING_KIND: &str = "missing";
+
+fn open_ttl() -> Duration {
+    Duration::minutes(10)
+}
+
+fn closed_ttl() -> Duration {
+    Duration::hours(24)
+}
+
+fn author_stats_ttl() -> Duration {
+    Duration::hours(24)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GithubInboxDetailKey {
+    pub(crate) name_with_owner: String,
+    pub(crate) number: i64,
+    /// Notification's `updated_at`; when newer than the cached item's
+    /// `github_updated_at`, forces a fresh fetch even inside the TTL window.
+    #[serde(default)]
+    pub(crate) updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct GithubActorSummary {
+    pub(crate) login: String,
+    pub(crate) avatar_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct GithubReactionCount {
+    pub(crate) content: String,
+    pub(crate) count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(crate) struct GithubInboxDetail {
+    pub(crate) name_with_owner: String,
+    pub(crate) number: i64,
+    /// `pull` or `issue`.
+    pub(crate) kind: String,
+    /// `open`, `closed` or `merged`.
+    pub(crate) state: String,
+    pub(crate) is_draft: bool,
+    pub(crate) author_login: String,
+    pub(crate) author_avatar_url: String,
+    pub(crate) author_association: String,
+    pub(crate) author_pr_count: Option<i64>,
+    pub(crate) author_merged_pr_count: Option<i64>,
+    /// `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`, or empty.
+    pub(crate) review_decision: String,
+    pub(crate) approvers: Vec<GithubActorSummary>,
+    pub(crate) changes_requested_by: Vec<GithubActorSummary>,
+    pub(crate) reactions: Vec<GithubReactionCount>,
+    pub(crate) comments_count: i64,
+    pub(crate) reviews_count: i64,
+    pub(crate) last_comment_at: String,
+    pub(crate) last_comment_author: String,
+    /// `commented`, `approved`, `changes_requested`, `reviewed`, `pushed`,
+    /// `merged`, `closed`, `review_requested`, `ready`, or empty.
+    pub(crate) last_activity_kind: String,
+    pub(crate) last_activity_at: String,
+    pub(crate) last_activity_author: String,
+    pub(crate) updated_at: String,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct GithubInboxDetailLookup {
+    pub(crate) items: Vec<GithubInboxDetail>,
+    pub(crate) error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct StoredDetail {
+    name_with_owner: String,
+    number: i64,
+    kind: String,
+    state: String,
+    is_draft: bool,
+    author_login: String,
+    author_avatar_url: String,
+    author_association: String,
+    review_decision: String,
+    approvers: Vec<GithubActorSummary>,
+    changes_requested_by: Vec<GithubActorSummary>,
+    reactions: Vec<GithubReactionCount>,
+    comments_count: i64,
+    reviews_count: i64,
+    last_comment_at: String,
+    last_comment_author: String,
+    last_activity_kind: String,
+    last_activity_at: String,
+    last_activity_author: String,
+    updated_at: String,
+}
+
+struct CachedDetailEntry {
+    detail: Option<StoredDetail>,
+    fetched_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+struct CachedAuthorStats {
+    pr_count: i64,
+    merged_pr_count: i64,
+    fetched_at: DateTime<Utc>,
+}
+
+enum Outcome {
+    Found(StoredDetail),
+    Missing,
+    Failed,
+}
+
+type DetailKey = (String, i64);
+type AuthorKey = (String, String);
+
+struct NormalizedRequest {
+    repository_key: String,
+    name_with_owner: String,
+    number: i64,
+    hint_updated_at: Option<DateTime<Utc>>,
+}
+
+pub(crate) async fn lookup_github_inbox_details(
+    pool: &SqlitePool,
+    items: Vec<GithubInboxDetailKey>,
+) -> CommandResult<GithubInboxDetailLookup> {
+    lookup_with(pool, items, Utc::now(), run_github_graphql_partial).await
+}
+
+async fn lookup_with<F, Fut>(
+    pool: &SqlitePool,
+    requests: Vec<GithubInboxDetailKey>,
+    now: DateTime<Utc>,
+    run: F,
+) -> CommandResult<GithubInboxDetailLookup>
+where
+    F: Fn(Vec<String>) -> Fut,
+    Fut: Future<Output = CommandResult<Vec<u8>>>,
+{
+    let wanted = normalized_requests(requests);
+    if wanted.is_empty() {
+        return Ok(GithubInboxDetailLookup {
+            items: Vec::new(),
+            error: None,
+        });
+    }
+    let cached = load_cached_details(pool, &wanted).await?;
+    let cached_detail = |key: &DetailKey| cached.get(key).and_then(|entry| entry.detail.clone());
+
+    let mut details: Vec<StoredDetail> = Vec::new();
+    let mut stale: BTreeMap<String, (String, Vec<i64>)> = BTreeMap::new();
+    for request in &wanted {
+        let key = (request.repository_key.clone(), request.number);
+        match cached.get(&key) {
+            Some(entry) if is_detail_fresh(entry, request.hint_updated_at, now) => {
+                details.extend(entry.detail.clone());
+            }
+            _ => stale
+                .entry(request.repository_key.clone())
+                .or_insert_with(|| (request.name_with_owner.clone(), Vec::new()))
+                .1
+                .push(request.number),
+        }
+    }
+
+    let mut errors = Vec::new();
+    for (repository_key, (name_with_owner, numbers)) in stale {
+        for batch in numbers.chunks(DETAIL_BATCH_SIZE) {
+            let outcomes = match fetch_detail_batch(&run, &name_with_owner, batch).await {
+                Ok(outcomes) => outcomes,
+                Err(error) => {
+                    errors.push(format!("{name_with_owner}: {error}"));
+                    details.extend(
+                        batch
+                            .iter()
+                            .filter_map(|number| cached_detail(&(repository_key.clone(), *number))),
+                    );
+                    continue;
+                }
+            };
+            store_details(pool, &repository_key, &name_with_owner, &outcomes, now).await?;
+            let mut failed = false;
+            for (number, outcome) in outcomes {
+                match outcome {
+                    Outcome::Found(detail) => details.push(detail),
+                    Outcome::Missing => {}
+                    Outcome::Failed => {
+                        failed = true;
+                        details.extend(cached_detail(&(repository_key.clone(), number)));
+                    }
+                }
+            }
+            if failed {
+                errors.push(format!(
+                    "{name_with_owner}: GitHub did not return some notification details"
+                ));
+            }
+        }
+    }
+
+    let author_stats = resolve_author_pr_stats(pool, &details, now, &run).await?;
+
+    let mut items: Vec<GithubInboxDetail> = details
+        .into_iter()
+        .map(|detail| {
+            let author_key = (
+                detail.name_with_owner.to_ascii_lowercase(),
+                detail.author_login.to_ascii_lowercase(),
+            );
+            let stats = author_stats.get(&author_key);
+            GithubInboxDetail {
+                name_with_owner: detail.name_with_owner,
+                number: detail.number,
+                kind: detail.kind,
+                state: detail.state,
+                is_draft: detail.is_draft,
+                author_login: detail.author_login,
+                author_avatar_url: detail.author_avatar_url,
+                author_association: detail.author_association,
+                author_pr_count: stats.map(|entry| entry.pr_count),
+                author_merged_pr_count: stats.map(|entry| entry.merged_pr_count),
+                review_decision: detail.review_decision,
+                approvers: detail.approvers,
+                changes_requested_by: detail.changes_requested_by,
+                reactions: detail.reactions,
+                comments_count: detail.comments_count,
+                reviews_count: detail.reviews_count,
+                last_comment_at: detail.last_comment_at,
+                last_comment_author: detail.last_comment_author,
+                last_activity_kind: detail.last_activity_kind,
+                last_activity_at: detail.last_activity_at,
+                last_activity_author: detail.last_activity_author,
+                updated_at: detail.updated_at,
+            }
+        })
+        .collect();
+
+    items.sort_by(|left, right| {
+        (left.name_with_owner.to_ascii_lowercase(), left.number)
+            .cmp(&(right.name_with_owner.to_ascii_lowercase(), right.number))
+    });
+    Ok(GithubInboxDetailLookup {
+        items,
+        error: (!errors.is_empty()).then(|| errors.join("; ")),
+    })
+}
+
+fn valid_repository_part(part: &str) -> bool {
+    part.starts_with(|ch: char| ch.is_ascii_alphanumeric())
+        && part
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-'))
+}
+
+fn is_searchable_github_login(login: &str) -> bool {
+    let login = login.trim();
+    !login.is_empty()
+        && !login.eq_ignore_ascii_case("ghost")
+        && login.len() <= 39
+        && login
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+}
+
+fn parse_rfc3339(value: &str) -> Option<DateTime<Utc>> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    DateTime::parse_from_rfc3339(trimmed)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+fn normalized_requests(requests: Vec<GithubInboxDetailKey>) -> Vec<NormalizedRequest> {
+    let mut seen: HashMap<DetailKey, usize> = HashMap::new();
+    let mut out: Vec<NormalizedRequest> = Vec::new();
+    for request in requests {
+        let name_with_owner = request.name_with_owner.trim();
+        let Some((owner, repository)) = name_with_owner.split_once('/') else {
+            continue;
+        };
+        if !valid_repository_part(owner)
+            || !valid_repository_part(repository)
+            || !(1..=i64::from(i32::MAX)).contains(&request.number)
+        {
+            continue;
+        }
+        let repository_key = name_with_owner.to_ascii_lowercase();
+        let key = (repository_key.clone(), request.number);
+        let hint = request
+            .updated_at
+            .as_deref()
+            .and_then(parse_rfc3339);
+        if let Some(&index) = seen.get(&key) {
+            if let (Some(new_hint), current) = (hint, out[index].hint_updated_at) {
+                if current.is_none_or(|old| new_hint > old) {
+                    out[index].hint_updated_at = Some(new_hint);
+                }
+            }
+            continue;
+        }
+        if out.len() >= MAX_LOOKUP_DETAILS {
+            break;
+        }
+        seen.insert(key, out.len());
+        out.push(NormalizedRequest {
+            repository_key,
+            name_with_owner: name_with_owner.to_owned(),
+            number: request.number,
+            hint_updated_at: hint,
+        });
+    }
+    out
+}
+
+fn is_detail_fresh(
+    entry: &CachedDetailEntry,
+    hint_updated_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> bool {
+    if let (Some(hint), Some(detail)) = (hint_updated_at, &entry.detail) {
+        if hint > entry.fetched_at {
+            let newer_than_cached = parse_rfc3339(&detail.updated_at)
+                .is_none_or(|cached_updated| hint > cached_updated);
+            if newer_than_cached {
+                return false;
+            }
+        }
+    }
+    let ttl = match &entry.detail {
+        Some(detail) if detail.state == "merged" => return true,
+        Some(detail) if detail.state == "open" => open_ttl(),
+        _ => closed_ttl(),
+    };
+    now.signed_duration_since(entry.fetched_at) < ttl
+}
+
+async fn load_cached_details(
+    pool: &SqlitePool,
+    wanted: &[NormalizedRequest],
+) -> CommandResult<HashMap<DetailKey, CachedDetailEntry>> {
+    let keys = serde_json::to_string(
+        &wanted
+            .iter()
+            .map(|request| (&request.repository_key, request.number))
+            .collect::<Vec<_>>(),
+    )
+    .map_err(to_string)?;
+    let rows = sqlx::query(
+        r#"
+        select
+            repository_key, number, kind, name_with_owner, state, is_draft,
+            author_login, author_avatar_url, author_association, review_decision,
+            approvers_json, changes_requested_by_json, reactions_json,
+            comments_count, reviews_count, last_comment_at, last_comment_author,
+            last_activity_kind, last_activity_at, last_activity_author,
+            github_updated_at, fetched_at
+        from github_inbox_detail_cache
+        where (repository_key, number) in (
+            select json_extract(value, '$[0]'), json_extract(value, '$[1]')
+            from json_each($1)
+        )
+        "#,
+    )
+    .bind(keys)
+    .fetch_all(pool)
+    .await
+    .map_err(to_string)?;
+
+    let mut cached = HashMap::new();
+    for row in rows {
+        let Some(fetched_at) = parse_rfc3339(row.get::<&str, _>("fetched_at")) else {
+            continue;
+        };
+        let kind: String = row.get("kind");
+        let detail = match kind.as_str() {
+            "pull" | "issue" => Some(StoredDetail {
+                name_with_owner: row.get("name_with_owner"),
+                number: row.get("number"),
+                kind,
+                state: row.get("state"),
+                is_draft: row.get("is_draft"),
+                author_login: row.get("author_login"),
+                author_avatar_url: row.get("author_avatar_url"),
+                author_association: row.get("author_association"),
+                review_decision: row.get("review_decision"),
+                approvers: serde_json::from_str(row.get::<&str, _>("approvers_json"))
+                    .unwrap_or_default(),
+                changes_requested_by: serde_json::from_str(
+                    row.get::<&str, _>("changes_requested_by_json"),
+                )
+                .unwrap_or_default(),
+                reactions: serde_json::from_str(row.get::<&str, _>("reactions_json"))
+                    .unwrap_or_default(),
+                comments_count: row.get("comments_count"),
+                reviews_count: row.get("reviews_count"),
+                last_comment_at: row.get("last_comment_at"),
+                last_comment_author: row.get("last_comment_author"),
+                last_activity_kind: row.get("last_activity_kind"),
+                last_activity_at: row.get("last_activity_at"),
+                last_activity_author: row.get("last_activity_author"),
+                updated_at: row.get("github_updated_at"),
+            }),
+            _ => None,
+        };
+        cached.insert(
+            (row.get("repository_key"), row.get("number")),
+            CachedDetailEntry { detail, fetched_at },
+        );
+    }
+    Ok(cached)
+}
+
+async fn store_details(
+    pool: &SqlitePool,
+    repository_key: &str,
+    name_with_owner: &str,
+    outcomes: &[(i64, Outcome)],
+    now: DateTime<Utc>,
+) -> CommandResult<()> {
+    let fetched_at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(to_string)?;
+    for (number, outcome) in outcomes {
+        let missing;
+        let detail = match outcome {
+            Outcome::Found(detail) => detail,
+            Outcome::Missing => {
+                missing = StoredDetail {
+                    name_with_owner: name_with_owner.to_owned(),
+                    number: *number,
+                    kind: MISSING_KIND.to_owned(),
+                    state: String::new(),
+                    is_draft: false,
+                    author_login: String::new(),
+                    author_avatar_url: String::new(),
+                    author_association: String::new(),
+                    review_decision: String::new(),
+                    approvers: Vec::new(),
+                    changes_requested_by: Vec::new(),
+                    reactions: Vec::new(),
+                    comments_count: 0,
+                    reviews_count: 0,
+                    last_comment_at: String::new(),
+                    last_comment_author: String::new(),
+                    last_activity_kind: String::new(),
+                    last_activity_at: String::new(),
+                    last_activity_author: String::new(),
+                    updated_at: String::new(),
+                };
+                &missing
+            }
+            Outcome::Failed => continue,
+        };
+        let approvers_json = serde_json::to_string(&detail.approvers).map_err(to_string)?;
+        let changes_json =
+            serde_json::to_string(&detail.changes_requested_by).map_err(to_string)?;
+        let reactions_json = serde_json::to_string(&detail.reactions).map_err(to_string)?;
+        sqlx::query(
+            r#"
+            insert into github_inbox_detail_cache (
+                repository_key, number, kind, name_with_owner, state, is_draft,
+                author_login, author_avatar_url, author_association, review_decision,
+                approvers_json, changes_requested_by_json, reactions_json,
+                comments_count, reviews_count, last_comment_at, last_comment_author,
+                last_activity_kind, last_activity_at, last_activity_author,
+                github_updated_at, fetched_at
+            )
+            values (
+                $1, $2, $3, $4, $5, $6,
+                $7, $8, $9, $10,
+                $11, $12, $13,
+                $14, $15, $16, $17,
+                $18, $19, $20,
+                $21, $22
+            )
+            on conflict (repository_key, number) do update set
+                kind = excluded.kind,
+                name_with_owner = excluded.name_with_owner,
+                state = excluded.state,
+                is_draft = excluded.is_draft,
+                author_login = excluded.author_login,
+                author_avatar_url = excluded.author_avatar_url,
+                author_association = excluded.author_association,
+                review_decision = excluded.review_decision,
+                approvers_json = excluded.approvers_json,
+                changes_requested_by_json = excluded.changes_requested_by_json,
+                reactions_json = excluded.reactions_json,
+                comments_count = excluded.comments_count,
+                reviews_count = excluded.reviews_count,
+                last_comment_at = excluded.last_comment_at,
+                last_comment_author = excluded.last_comment_author,
+                last_activity_kind = excluded.last_activity_kind,
+                last_activity_at = excluded.last_activity_at,
+                last_activity_author = excluded.last_activity_author,
+                github_updated_at = excluded.github_updated_at,
+                fetched_at = excluded.fetched_at
+            "#,
+        )
+        .bind(repository_key)
+        .bind(number)
+        .bind(&detail.kind)
+        .bind(&detail.name_with_owner)
+        .bind(&detail.state)
+        .bind(detail.is_draft)
+        .bind(&detail.author_login)
+        .bind(&detail.author_avatar_url)
+        .bind(&detail.author_association)
+        .bind(&detail.review_decision)
+        .bind(approvers_json)
+        .bind(changes_json)
+        .bind(reactions_json)
+        .bind(detail.comments_count)
+        .bind(detail.reviews_count)
+        .bind(&detail.last_comment_at)
+        .bind(&detail.last_comment_author)
+        .bind(&detail.last_activity_kind)
+        .bind(&detail.last_activity_at)
+        .bind(&detail.last_activity_author)
+        .bind(&detail.updated_at)
+        .bind(&fetched_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(to_string)?;
+    }
+    tx.commit().await.map_err(to_string)
+}
+
+async fn resolve_author_pr_stats<F, Fut>(
+    pool: &SqlitePool,
+    details: &[StoredDetail],
+    now: DateTime<Utc>,
+    run: &F,
+) -> CommandResult<HashMap<AuthorKey, CachedAuthorStats>>
+where
+    F: Fn(Vec<String>) -> Fut,
+    Fut: Future<Output = CommandResult<Vec<u8>>>,
+{
+    let mut all_keys: Vec<AuthorKey> = Vec::new();
+    let mut seen_all = HashSet::new();
+    let mut pull_authors: Vec<(String, String, AuthorKey)> = Vec::new();
+    let mut seen_pull = HashSet::new();
+    for detail in details {
+        if !is_searchable_github_login(&detail.author_login) {
+            continue;
+        }
+        let key = (
+            detail.name_with_owner.to_ascii_lowercase(),
+            detail.author_login.to_ascii_lowercase(),
+        );
+        if seen_all.insert(key.clone()) {
+            all_keys.push(key.clone());
+        }
+        if detail.kind == "pull" && seen_pull.insert(key.clone()) {
+            pull_authors.push((
+                detail.name_with_owner.clone(),
+                detail.author_login.clone(),
+                key,
+            ));
+        }
+    }
+    if all_keys.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let mut stats = load_cached_author_stats(pool, &all_keys).await?;
+    let stale: Vec<(String, String, AuthorKey)> = pull_authors
+        .into_iter()
+        .filter(|(_, _, key)| {
+            stats
+                .get(key)
+                .is_none_or(|entry| now.signed_duration_since(entry.fetched_at) >= author_stats_ttl())
+        })
+        .take(MAX_AUTHOR_STATS_PER_REQUEST)
+        .collect();
+
+    for batch in stale.chunks(AUTHOR_STATS_BATCH_SIZE) {
+        let Ok(fetched) = fetch_author_stats_batch(run, batch, now).await else {
+            // Search has stricter secondary limits; degrade gracefully without
+            // failing the rest of the notification metadata.
+            continue;
+        };
+        if fetched.is_empty() {
+            continue;
+        }
+        store_author_stats(pool, &fetched, now).await?;
+        for (key, entry) in fetched {
+            stats.insert(key, entry);
+        }
+    }
+    Ok(stats)
+}
+
+async fn load_cached_author_stats(
+    pool: &SqlitePool,
+    keys: &[AuthorKey],
+) -> CommandResult<HashMap<AuthorKey, CachedAuthorStats>> {
+    let encoded = serde_json::to_string(keys).map_err(to_string)?;
+    let rows = sqlx::query(
+        r#"
+        select repository_key, author_login, pr_count, merged_pr_count, fetched_at
+        from github_author_repo_pr_cache
+        where (repository_key, author_login) in (
+            select json_extract(value, '$[0]'), json_extract(value, '$[1]')
+            from json_each($1)
+        )
+        "#,
+    )
+    .bind(encoded)
+    .fetch_all(pool)
+    .await
+    .map_err(to_string)?;
+
+    let mut cached = HashMap::new();
+    for row in rows {
+        let Some(fetched_at) = parse_rfc3339(row.get::<&str, _>("fetched_at")) else {
+            continue;
+        };
+        cached.insert(
+            (row.get("repository_key"), row.get("author_login")),
+            CachedAuthorStats {
+                pr_count: row.get("pr_count"),
+                merged_pr_count: row.get("merged_pr_count"),
+                fetched_at,
+            },
+        );
+    }
+    Ok(cached)
+}
+
+async fn store_author_stats(
+    pool: &SqlitePool,
+    entries: &[(AuthorKey, CachedAuthorStats)],
+    now: DateTime<Utc>,
+) -> CommandResult<()> {
+    let fetched_at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(to_string)?;
+    for ((repository_key, author_login), stats) in entries {
+        sqlx::query(
+            r#"
+            insert into github_author_repo_pr_cache (
+                repository_key, author_login, pr_count, merged_pr_count, fetched_at
+            )
+            values ($1, $2, $3, $4, $5)
+            on conflict (repository_key, author_login) do update set
+                pr_count = excluded.pr_count,
+                merged_pr_count = excluded.merged_pr_count,
+                fetched_at = excluded.fetched_at
+            "#,
+        )
+        .bind(repository_key)
+        .bind(author_login)
+        .bind(stats.pr_count)
+        .bind(stats.merged_pr_count)
+        .bind(&fetched_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(to_string)?;
+    }
+    tx.commit().await.map_err(to_string)
+}
+
+fn author_stats_query(batch: &[(String, String, AuthorKey)]) -> String {
+    let fields = batch
+        .iter()
+        .enumerate()
+        .map(|(index, (repo, login, _))| {
+            format!(
+                r#"
+        t{index}: search(query: "repo:{repo} is:pr author:{login}", type: ISSUE, first: 1) {{ issueCount }}
+        m{index}: search(query: "repo:{repo} is:pr is:merged author:{login}", type: ISSUE, first: 1) {{ issueCount }}"#
+            )
+        })
+        .collect::<String>();
+    format!("query {{ {fields} }}")
+}
+
+async fn fetch_author_stats_batch<F, Fut>(
+    run: &F,
+    batch: &[(String, String, AuthorKey)],
+    now: DateTime<Utc>,
+) -> CommandResult<Vec<(AuthorKey, CachedAuthorStats)>>
+where
+    F: Fn(Vec<String>) -> Fut,
+    Fut: Future<Output = CommandResult<Vec<u8>>>,
+{
+    let output = run(vec![
+        "api".to_owned(),
+        "graphql".to_owned(),
+        "-f".to_owned(),
+        format!("query={}", author_stats_query(batch)),
+    ])
+    .await?;
+    let response: Value = parse_json(&output, "GitHub author PR counts")?;
+    let Some(data) = response.get("data").and_then(Value::as_object) else {
+        return Err("GitHub returned no author PR stats".to_owned());
+    };
+    let mut results = Vec::new();
+    for (index, (_, _, key)) in batch.iter().enumerate() {
+        let total = data
+            .get(&format!("t{index}"))
+            .and_then(|value| value.get("issueCount"))
+            .and_then(Value::as_i64);
+        let merged = data
+            .get(&format!("m{index}"))
+            .and_then(|value| value.get("issueCount"))
+            .and_then(Value::as_i64);
+        if let (Some(pr_count), Some(merged_pr_count)) = (total, merged) {
+            results.push((
+                key.clone(),
+                CachedAuthorStats {
+                    pr_count,
+                    merged_pr_count,
+                    fetched_at: now,
+                },
+            ));
+        }
+    }
+    Ok(results)
+}
+
+fn detail_batch_query(numbers: &[i64]) -> String {
+    let fields = numbers
+        .iter()
+        .map(|number| {
+            format!(
+                r#"
+        n{number}: issueOrPullRequest(number: {number}) {{
+            __typename
+            ... on PullRequest {{
+                number state isDraft updatedAt authorAssociation reviewDecision
+                author {{ login avatarUrl(size: 64) }}
+                latestOpinionatedReviews(first: 20) {{
+                    nodes {{ state submittedAt author {{ login avatarUrl(size: 64) }} }}
+                }}
+                reactionGroups {{
+                    content
+                    reactors {{ totalCount }}
+                }}
+                comments(last: 1) {{
+                    totalCount
+                    nodes {{ createdAt author {{ login }} }}
+                }}
+                reviews(last: 1) {{
+                    totalCount
+                    nodes {{ state submittedAt author {{ login }} }}
+                }}
+                timelineItems(last: 1, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW, PULL_REQUEST_COMMIT, REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT, MERGED_EVENT, CLOSED_EVENT]) {{
+                    nodes {{
+                        __typename
+                        ... on IssueComment {{ createdAt author {{ login }} }}
+                        ... on PullRequestReview {{ submittedAt state author {{ login }} }}
+                        ... on PullRequestCommit {{ commit {{ committedDate author {{ user {{ login }} name }} }} }}
+                        ... on ReviewRequestedEvent {{ createdAt actor {{ login }} }}
+                        ... on ReadyForReviewEvent {{ createdAt actor {{ login }} }}
+                        ... on MergedEvent {{ createdAt actor {{ login }} }}
+                        ... on ClosedEvent {{ createdAt actor {{ login }} }}
+                    }}
+                }}
+            }}
+            ... on Issue {{
+                number state updatedAt authorAssociation
+                author {{ login avatarUrl(size: 64) }}
+                reactionGroups {{
+                    content
+                    reactors {{ totalCount }}
+                }}
+                comments(last: 1) {{
+                    totalCount
+                    nodes {{ createdAt author {{ login }} }}
+                }}
+            }}
+        }}"#
+            )
+        })
+        .collect::<String>();
+    format!(
+        "query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {fields} }} }}"
+    )
+}
+
+async fn fetch_detail_batch<F, Fut>(
+    run: &F,
+    name_with_owner: &str,
+    numbers: &[i64],
+) -> CommandResult<Vec<(i64, Outcome)>>
+where
+    F: Fn(Vec<String>) -> Fut,
+    Fut: Future<Output = CommandResult<Vec<u8>>>,
+{
+    let (owner, name) = name_with_owner
+        .split_once('/')
+        .ok_or_else(|| "invalid GitHub repository".to_owned())?;
+    let output = run(vec![
+        "api".to_owned(),
+        "graphql".to_owned(),
+        "-f".to_owned(),
+        format!("owner={owner}"),
+        "-f".to_owned(),
+        format!("name={name}"),
+        "-f".to_owned(),
+        format!("query={}", detail_batch_query(numbers)),
+    ])
+    .await?;
+    parse_detail_batch(&output, name_with_owner, numbers)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ActorNode {
+    login: String,
+    #[serde(default)]
+    avatar_url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpinionatedReviewNode {
+    state: String,
+    #[serde(default)]
+    author: Option<ActorNode>,
+}
+
+#[derive(Deserialize)]
+struct OpinionatedReviews {
+    #[serde(default)]
+    nodes: Vec<Option<OpinionatedReviewNode>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReactorsCount {
+    total_count: i64,
+}
+
+#[derive(Deserialize)]
+struct ReactionGroupNode {
+    content: String,
+    reactors: ReactorsCount,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CommentNode {
+    created_at: String,
+    #[serde(default)]
+    author: Option<ActorNode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CommentsConnection {
+    total_count: i64,
+    #[serde(default)]
+    nodes: Vec<Option<CommentNode>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewNode {
+    #[serde(default)]
+    submitted_at: Option<String>,
+    #[serde(default)]
+    author: Option<ActorNode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewsConnection {
+    total_count: i64,
+    #[serde(default)]
+    nodes: Vec<Option<ReviewNode>>,
+}
+
+#[derive(Deserialize)]
+struct CommitUserNode {
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct CommitAuthorNode {
+    #[serde(default)]
+    user: Option<CommitUserNode>,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CommitDetailNode {
+    #[serde(default)]
+    committed_date: String,
+    #[serde(default)]
+    author: Option<CommitAuthorNode>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TimelineNode {
+    #[serde(rename = "__typename", default)]
+    typename: String,
+    #[serde(default)]
+    created_at: Option<String>,
+    #[serde(default)]
+    submitted_at: Option<String>,
+    #[serde(default)]
+    state: Option<String>,
+    #[serde(default)]
+    author: Option<ActorNode>,
+    #[serde(default)]
+    actor: Option<ActorNode>,
+    #[serde(default)]
+    commit: Option<CommitDetailNode>,
+}
+
+#[derive(Deserialize)]
+struct TimelineConnection {
+    #[serde(default)]
+    nodes: Vec<Option<TimelineNode>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DetailNode {
+    #[serde(rename = "__typename")]
+    typename: String,
+    number: i64,
+    state: String,
+    #[serde(default)]
+    is_draft: bool,
+    updated_at: String,
+    #[serde(default)]
+    author: Option<ActorNode>,
+    #[serde(default)]
+    author_association: String,
+    #[serde(default)]
+    review_decision: Option<String>,
+    #[serde(default)]
+    latest_opinionated_reviews: Option<OpinionatedReviews>,
+    #[serde(default)]
+    reaction_groups: Vec<ReactionGroupNode>,
+    #[serde(default)]
+    comments: Option<CommentsConnection>,
+    #[serde(default)]
+    reviews: Option<ReviewsConnection>,
+    #[serde(default)]
+    timeline_items: Option<TimelineConnection>,
+}
+
+fn summarize_reactions(groups: Vec<ReactionGroupNode>) -> Vec<GithubReactionCount> {
+    let mut reactions: Vec<GithubReactionCount> = groups
+        .into_iter()
+        .filter(|group| group.reactors.total_count > 0)
+        .map(|group| GithubReactionCount {
+            content: group.content,
+            count: group.reactors.total_count,
+        })
+        .collect();
+    reactions.sort_by(|left, right| {
+        right
+            .count
+            .cmp(&left.count)
+            .then_with(|| left.content.cmp(&right.content))
+    });
+    reactions
+}
+
+fn pick_latest_comment(
+    comments: Option<&CommentsConnection>,
+    reviews: Option<&ReviewsConnection>,
+) -> (String, String) {
+    let comment_candidate = comments
+        .and_then(|conn| conn.nodes.iter().rev().find_map(|node| node.as_ref()))
+        .map(|node| {
+            (
+                node.created_at.clone(),
+                node.author
+                    .as_ref()
+                    .map(|author| author.login.clone())
+                    .unwrap_or_default(),
+            )
+        });
+    let review_candidate = reviews
+        .and_then(|conn| {
+            conn.nodes
+                .iter()
+                .rev()
+                .find_map(|node| node.as_ref().filter(|rev| rev.submitted_at.is_some()))
+        })
+        .and_then(|node| {
+            Some((
+                node.submitted_at.clone()?,
+                node.author
+                    .as_ref()
+                    .map(|author| author.login.clone())
+                    .unwrap_or_default(),
+            ))
+        });
+
+    match (comment_candidate, review_candidate) {
+        (Some(comment), Some(review)) => {
+            let comment_dt = parse_rfc3339(&comment.0);
+            let review_dt = parse_rfc3339(&review.0);
+            if review_dt > comment_dt {
+                review
+            } else {
+                comment
+            }
+        }
+        (Some(comment), None) => comment,
+        (None, Some(review)) => review,
+        (None, None) => (String::new(), String::new()),
+    }
+}
+
+fn extract_last_activity(
+    timeline: Option<&TimelineConnection>,
+    fallback_comment_at: &str,
+    fallback_comment_author: &str,
+) -> (String, String, String) {
+    let node = timeline.and_then(|conn| conn.nodes.iter().rev().find_map(|n| n.as_ref()));
+    if let Some(node) = node {
+        match node.typename.as_str() {
+            "IssueComment" => {
+                return (
+                    "commented".to_owned(),
+                    node.created_at.clone().unwrap_or_default(),
+                    node.author
+                        .as_ref()
+                        .map(|a| a.login.clone())
+                        .unwrap_or_default(),
+                );
+            }
+            "PullRequestReview" => {
+                let kind = match node.state.as_deref() {
+                    Some("APPROVED") => "approved",
+                    Some("CHANGES_REQUESTED") => "changes_requested",
+                    _ => "reviewed",
+                };
+                return (
+                    kind.to_owned(),
+                    node.submitted_at.clone().unwrap_or_default(),
+                    node.author
+                        .as_ref()
+                        .map(|a| a.login.clone())
+                        .unwrap_or_default(),
+                );
+            }
+            "PullRequestCommit" => {
+                if let Some(commit) = &node.commit {
+                    let author = commit
+                        .author
+                        .as_ref()
+                        .and_then(|a| {
+                            a.user
+                                .as_ref()
+                                .map(|u| u.login.clone())
+                                .or_else(|| a.name.clone())
+                        })
+                        .unwrap_or_default();
+                    return ("pushed".to_owned(), commit.committed_date.clone(), author);
+                }
+            }
+            "ReviewRequestedEvent" => {
+                return (
+                    "review_requested".to_owned(),
+                    node.created_at.clone().unwrap_or_default(),
+                    node.actor
+                        .as_ref()
+                        .map(|a| a.login.clone())
+                        .unwrap_or_default(),
+                );
+            }
+            "ReadyForReviewEvent" => {
+                return (
+                    "ready".to_owned(),
+                    node.created_at.clone().unwrap_or_default(),
+                    node.actor
+                        .as_ref()
+                        .map(|a| a.login.clone())
+                        .unwrap_or_default(),
+                );
+            }
+            "MergedEvent" => {
+                return (
+                    "merged".to_owned(),
+                    node.created_at.clone().unwrap_or_default(),
+                    node.actor
+                        .as_ref()
+                        .map(|a| a.login.clone())
+                        .unwrap_or_default(),
+                );
+            }
+            "ClosedEvent" => {
+                return (
+                    "closed".to_owned(),
+                    node.created_at.clone().unwrap_or_default(),
+                    node.actor
+                        .as_ref()
+                        .map(|a| a.login.clone())
+                        .unwrap_or_default(),
+                );
+            }
+            _ => {}
+        }
+    }
+    if !fallback_comment_at.is_empty() {
+        return (
+            "commented".to_owned(),
+            fallback_comment_at.to_owned(),
+            fallback_comment_author.to_owned(),
+        );
+    }
+    (String::new(), String::new(), String::new())
+}
+
+fn stored_detail(node: DetailNode, name_with_owner: &str) -> Option<StoredDetail> {
+    let kind = match node.typename.as_str() {
+        "PullRequest" => "pull",
+        "Issue" => "issue",
+        _ => return None,
+    };
+    let state = node.state.to_ascii_lowercase();
+    let (author_login, author_avatar_url) = match node.author {
+        Some(author) if !author.login.trim().is_empty() => (author.login, author.avatar_url),
+        _ => ("ghost".to_owned(), String::new()),
+    };
+
+    let mut approvers = Vec::new();
+    let mut changes_requested_by = Vec::new();
+    let mut seen_approvers = HashSet::new();
+    let mut seen_changes = HashSet::new();
+    if let Some(reviews) = node.latest_opinionated_reviews {
+        for review in reviews.nodes.into_iter().flatten() {
+            let Some(author) = review.author else {
+                continue;
+            };
+            if author.login.trim().is_empty() {
+                continue;
+            }
+            let summary = GithubActorSummary {
+                login: author.login,
+                avatar_url: author.avatar_url,
+            };
+            let key = summary.login.to_ascii_lowercase();
+            match review.state.as_str() {
+                "APPROVED" => {
+                    if seen_approvers.insert(key) {
+                        approvers.push(summary);
+                    }
+                }
+                "CHANGES_REQUESTED" => {
+                    if seen_changes.insert(key) {
+                        changes_requested_by.push(summary);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let comments_count = node.comments.as_ref().map_or(0, |c| c.total_count);
+    let reviews_count = node.reviews.as_ref().map_or(0, |r| r.total_count);
+    let (last_comment_at, last_comment_author) =
+        pick_latest_comment(node.comments.as_ref(), node.reviews.as_ref());
+    let (mut last_activity_kind, last_activity_at, last_activity_author) = extract_last_activity(
+        node.timeline_items.as_ref(),
+        &last_comment_at,
+        &last_comment_author,
+    );
+    if state == "merged" && last_activity_kind == "closed" {
+        last_activity_kind = "merged".to_owned();
+    }
+
+    Some(StoredDetail {
+        name_with_owner: name_with_owner.to_owned(),
+        number: node.number,
+        kind: kind.to_owned(),
+        state,
+        is_draft: kind == "pull" && node.is_draft,
+        author_login,
+        author_avatar_url,
+        author_association: node.author_association,
+        review_decision: node.review_decision.unwrap_or_default(),
+        approvers,
+        changes_requested_by,
+        reactions: summarize_reactions(node.reaction_groups),
+        comments_count,
+        reviews_count,
+        last_comment_at,
+        last_comment_author,
+        last_activity_kind,
+        last_activity_at,
+        last_activity_author,
+        updated_at: node.updated_at,
+    })
+}
+
+fn parse_detail_batch(
+    bytes: &[u8],
+    name_with_owner: &str,
+    numbers: &[i64],
+) -> CommandResult<Vec<(i64, Outcome)>> {
+    let response: Value = parse_json(bytes, "GitHub inbox detail batch")?;
+    let errors = response
+        .get("errors")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let not_found = |path: &[&str]| {
+        errors.iter().any(|error| {
+            error.get("type").and_then(Value::as_str) == Some("NOT_FOUND")
+                && error
+                    .get("path")
+                    .and_then(Value::as_array)
+                    .is_some_and(|actual| {
+                        actual.len() == path.len()
+                            && actual
+                                .iter()
+                                .zip(path)
+                                .all(|(actual, expected)| actual.as_str() == Some(expected))
+                    })
+        })
+    };
+    let first_error = || {
+        errors
+            .first()
+            .and_then(|error| error.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("GitHub returned no data")
+            .chars()
+            .take(300)
+            .collect::<String>()
+    };
+
+    let repository = response
+        .pointer("/data/repository")
+        .filter(|value| !value.is_null());
+    let Some(repository) = repository else {
+        if not_found(&["repository"]) {
+            return Ok(numbers
+                .iter()
+                .map(|number| (*number, Outcome::Missing))
+                .collect());
+        }
+        return Err(first_error());
+    };
+
+    Ok(numbers
+        .iter()
+        .map(|number| {
+            let alias = format!("n{number}");
+            let outcome = match repository.get(&alias).filter(|value| !value.is_null()) {
+                None if not_found(&["repository", &alias]) => Outcome::Missing,
+                None => Outcome::Failed,
+                Some(value) => serde_json::from_value::<DetailNode>(value.clone())
+                    .ok()
+                    .filter(|node| node.number == *number)
+                    .and_then(|node| stored_detail(node, name_with_owner))
+                    .map_or(Outcome::Failed, Outcome::Found),
+            };
+            (*number, outcome)
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests;
