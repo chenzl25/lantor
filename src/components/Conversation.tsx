@@ -88,7 +88,7 @@ type ConversationProps = {
   claimTask: (task: Task, agentId: string) => void;
   updateTaskStatus: (task: Task, status: string) => void;
   openTask: (task: Task) => void;
-  createGithubReviewTask: (pullNumber: number, agentId: string) => Promise<GithubReviewTaskResult>;
+  createGithubReviewTask: (pullNumber: number, agentId: string, focus?: string) => Promise<GithubReviewTaskResult>;
   createGithubIssueTask: (issueNumber: number, agentId: string) => Promise<GithubIssueTaskResult>;
   githubInbox: GithubPanelInboxProps;
   setDraft: (value: string) => void;

@@ -69,7 +69,11 @@ type GithubPanelProps = {
   /** A notification thread to show, from the GitHub inbox; `nonce` repeats a request. */
   focusThread: { threadId: string; nonce: number } | null;
   onFocusThreadShown: () => void;
-  onCreateReviewTask: (pullNumber: number, agentId: string) => Promise<GithubReviewTaskResult>;
+  onCreateReviewTask: (
+    pullNumber: number,
+    agentId: string,
+    focus?: string,
+  ) => Promise<GithubReviewTaskResult>;
   onCreateIssueTask: (issueNumber: number, agentId: string) => Promise<GithubIssueTaskResult>;
   onOpenThread: (threadRootId: string) => void;
   onRefreshInbox: () => Promise<void>;
@@ -1380,7 +1384,7 @@ export function GithubPanel({
           ? { repository: binding.name_with_owner, ...reviewTarget }
           : null}
         agents={agents}
-        onStart={(agentId) => onCreateReviewTask(reviewTarget!.number, agentId)}
+        onStart={(agentId, focus) => onCreateReviewTask(reviewTarget!.number, agentId, focus)}
         onClose={() => setReviewTarget(null)}
       />
     </div>

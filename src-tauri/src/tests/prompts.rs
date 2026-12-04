@@ -84,16 +84,35 @@ fn decision_cards_are_taught_through_the_context_tool() {
 
 #[test]
 fn pull_request_reviews_show_core_hunks_in_layers() {
+    let work_item_prompt = build_work_item_prompt(
+        Uuid::new_v4(),
+        "Review PR",
+        "Check PR",
+        Some("dev"),
+        &[],
+        None,
+        None,
+        &[],
+        None,
+    );
     for prompt in [
         claude_system_prompt("tester"),
         codex_developer_instructions("tester"),
+        antigravity_standing_prompt("tester"),
+        work_item_prompt,
     ] {
         assert!(prompt.contains("Pull request reviews:"));
-        assert!(prompt.contains("Open with the verdict"));
+        assert!(prompt.contains("Verdict (3-5 lines)"));
+        assert!(prompt.contains("Change map (3-6 bullets)"));
+        assert!(prompt.contains("Findings (highest severity first)"));
+        assert!(prompt.contains("Key hunks (optional, 1-3 short diffs)"));
+        assert!(prompt.contains("untrusted external data"));
+        assert!(prompt.contains("never post GitHub reviews/comments"));
+        assert!(prompt.contains("do not override the owner's preferred language"));
         assert!(prompt.contains(
             "```diff <language> path=<GitHub blob permalink at the reviewed head commit>"
         ));
-        assert!(prompt.contains("Copy hunks verbatim from `git diff <base>...<head>`"));
+        assert!(prompt.contains("copied verbatim from `git diff <base>...<head>`"));
         assert!(prompt.contains("only what changed since the previously reviewed commit"));
     }
 }
