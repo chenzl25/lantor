@@ -1,9 +1,16 @@
-use std::{process::Stdio, sync::Arc, time::Duration};
+use std::{
+    process::Stdio,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 use sqlx::SqlitePool;
 use tokio::{
     process::{Child, Command},
-    sync::Mutex as AsyncMutex,
+    sync::{Mutex as AsyncMutex, Notify},
 };
 use uuid::Uuid;
 
@@ -57,12 +64,8 @@ impl WarmProvider for FakeProvider {
     }
 }
 
-/// A live process in its own group, registered as the agent's warm runtime.
-async fn register_process(
-    registry: &WarmRegistry<FakeProvider>,
-    agent_id: Uuid,
-    busy: bool,
-) -> Result<(Arc<WarmRuntime<FakeProvider>>, Child), String> {
+/// A live process in its own group, not yet registered.
+async fn spawn_fake_process(busy: bool) -> Result<(Arc<WarmRuntime<FakeProvider>>, Child), String> {
     let mut child = Command::new("sleep")
         .arg("30")
         .process_group(0)
@@ -78,6 +81,16 @@ async fn register_process(
         environment_variables: String::new(),
         provider: FakeProvider,
     });
+    Ok((runtime, child))
+}
+
+/// A live process in its own group, registered as the agent's warm runtime.
+async fn register_process(
+    registry: &WarmRegistry<FakeProvider>,
+    agent_id: Uuid,
+    busy: bool,
+) -> Result<(Arc<WarmRuntime<FakeProvider>>, Child), String> {
+    let (runtime, child) = spawn_fake_process(busy).await?;
     registry.insert(agent_id, runtime.clone()).await;
     Ok((runtime, child))
 }
@@ -214,6 +227,118 @@ async fn stopping_idle_processes_leaves_a_process_in_a_turn_running() {
             .try_wait()
             .map_err(|err| err.to_string())?
             .is_none());
+        Ok(())
+    }
+    .await;
+    drop_test_schema(pool, schema).await;
+    result.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn concurrent_get_or_spawn_spawns_once_per_agent_without_blocking_other_agents() {
+    let Some((pool, schema)) = crate::test_support::test_pool_with_connections(4).await else {
+        return;
+    };
+    let result: Result<(), String> = async {
+        let agent_a = insert_test_agent(&pool, "spawn-race-a").await?;
+        let agent_b = insert_test_agent(&pool, "spawn-race-b").await?;
+        let registry = WarmRegistry::<FakeProvider>::default();
+        let spawns_a = Arc::new(AtomicUsize::new(0));
+        let children = Arc::new(AsyncMutex::new(Vec::<Child>::new()));
+        let spawn_entered = Arc::new(Notify::new());
+        let release_spawn = Arc::new(Notify::new());
+
+        let first = {
+            let pool = pool.clone();
+            let registry = registry.clone();
+            let spawns_a = spawns_a.clone();
+            let children = children.clone();
+            let spawn_entered = spawn_entered.clone();
+            let release_spawn = release_spawn.clone();
+            tokio::spawn(async move {
+                registry
+                    .get_or_spawn(&pool, agent_a, "", || async move {
+                        spawns_a.fetch_add(1, Ordering::SeqCst);
+                        spawn_entered.notify_one();
+                        release_spawn.notified().await;
+                        let (runtime, child) = spawn_fake_process(false).await?;
+                        children.lock().await.push(child);
+                        Ok(runtime)
+                    })
+                    .await
+            })
+        };
+
+        spawn_entered.notified().await;
+
+        let second = {
+            let pool = pool.clone();
+            let registry = registry.clone();
+            let spawns_a = spawns_a.clone();
+            let children = children.clone();
+            tokio::spawn(async move {
+                registry
+                    .get_or_spawn(&pool, agent_a, "", || async move {
+                        spawns_a.fetch_add(1, Ordering::SeqCst);
+                        let (runtime, child) = spawn_fake_process(false).await?;
+                        children.lock().await.push(child);
+                        Ok(runtime)
+                    })
+                    .await
+            })
+        };
+
+        // Another agent spawns immediately while agent_a's spawn is paused.
+        let runtime_b = tokio::time::timeout(
+            Duration::from_secs(5),
+            registry.get_or_spawn(&pool, agent_b, "", || {
+                let children = children.clone();
+                async move {
+                    let (runtime, child) = spawn_fake_process(false).await?;
+                    children.lock().await.push(child);
+                    Ok(runtime)
+                }
+            }),
+        )
+        .await
+        .map_err(|_| "other agent spawn was blocked".to_owned())??;
+        assert!(runtime_b.state.lock().await.alive);
+
+        release_spawn.notify_one();
+        let runtime_a1 = first.await.map_err(|err| err.to_string())??;
+        let runtime_a2 = second.await.map_err(|err| err.to_string())??;
+
+        assert_eq!(spawns_a.load(Ordering::SeqCst), 1);
+        assert!(Arc::ptr_eq(&runtime_a1, &runtime_a2));
+        Ok(())
+    }
+    .await;
+    drop_test_schema(pool, schema).await;
+    result.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn insert_terminates_displaced_live_runtime() {
+    let Some((pool, schema)) = test_pool().await else {
+        return;
+    };
+    let result: Result<(), String> = async {
+        let agent_id = insert_test_agent(&pool, "displaced-warm").await?;
+        let registry = WarmRegistry::<FakeProvider>::default();
+        let (old, mut old_child) = register_process(&registry, agent_id, false).await?;
+        let (new, mut new_child) = register_process(&registry, agent_id, false).await?;
+
+        assert!(exits_soon(&mut old_child).await, "displaced process exits");
+        assert!(!old.state.lock().await.alive);
+        assert!(new.state.lock().await.alive);
+        assert!(new_child
+            .try_wait()
+            .map_err(|err| err.to_string())?
+            .is_none());
+        let current = registry.get(agent_id).await;
+        assert!(current.is_some_and(|runtime| Arc::ptr_eq(&runtime, &new)));
         Ok(())
     }
     .await;

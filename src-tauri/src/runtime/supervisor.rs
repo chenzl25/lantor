@@ -753,14 +753,14 @@ async fn should_schedule_queued_work_item(
     let Some((active_channel_id, active_thread_root_id, schedule_state)) =
         codex::active_codex_turn_surface(&registries.codex, agent_id).await
     else {
-        return Ok(true);
+        return Ok(!agent_has_active_or_pending_start(pool, agent_id).await?);
     };
     match schedule_state {
         CodexActiveTurnScheduleState::ReadyForSteer => {}
         CodexActiveTurnScheduleState::WaitingForTurnId => return Ok(false),
         CodexActiveTurnScheduleState::StuckBeforeTurnId => {
             codex::reap_stuck_codex_turn(pool, &registries.codex, agent_id, "scheduler").await?;
-            return Ok(true);
+            return Ok(!agent_has_active_or_pending_start(pool, agent_id).await?);
         }
     }
     same_codex_surface(
@@ -2681,6 +2681,54 @@ done
             queue_test_start(&pool, busy, "cancelled").await?;
             run_pending_commands(&pool).await?;
             assert_eq!(agent_status(&pool, busy).await?, "queued");
+            Ok(())
+        }
+        .await;
+        drop_test_schema(pool, database_path).await;
+        assert!(result.is_ok(), "{:?}", result.err());
+    }
+
+    #[tokio::test]
+    async fn schedule_queued_work_items_queues_only_one_start_for_idle_codex_agent() {
+        let Some((pool, database_path)) = test_pool().await else {
+            return;
+        };
+        let result: Result<(), String> = async {
+            let registries = WarmRegistries::default();
+            let agent_id = insert_test_agent(&pool, "codex-backlog-once").await?;
+            let channel_a = insert_test_channel(&pool, "codex-backlog-a").await?;
+            let channel_b = insert_test_channel(&pool, "codex-backlog-b").await?;
+            for (channel_id, title) in [(channel_a, "first"), (channel_b, "second")] {
+                sqlx::query(
+                    r#"
+                    insert into agent_work_items (agent_id, channel_id, title, context, status)
+                    values ($1, $2, $3, $3, 'queued')
+                    "#,
+                )
+                .bind(agent_id)
+                .bind(channel_id)
+                .bind(title)
+                .execute(&pool)
+                .await
+                .map_err(|err| err.to_string())?;
+            }
+
+            super::schedule_queued_work_items_when(&pool, &registries, || async { false }).await?;
+
+            let pending_starts: i64 = sqlx::query_scalar(
+                r#"
+                select count(*)
+                from supervisor_commands
+                where agent_id = $1
+                  and command_type = 'start_agent'
+                  and status in ('pending', 'running')
+                "#,
+            )
+            .bind(agent_id)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+            assert_eq!(pending_starts, 1);
             Ok(())
         }
         .await;

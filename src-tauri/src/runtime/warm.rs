@@ -75,12 +75,14 @@ pub(crate) struct WarmRuntime<P: WarmProvider> {
 /// The warm processes of one provider, one per agent at most.
 pub(crate) struct WarmRegistry<P: WarmProvider> {
     runtimes: Arc<AsyncMutex<HashMap<Uuid, Arc<WarmRuntime<P>>>>>,
+    spawn_locks: Arc<AsyncMutex<HashMap<Uuid, Arc<AsyncMutex<()>>>>>,
 }
 
 impl<P: WarmProvider> Clone for WarmRegistry<P> {
     fn clone(&self) -> Self {
         Self {
             runtimes: self.runtimes.clone(),
+            spawn_locks: self.spawn_locks.clone(),
         }
     }
 }
@@ -89,33 +91,97 @@ impl<P: WarmProvider> Default for WarmRegistry<P> {
     fn default() -> Self {
         Self {
             runtimes: Arc::default(),
+            spawn_locks: Arc::default(),
         }
     }
 }
 
 impl<P: WarmProvider> WarmRegistry<P> {
+    async fn spawn_lock(&self, agent_id: Uuid) -> Arc<AsyncMutex<()>> {
+        let mut locks = self.spawn_locks.lock().await;
+        locks
+            .entry(agent_id)
+            .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+            .clone()
+    }
+
+    async fn prune_unused_spawn_lock(&self, agent_id: Uuid) {
+        let mut locks = self.spawn_locks.lock().await;
+        if locks
+            .get(&agent_id)
+            .is_some_and(|lock| Arc::strong_count(lock) == 1)
+        {
+            locks.remove(&agent_id);
+        }
+    }
+
     pub(crate) async fn get(&self, agent_id: Uuid) -> Option<Arc<WarmRuntime<P>>> {
         self.runtimes.lock().await.get(&agent_id).cloned()
     }
 
+    /// Registers `runtime` for `agent_id`. If another live process is still in
+    /// the slot, it is marked dead and its process group is terminated so no
+    /// displaced warm process leaks in the background.
     pub(crate) async fn insert(&self, agent_id: Uuid, runtime: Arc<WarmRuntime<P>>) {
-        self.runtimes.lock().await.insert(agent_id, runtime);
+        let displaced = {
+            let mut runtimes = self.runtimes.lock().await;
+            runtimes.insert(agent_id, runtime.clone())
+        };
+        if let Some(previous) = displaced {
+            if !Arc::ptr_eq(&previous, &runtime) {
+                retire_displaced_runtime(&previous).await;
+            }
+        }
+    }
+
+    /// Returns a reusable warm runtime for `agent_id`, or runs `spawn` and
+    /// registers the new process. Serialized per agent so concurrent starts
+    /// cannot spawn two warm processes for the same agent.
+    pub(crate) async fn get_or_spawn<F, Fut>(
+        &self,
+        pool: &SqlitePool,
+        agent_id: Uuid,
+        environment_variables: &str,
+        spawn: F,
+    ) -> CommandResult<Arc<WarmRuntime<P>>>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = CommandResult<Arc<WarmRuntime<P>>>>,
+    {
+        let lock = self.spawn_lock(agent_id).await;
+        let _guard = lock.lock().await;
+        if let Some(runtime) = reusable_runtime(pool, self, agent_id, environment_variables).await?
+        {
+            return Ok(runtime);
+        }
+        let runtime = spawn().await?;
+        self.insert(agent_id, runtime.clone()).await;
+        Ok(runtime)
     }
 
     pub(crate) async fn remove(&self, agent_id: Uuid) {
         self.runtimes.lock().await.remove(&agent_id);
+        self.prune_unused_spawn_lock(agent_id).await;
     }
 
     /// Removes the agent's entry only while it is still `runtime`, so a
     /// process that already replaced it stays registered.
     pub(crate) async fn remove_if_same(&self, agent_id: Uuid, runtime: &Arc<WarmRuntime<P>>) {
-        let mut runtimes = self.runtimes.lock().await;
-        if runtimes
-            .get(&agent_id)
-            .map(|current| Arc::ptr_eq(current, runtime))
-            .unwrap_or(false)
-        {
-            runtimes.remove(&agent_id);
+        let removed = {
+            let mut runtimes = self.runtimes.lock().await;
+            if runtimes
+                .get(&agent_id)
+                .map(|current| Arc::ptr_eq(current, runtime))
+                .unwrap_or(false)
+            {
+                runtimes.remove(&agent_id);
+                true
+            } else {
+                false
+            }
+        };
+        if removed {
+            self.prune_unused_spawn_lock(agent_id).await;
         }
     }
 
@@ -166,6 +232,23 @@ impl<P: WarmProvider> WarmRegistry<P> {
             if stop {
                 stop_idle_process(pool, agent_id, &runtime, reason).await;
             }
+        }
+    }
+}
+
+async fn retire_displaced_runtime<P: WarmProvider>(runtime: &WarmRuntime<P>) {
+    let should_terminate = {
+        let mut state = runtime.state.lock().await;
+        if state.alive() {
+            state.set_alive(false);
+            true
+        } else {
+            false
+        }
+    };
+    if should_terminate {
+        if let Some(pid) = runtime.pid {
+            let _ = terminate_process_group(pid).await;
         }
     }
 }
