@@ -339,6 +339,8 @@ pub(crate) struct GithubPullRequestDetail {
     url: String,
     state: String,
     head_ref_oid: String,
+    #[serde(default)]
+    base_ref_name: String,
 }
 
 impl GithubPullRequestDetail {
@@ -1809,7 +1811,7 @@ pub(crate) async fn load_github_pull_request(
         "--repo".to_owned(),
         binding.name_with_owner.clone(),
         "--json".to_owned(),
-        "number,title,url,state,headRefOid".to_owned(),
+        "number,title,url,state,headRefOid,baseRefName".to_owned(),
     ])
     .await?;
     let pull_request: GithubPullRequestDetail = parse_json(&output, "GitHub pull request")?;
@@ -1873,6 +1875,8 @@ fn task_title(binding: &GithubRepositoryBinding, pull_request: &GithubPullReques
     .collect()
 }
 
+const MAX_REVIEW_FOCUS_CHARS: usize = 500;
+
 /// Commits are abbreviated; git and GitHub permalinks both accept the prefix.
 /// Unknown commits are left out rather than shown as an empty code span.
 fn commit_line(label: &str, sha: &str) -> String {
@@ -1884,26 +1888,59 @@ fn commit_line(label: &str, sha: &str) -> String {
     }
 }
 
-fn task_body(pull_request: &GithubPullRequestDetail) -> String {
+fn code_metadata_line(label: &str, value: &str) -> String {
+    let code = inline_code(value);
+    if code.is_empty() {
+        String::new()
+    } else {
+        format!("\n- {label}: `{code}`")
+    }
+}
+
+fn normalized_review_focus(focus: Option<&str>) -> Option<String> {
+    let normalized = one_line(focus.unwrap_or_default());
+    if normalized.is_empty() {
+        None
+    } else {
+        Some(normalized.chars().take(MAX_REVIEW_FOCUS_CHARS).collect())
+    }
+}
+
+fn task_body(
+    binding: &GithubRepositoryBinding,
+    pull_request: &GithubPullRequestDetail,
+    focus: Option<&str>,
+) -> String {
+    let focus_line = normalized_review_focus(focus)
+        .map(|note| format!("\n- Focus: {note}"))
+        .unwrap_or_default();
     format!(
         "Review this GitHub pull request:\n\n\
          - Title: {title}\n\
-         - Link: <{url}>{head}",
+         - Link: <{url}>{base}{head}{checkout}{focus_line}",
         title = one_line(&pull_request.title),
         url = pull_request.url,
+        base = code_metadata_line("Base branch", &pull_request.base_ref_name),
         head = commit_line("Head commit", &pull_request.head_ref_oid),
+        checkout = code_metadata_line("Local checkout", &binding.local_path),
     )
 }
 
-fn rereview_task_body(pull_request: &GithubPullRequestDetail, previous_head_sha: &str) -> String {
+fn rereview_task_body(
+    binding: &GithubRepositoryBinding,
+    pull_request: &GithubPullRequestDetail,
+    previous_head_sha: &str,
+) -> String {
     format!(
         "Re-review this updated GitHub pull request:\n\n\
          - Title: {title}\n\
-         - Link: <{url}>{previous}{head}",
+         - Link: <{url}>{base}{previous}{head}{checkout}",
         title = one_line(&pull_request.title),
         url = pull_request.url,
+        base = code_metadata_line("Base branch", &pull_request.base_ref_name),
         previous = commit_line("Previously reviewed commit", previous_head_sha),
         head = commit_line("New head commit", &pull_request.head_ref_oid),
+        checkout = code_metadata_line("Local checkout", &binding.local_path),
     )
 }
 
@@ -2266,7 +2303,7 @@ pub(crate) async fn rereview_github_review_task_record(
             .map_err(to_string)?
             .unwrap_or_else(|| DEFAULT_OWNER_DISPLAY_NAME.to_owned());
     let title = task_title(binding, pull_request);
-    let body = rereview_task_body(pull_request, &previous_head_sha);
+    let body = rereview_task_body(binding, pull_request, &previous_head_sha);
     let source_message_id: Uuid = sqlx::query_scalar(
         r#"
         insert into messages (
@@ -2356,6 +2393,7 @@ pub(crate) async fn create_github_review_task_record(
     agent_id: Uuid,
     binding: &GithubRepositoryBinding,
     pull_request: &GithubPullRequestDetail,
+    focus: Option<&str>,
 ) -> CommandResult<GithubReviewTaskResult> {
     let mut transaction = pool
         .begin_with("BEGIN IMMEDIATE")
@@ -2396,7 +2434,7 @@ pub(crate) async fn create_github_review_task_record(
             .map_err(to_string)?
             .unwrap_or_else(|| DEFAULT_OWNER_DISPLAY_NAME.to_owned());
     let title = task_title(binding, pull_request);
-    let body = task_body(pull_request);
+    let body = task_body(binding, pull_request, focus);
     let thread_root_id: Uuid = sqlx::query_scalar(
         r#"
         insert into messages (
@@ -2675,22 +2713,40 @@ mod tests {
 
     #[test]
     fn review_task_bodies_abbreviate_commits_and_skip_unknown_ones() {
+        let binding = GithubRepositoryBinding {
+            channel_id: uuid::Uuid::new_v4(),
+            repository_id: "R_test".to_owned(),
+            name_with_owner: "acme/stream".to_owned(),
+            url: "https://github.com/acme/stream".to_owned(),
+            local_path: String::new(),
+            account_login: "owner".to_owned(),
+            review_login: "owner".to_owned(),
+            review_queue_synced_at: None,
+            issue_queue_synced_at: None,
+            created_at: "2026-07-27T04:00:00Z".to_owned(),
+            updated_at: "2026-07-27T04:00:00Z".to_owned(),
+        };
         let pull_request = GithubPullRequestDetail {
             number: 7,
             title: "Bound the queue".to_owned(),
             url: "https://github.com/acme/stream/pull/7".to_owned(),
             state: "OPEN".to_owned(),
             head_ref_oid: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+            base_ref_name: String::new(),
         };
         assert_eq!(
-            task_body(&pull_request),
+            task_body(&binding, &pull_request, None),
             "Review this GitHub pull request:\n\n\
              - Title: Bound the queue\n\
              - Link: <https://github.com/acme/stream/pull/7>\n\
              - Head commit: `0123456789ab`"
         );
         assert_eq!(
-            rereview_task_body(&pull_request, "fedcba9876543210fedcba9876543210fedcba98"),
+            rereview_task_body(
+                &binding,
+                &pull_request,
+                "fedcba9876543210fedcba9876543210fedcba98"
+            ),
             "Re-review this updated GitHub pull request:\n\n\
              - Title: Bound the queue\n\
              - Link: <https://github.com/acme/stream/pull/7>\n\
@@ -2703,7 +2759,7 @@ mod tests {
             ..pull_request
         };
         assert_eq!(
-            task_body(&unknown_head),
+            task_body(&binding, &unknown_head, None),
             "Review this GitHub pull request:\n\n\
              - Title: Bound the queue\n\
              - Link: <https://github.com/acme/stream/pull/7>"
@@ -2749,6 +2805,48 @@ mod tests {
         assert!(!merged[2].is_authored);
     }
 
+    #[test]
+    fn task_body_omits_empty_optional_fields_and_bounds_focus() {
+        let binding = GithubRepositoryBinding {
+            channel_id: uuid::Uuid::new_v4(),
+            repository_id: "R_test".to_owned(),
+            name_with_owner: "acme/stream".to_owned(),
+            url: "https://github.com/acme/stream".to_owned(),
+            local_path: String::new(),
+            account_login: "owner".to_owned(),
+            review_login: "owner".to_owned(),
+            review_queue_synced_at: None,
+            issue_queue_synced_at: None,
+            created_at: "2026-07-27T04:00:00Z".to_owned(),
+            updated_at: "2026-07-27T04:00:00Z".to_owned(),
+        };
+        let pull_request = GithubPullRequestDetail {
+            number: 42,
+            title: "Keep the queue bounded".to_owned(),
+            url: "https://github.com/acme/stream/pull/42".to_owned(),
+            state: "OPEN".to_owned(),
+            head_ref_oid: "abc123".to_owned(),
+            base_ref_name: String::new(),
+        };
+        assert_eq!(
+            task_body(&binding, &pull_request, Some("   \n\t  ")),
+            "Review this GitHub pull request:\n\n\
+             - Title: Keep the queue bounded\n\
+             - Link: <https://github.com/acme/stream/pull/42>\n\
+             - Head commit: `abc123`"
+        );
+        let long_focus = "a".repeat(super::MAX_REVIEW_FOCUS_CHARS + 50);
+        let body = task_body(&binding, &pull_request, Some(&long_focus));
+        let focus_line = body
+            .lines()
+            .find(|line| line.starts_with("- Focus: "))
+            .expect("focus line should be present");
+        assert_eq!(
+            focus_line.trim_start_matches("- Focus: ").chars().count(),
+            super::MAX_REVIEW_FOCUS_CHARS
+        );
+    }
+
     #[tokio::test]
     async fn review_task_record_is_idempotent_and_anchors_the_head_sha() -> Result<(), String> {
         let Some((pool, schema)) = test_pool().await else {
@@ -2776,6 +2874,7 @@ mod tests {
                 url: "https://github.com/acme/stream/pull/42".to_owned(),
                 state: "OPEN".to_owned(),
                 head_ref_oid: "abc123".to_owned(),
+                base_ref_name: "main".to_owned(),
             };
 
             let first = create_github_review_task_record(
@@ -2784,6 +2883,7 @@ mod tests {
                 agent_id,
                 &binding,
                 &pull_request,
+                Some("  Check SQLite locking\nand skip test fixtures  "),
             )
             .await?;
             let second = create_github_review_task_record(
@@ -2792,6 +2892,7 @@ mod tests {
                 agent_id,
                 &binding,
                 &pull_request,
+                None,
             )
             .await?;
             assert!(first.created);
@@ -2810,7 +2911,10 @@ mod tests {
                 "Review this GitHub pull request:\n\n\
                  - Title: Keep the queue bounded\n\
                  - Link: <https://github.com/acme/stream/pull/42>\n\
-                 - Head commit: `abc123`"
+                 - Base branch: `main`\n\
+                 - Head commit: `abc123`\n\
+                 - Local checkout: `/tmp/acme-stream`\n\
+                 - Focus: Check SQLite locking and skip test fixtures"
             );
             assert!(message.get::<bool, _>("is_task"));
             let link_count: i64 = sqlx::query_scalar(
@@ -2856,10 +2960,17 @@ mod tests {
                 url: "https://github.com/acme/stream/pull/42".to_owned(),
                 state: "OPEN".to_owned(),
                 head_ref_oid: "abc123".to_owned(),
+                base_ref_name: "main".to_owned(),
             };
-            let created =
-                create_github_review_task_record(&pool, channel_id, agent_id, &binding, &original)
-                    .await?;
+            let created = create_github_review_task_record(
+                &pool,
+                channel_id,
+                agent_id,
+                &binding,
+                &original,
+                Some("   "),
+            )
+            .await?;
             sqlx::query("update tasks set status = 'in_review' where id = $1")
                 .bind(created.task_id)
                 .execute(&pool)
@@ -2902,8 +3013,10 @@ mod tests {
                 "Re-review this updated GitHub pull request:\n\n\
                  - Title: Keep the queue bounded\n\
                  - Link: <https://github.com/acme/stream/pull/42>\n\
+                 - Base branch: `main`\n\
                  - Previously reviewed commit: `abc123`\n\
-                 - New head commit: `def456`"
+                 - New head commit: `def456`\n\
+                 - Local checkout: `/tmp/acme-stream`"
             );
 
             let task = sqlx::query("select status from tasks where id = $1")

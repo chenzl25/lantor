@@ -289,6 +289,7 @@ export type ApiContract = {
       channelId: string;
       pullNumber: number;
       agentId: string;
+      focus?: string | null;
     };
     result: GithubReviewTaskResult;
   };

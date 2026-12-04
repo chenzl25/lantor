@@ -4471,8 +4471,19 @@ function App() {
     });
   }
 
-  async function createGithubInboxReviewTask(channelId: string, pullNumber: number, agentId: string) {
-    const result = await mutate("create_github_review_task", { channelId, pullNumber, agentId });
+  async function createGithubInboxReviewTask(
+    channelId: string,
+    pullNumber: number,
+    agentId: string,
+    focus?: string,
+  ) {
+    const trimmedFocus = focus?.trim();
+    const result = await mutate("create_github_review_task", {
+      channelId,
+      pullNumber,
+      agentId,
+      ...(trimmedFocus ? { focus: trimmedFocus } : {}),
+    });
     dismissAppModal("github");
     dispatchNavigation({ type: "goToChannel", channelId, tab: "chat" });
     revealThread(result.thread_root_id, channelId);
@@ -5116,12 +5127,14 @@ function App() {
     });
   }
 
-  async function createGithubReviewTask(pullNumber: number, agentId: string) {
+  async function createGithubReviewTask(pullNumber: number, agentId: string, focus?: string) {
     if (!channel) throw new Error("Open a channel first");
+    const trimmedFocus = focus?.trim();
     const result = await mutate("create_github_review_task", {
       channelId: channel.id,
       pullNumber,
       agentId,
+      ...(trimmedFocus ? { focus: trimmedFocus } : {}),
     });
     dispatchNavigation({ type: "goToChannel", channelId: channel.id, tab: "chat" });
     revealThread(result.thread_root_id, channel.id);

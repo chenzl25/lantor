@@ -368,6 +368,22 @@ async function runLinked(engine, name, contextOptions) {
     await panel.waitFor({ state: "detached" });
     assert.deepEqual(calls("/api/create_github_review_task"), [{ channelId, pullNumber: 105, agentId: agent.id }], name);
     await page.locator(`.thread [data-message-id="${reply.id}"]`).waitFor();
+
+    // Starting a review with an optional focus note from the GitHub tab sends the trimmed focus.
+    if (mobile) {
+      await page.getByRole("button", { name: "Back to channel" }).click();
+    }
+    await githubTab.click();
+    const tabCard = page.locator(".github-pull-card", { hasText: "Assigned pull request" });
+    await tabCard.getByRole("button", { name: "Review with agent" }).click();
+    const focusDialog = page.getByRole("dialog", { name: "Review org/repo#105" });
+    await focusDialog.getByLabel("Focus (optional)").fill("  Check locking and skip fixtures  ");
+    await focusDialog.getByRole("button", { name: "Start review" }).click();
+    await focusDialog.waitFor({ state: "detached" });
+    assert.deepEqual(calls("/api/create_github_review_task"), [
+      { channelId, pullNumber: 105, agentId: agent.id },
+      { channelId, pullNumber: 105, agentId: agent.id, focus: "Check locking and skip fixtures" },
+    ], name);
     assert.deepEqual(errors, []);
     console.log(`ok - ${name}: channel link`);
   } finally {

@@ -17,9 +17,11 @@ type GithubReviewDialogProps = {
   target: GithubReviewTarget | null;
   agents: Agent[];
   /** Creates the review task; the dialog closes when it resolves. */
-  onStart: (agentId: string) => Promise<unknown>;
+  onStart: (agentId: string, focus?: string) => Promise<unknown>;
   onClose: () => void;
 };
+
+const MAX_REVIEW_FOCUS_LENGTH = 500;
 
 function errorMessage(error: unknown) {
   if (error instanceof Error && error.message) return error.message;
@@ -30,12 +32,14 @@ function errorMessage(error: unknown) {
 /** Picks the agent for a pull request review task, from a channel's GitHub tab or the GitHub inbox. */
 export function GithubReviewDialog({ target, agents, onStart, onClose }: GithubReviewDialogProps) {
   const [selectedAgentId, setSelectedAgentId] = useState("");
+  const [focus, setFocus] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const targetKey = target ? `${target.repository}#${target.number}` : "";
 
   useEffect(() => {
     setSelectedAgentId(agents[0]?.id ?? "");
+    setFocus("");
     setError(null);
     // A new target starts with the first agent; a changed agent list keeps the choice.
   }, [targetKey]);
@@ -47,7 +51,8 @@ export function GithubReviewDialog({ target, agents, onStart, onClose }: GithubR
     setBusy(true);
     setError(null);
     try {
-      await onStart(selectedAgentId);
+      const trimmedFocus = focus.trim();
+      await onStart(selectedAgentId, trimmedFocus || undefined);
       onClose();
     } catch (startError) {
       setError(errorMessage(startError));
@@ -86,6 +91,24 @@ export function GithubReviewDialog({ target, agents, onStart, onClose }: GithubR
               onChange={setSelectedAgentId}
             />
           </div>
+          <label className="modal-field">
+            <span className="modal-field-label">Focus (optional)</span>
+            <textarea
+              className="github-review-focus-textarea"
+              rows={2}
+              maxLength={MAX_REVIEW_FOCUS_LENGTH}
+              value={focus}
+              disabled={busy}
+              onChange={(event) => setFocus(event.target.value)}
+              onKeyDown={(event) => {
+                if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                  event.preventDefault();
+                  void start();
+                }
+              }}
+              placeholder="Optional: e.g. focus on concurrency and SQL migrations; skip test boilerplate"
+            />
+          </label>
           {selectedAgent && (
             <p className="github-modal-note">
               A Task and canonical thread will be created and dispatched to @{selectedAgent.handle}.

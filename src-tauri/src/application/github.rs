@@ -42,6 +42,8 @@ pub(crate) struct CreateGithubReviewTaskRequest {
     pub(crate) channel_id: Uuid,
     pub(crate) pull_number: i64,
     pub(crate) agent_id: Uuid,
+    #[serde(default)]
+    pub(crate) focus: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -247,6 +249,7 @@ pub(crate) async fn create_github_review_task(
         request.agent_id,
         &binding,
         &pull_request,
+        request.focus.as_deref(),
     )
     .await?;
     if result.created {

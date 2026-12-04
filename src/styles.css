@@ -8517,6 +8517,10 @@ body.resizing-column * {
   font-family: var(--font-mono);
 }
 
+.modal-form .github-review-focus-textarea {
+  min-height: 64px;
+}
+
 .agent-select-field {
   min-width: 0;
 }

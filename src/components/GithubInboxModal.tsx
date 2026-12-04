@@ -43,7 +43,12 @@ type GithubInboxModalProps = {
   onOpenThread: (threadRootId: string) => void;
   /** Opens the GitHub tab of the thread's channel, at the thread. */
   onOpenChannel: (item: GithubInboxItem) => void;
-  onCreateReviewTask: (channelId: string, pullNumber: number, agentId: string) => Promise<unknown>;
+  onCreateReviewTask: (
+    channelId: string,
+    pullNumber: number,
+    agentId: string,
+    focus?: string,
+  ) => Promise<unknown>;
   onClose: () => void;
 };
 
@@ -307,7 +312,9 @@ export function GithubInboxModal({
       <GithubReviewDialog
         target={review?.target ?? null}
         agents={review ? reviewAgents(review.channelId) : []}
-        onStart={(agentId) => onCreateReviewTask(review!.channelId, review!.target.number, agentId)}
+        onStart={(agentId, focus) =>
+          onCreateReviewTask(review!.channelId, review!.target.number, agentId, focus)
+        }
         onClose={() => setReview(null)}
       />
     </DialogSurface>
