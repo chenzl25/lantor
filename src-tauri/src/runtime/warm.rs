@@ -24,7 +24,7 @@ use super::{
 };
 use crate::app::{to_string, CommandResult};
 use crate::events::activity::{record_agent_activity, record_agent_activity_throttled};
-use crate::run_log::append_run_log;
+use crate::run_log::append_run_log_buffered;
 use crate::ui_notifications::notify_supervisor_wake;
 
 /// An in-flight warm turn that produces no provider stdout for this long is
@@ -356,7 +356,7 @@ pub(crate) async fn warm_stderr_reader<P, R>(
     while let Ok(Some(line)) = lines.next_line().await {
         let active_run_id = { runtime.state.lock().await.active_run_id() };
         if let Some(run_id) = active_run_id {
-            let _ = append_run_log(&pool, run_id, format!("[stderr] {line}\n")).await;
+            let _ = append_run_log_buffered(&pool, run_id, format!("[stderr] {line}\n")).await;
             if let Some((kind, title, detail)) = classify_agent_output_activity("stderr", &line) {
                 let _ = record_agent_activity_throttled(
                     &pool,

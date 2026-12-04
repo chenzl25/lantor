@@ -1,11 +1,13 @@
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
+    time::Duration,
 };
 
 use serde_json::json;
 use sqlx::{Row, SqlitePool};
+use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 use crate::agent_routing::queue_agent_message_mentions;
@@ -25,6 +27,11 @@ use crate::message_store::{attach_linked_files_best_effort, load_message_patch_i
 use crate::runtime::lifecycle;
 use crate::ui_notifications::{enqueue_ui_event_in_tx, reconcile_work_item_change, UiEvent};
 
+/// Coalescing window for hot streaming text deltas after the first visible chunk.
+pub(crate) const STREAM_DELTA_FLUSH_INTERVAL: Duration = Duration::from_millis(100);
+/// Flush early once coalesced streaming text reaches this byte threshold.
+pub(crate) const STREAM_DELTA_FLUSH_BYTES: usize = 4 * 1024;
+
 struct PendingStream {
     gate: StreamControlGate,
     agent_id: Uuid,
@@ -32,6 +39,12 @@ struct PendingStream {
     thread_root_id: Option<Uuid>,
     hide_empty_reply: bool,
     has_visible_text: bool,
+    has_persisted_visible: bool,
+    message_id: Option<Uuid>,
+    control_context: Option<(Uuid, Uuid, Option<Uuid>)>,
+    pending_visible: String,
+    pending_complete_on_truncation: bool,
+    flush_scheduled: bool,
     queued_events: Vec<String>,
 }
 
@@ -40,11 +53,30 @@ fn stream_buffers() -> &'static Mutex<HashMap<StreamBufferKey, PendingStream>> {
     static BUFFERS: OnceLock<Mutex<HashMap<StreamBufferKey, PendingStream>>> = OnceLock::new();
     BUFFERS.get_or_init(|| Mutex::new(HashMap::new()))
 }
+fn stream_flush_locks() -> &'static Mutex<HashMap<StreamBufferKey, Arc<AsyncMutex<()>>>> {
+    static LOCKS: OnceLock<Mutex<HashMap<StreamBufferKey, Arc<AsyncMutex<()>>>>> = OnceLock::new();
+    LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
 fn stream_buffer_key(pool: &SqlitePool, stream_key: &str) -> StreamBufferKey {
     (
         pool.connect_options().get_filename().to_path_buf(),
         stream_key.to_owned(),
     )
+}
+fn flush_lock_for(pool: &SqlitePool, stream_key: &str) -> Arc<AsyncMutex<()>> {
+    let key = stream_buffer_key(pool, stream_key);
+    stream_flush_locks()
+        .lock()
+        .unwrap()
+        .entry(key)
+        .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+        .clone()
+}
+fn remove_flush_lock(pool: &SqlitePool, stream_key: &str) {
+    stream_flush_locks()
+        .lock()
+        .unwrap()
+        .remove(&stream_buffer_key(pool, stream_key));
 }
 
 pub(crate) const STREAMING_MESSAGE_BODY_LIMIT: usize = 200_000;
@@ -69,6 +101,7 @@ pub(crate) fn capped_stream_delta(delta: &str, current_len: usize) -> (String, b
     (capped, true)
 }
 
+#[cfg(test)]
 pub(crate) async fn append_streaming_agent_message(
     pool: &SqlitePool,
     agent_id: Uuid,
@@ -84,6 +117,31 @@ pub(crate) async fn append_streaming_agent_message(
         thread_root_id,
         stream_key,
         delta,
+        true,
+        false,
+    )
+    .await
+}
+
+/// Hot-path variant for provider stdout readers: persists the first visible
+/// chunk and any control events immediately, then coalesces subsequent text
+/// deltas for up to [`STREAM_DELTA_FLUSH_INTERVAL`] (or [`STREAM_DELTA_FLUSH_BYTES`]).
+pub(crate) async fn append_streaming_agent_message_batched(
+    pool: &SqlitePool,
+    agent_id: Uuid,
+    channel_id: Uuid,
+    thread_root_id: Option<Uuid>,
+    stream_key: &str,
+    delta: &str,
+) -> CommandResult<Uuid> {
+    append_streaming_agent_message_inner(
+        pool,
+        agent_id,
+        channel_id,
+        thread_root_id,
+        stream_key,
+        delta,
+        true,
         true,
     )
     .await
@@ -105,10 +163,86 @@ pub(crate) async fn append_streaming_agent_message_deferred_completion(
         stream_key,
         delta,
         false,
+        false,
     )
     .await
 }
 
+/// Hot-path deferred-completion variant for Codex delta streams.
+pub(crate) async fn append_streaming_agent_message_deferred_completion_batched(
+    pool: &SqlitePool,
+    agent_id: Uuid,
+    channel_id: Uuid,
+    thread_root_id: Option<Uuid>,
+    stream_key: &str,
+    delta: &str,
+) -> CommandResult<Uuid> {
+    append_streaming_agent_message_inner(
+        pool,
+        agent_id,
+        channel_id,
+        thread_root_id,
+        stream_key,
+        delta,
+        false,
+        true,
+    )
+    .await
+}
+
+/// Flushes any coalesced visible streaming text for `stream_key` to SQLite in
+/// FIFO order, serialized per stream key.
+pub(crate) async fn flush_streaming_visible_buffer(
+    pool: &SqlitePool,
+    stream_key: &str,
+) -> CommandResult<Option<Uuid>> {
+    let key = stream_buffer_key(pool, stream_key);
+    let flush_lock = flush_lock_for(pool, stream_key);
+    let (message_id, needs_completion) = {
+        let _guard = flush_lock.lock().await;
+        let pending = {
+            let mut buffers = stream_buffers().lock().unwrap();
+            let Some(state) = buffers.get_mut(&key) else {
+                return Ok(None);
+            };
+            state.flush_scheduled = false;
+            if state.pending_visible.is_empty() {
+                return Ok(state.message_id);
+            }
+            let visible = std::mem::take(&mut state.pending_visible);
+            let complete_on_truncation = state.pending_complete_on_truncation;
+            (
+                state.agent_id,
+                state.channel_id,
+                state.thread_root_id,
+                visible,
+                complete_on_truncation,
+            )
+        };
+        let (agent_id, channel_id, thread_root_id, visible, complete_on_truncation) = pending;
+        let (message_id, needs_completion) = append_visible_streaming_agent_message(
+            pool,
+            agent_id,
+            channel_id,
+            thread_root_id,
+            stream_key,
+            &visible,
+            complete_on_truncation,
+        )
+        .await?;
+        if let Some(state) = stream_buffers().lock().unwrap().get_mut(&key) {
+            state.message_id = Some(message_id);
+            state.has_persisted_visible = true;
+        }
+        (message_id, needs_completion)
+    };
+    if needs_completion {
+        Box::pin(finish_streaming_agent_message(pool, stream_key, "complete")).await?;
+    }
+    Ok(Some(message_id))
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn append_streaming_agent_message_inner(
     pool: &SqlitePool,
     agent_id: Uuid,
@@ -117,21 +251,45 @@ async fn append_streaming_agent_message_inner(
     stream_key: &str,
     delta: &str,
     complete_on_truncation: bool,
+    batched: bool,
 ) -> CommandResult<Uuid> {
     if stream_key.trim().is_empty() {
         return Err("stream_key is empty".to_owned());
     }
-    let control_context = load_streaming_control_context(pool, stream_key).await?;
-    if let Some(row) = sqlx::query("select id, delivery_state from messages where stream_key = $1")
-        .bind(stream_key)
-        .fetch_optional(pool)
-        .await
-        .map_err(to_string)?
-    {
-        if row.get::<String, _>("delivery_state") != "streaming" {
-            return Ok(row.get("id"));
+    let key = stream_buffer_key(pool, stream_key);
+    let cached_state = {
+        let buffers = stream_buffers().lock().unwrap();
+        buffers.get(&key).map(|state| {
+            (
+                state.message_id,
+                state.has_persisted_visible,
+                state.control_context,
+            )
+        })
+    };
+
+    let control_context = match cached_state.and_then(|(_, _, ctx)| ctx) {
+        Some(ctx) => Some(ctx),
+        None => load_streaming_control_context(pool, stream_key).await?,
+    };
+
+    // Only check DB delivery_state before we have an active batched stream, or
+    // for unbatched/empty calls; flush_streaming_visible_buffer always guards
+    // against writing to a non-streaming row.
+    if !batched || cached_state.and_then(|(id, _, _)| id).is_none() {
+        if let Some(row) =
+            sqlx::query("select id, delivery_state from messages where stream_key = $1")
+                .bind(stream_key)
+                .fetch_optional(pool)
+                .await
+                .map_err(to_string)?
+        {
+            if row.get::<String, _>("delivery_state") != "streaming" {
+                return Ok(row.get("id"));
+            }
         }
     }
+
     if delta.is_empty() {
         return ensure_streaming_agent_message(
             pool,
@@ -142,19 +300,28 @@ async fn append_streaming_agent_message_inner(
         )
         .await;
     }
-    let (output, hide_empty_reply) = {
+
+    let (events, hide_empty_reply, should_flush_now, should_schedule_timer, cached_message_id) = {
         let mut buffers = stream_buffers().lock().unwrap();
-        let state = buffers
-            .entry(stream_buffer_key(pool, stream_key))
-            .or_insert_with(|| PendingStream {
-                gate: StreamControlGate::new(true),
-                agent_id,
-                channel_id,
-                thread_root_id,
-                hide_empty_reply: false,
-                has_visible_text: false,
-                queued_events: Vec::new(),
-            });
+        let state = buffers.entry(key.clone()).or_insert_with(|| PendingStream {
+            gate: StreamControlGate::new(true),
+            agent_id,
+            channel_id,
+            thread_root_id,
+            hide_empty_reply: false,
+            has_visible_text: false,
+            has_persisted_visible: false,
+            message_id: None,
+            control_context,
+            pending_visible: String::new(),
+            pending_complete_on_truncation: complete_on_truncation,
+            flush_scheduled: false,
+            queued_events: Vec::new(),
+        });
+        if state.control_context.is_none() && control_context.is_some() {
+            state.control_context = control_context;
+        }
+        state.pending_complete_on_truncation |= complete_on_truncation;
         let mut output = state.gate.push(delta);
         state.has_visible_text |= !output.visible.trim().is_empty();
         if !state.has_visible_text {
@@ -169,22 +336,77 @@ async fn append_streaming_agent_message_inner(
         } else {
             output.events.splice(..0, state.queued_events.drain(..));
         }
-        (output, state.hide_empty_reply)
+        if !output.visible.is_empty() {
+            state.pending_visible.push_str(&output.visible);
+        }
+        let has_events = !output.events.is_empty();
+        let has_pending_visible = !state.pending_visible.is_empty();
+        let flush_now = !batched
+            || has_events
+            || (!state.has_persisted_visible && has_pending_visible)
+            || state.pending_visible.len() >= STREAM_DELTA_FLUSH_BYTES;
+        let schedule_timer = !flush_now && has_pending_visible && !state.flush_scheduled;
+        if schedule_timer {
+            state.flush_scheduled = true;
+        }
+        (
+            output.events,
+            state.hide_empty_reply,
+            flush_now,
+            schedule_timer,
+            state.message_id,
+        )
     };
+
     // Persist and broadcast only visible text. Pending controls never touch the
     // message body or message outbox, even when split across arbitrary deltas.
-    let message_id = append_visible_streaming_agent_message(
-        pool,
-        agent_id,
-        channel_id,
-        thread_root_id,
-        stream_key,
-        &output.visible,
-        complete_on_truncation,
-    )
-    .await?;
+    let message_id = if should_flush_now {
+        if let Some(id) = flush_streaming_visible_buffer(pool, stream_key).await? {
+            id
+        } else {
+            let id = ensure_streaming_agent_message(
+                pool,
+                agent_id,
+                channel_id,
+                thread_root_id,
+                stream_key,
+            )
+            .await?;
+            if let Some(state) = stream_buffers().lock().unwrap().get_mut(&key) {
+                state.message_id = Some(id);
+            }
+            id
+        }
+    } else {
+        if should_schedule_timer {
+            let pool_clone = pool.clone();
+            let key_owned = stream_key.to_owned();
+            tokio::spawn(async move {
+                tokio::time::sleep(STREAM_DELTA_FLUSH_INTERVAL).await;
+                let _ = flush_streaming_visible_buffer(&pool_clone, &key_owned).await;
+            });
+        }
+        match cached_message_id {
+            Some(id) => id,
+            None => {
+                let id = ensure_streaming_agent_message(
+                    pool,
+                    agent_id,
+                    channel_id,
+                    thread_root_id,
+                    stream_key,
+                )
+                .await?;
+                if let Some(state) = stream_buffers().lock().unwrap().get_mut(&key) {
+                    state.message_id = Some(id);
+                }
+                id
+            }
+        }
+    };
+
     if let Some((control_agent_id, run_id, _)) = control_context {
-        for json in output.events {
+        for json in events {
             handle_streaming_agent_event_json(pool, control_agent_id, run_id, &json).await?;
         }
     }
@@ -205,19 +427,15 @@ async fn append_visible_streaming_agent_message(
     stream_key: &str,
     delta: &str,
     complete_on_truncation: bool,
-) -> CommandResult<Uuid> {
+) -> CommandResult<(Uuid, bool)> {
     if stream_key.trim().is_empty() {
         return Err("stream_key is empty".to_owned());
     }
     if delta.is_empty() {
-        return ensure_streaming_agent_message(
-            pool,
-            agent_id,
-            channel_id,
-            thread_root_id,
-            stream_key,
-        )
-        .await;
+        let message_id =
+            ensure_streaming_agent_message(pool, agent_id, channel_id, thread_root_id, stream_key)
+                .await?;
+        return Ok((message_id, false));
     }
 
     if let Some(row) = sqlx::query(
@@ -231,22 +449,22 @@ async fn append_visible_streaming_agent_message(
         let message_id: Uuid = row.get("id");
         let delivery_state: String = row.get("delivery_state");
         if delivery_state != "streaming" {
-            return Ok(message_id);
+            return Ok((message_id, false));
         }
         let body_len: i32 = row.get("body_len");
         let (append_delta, truncated) = capped_stream_delta(delta, body_len.max(0) as usize);
         if append_delta.is_empty() && truncated {
-            if complete_on_truncation {
-                finish_streaming_agent_message(pool, stream_key, "complete").await?;
-            }
-            return Ok(message_id);
+            return Ok((message_id, complete_on_truncation));
         }
         let delivery_state = if truncated && complete_on_truncation {
             "complete"
         } else {
             "streaming"
         };
-        let mut transaction = pool.begin().await.map_err(to_string)?;
+        let mut transaction = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(to_string)?;
         // The placeholder row is reserved when the run starts, possibly minutes
         // before any prose. Order the reply from its first visible text instead,
         // so messages posted meanwhile stay ahead of it. The control gate
@@ -302,7 +520,7 @@ async fn append_visible_streaming_agent_message(
         if truncated && complete_on_truncation {
             queue_agent_message_mentions(pool, message_id).await?;
         }
-        return Ok(message_id);
+        return Ok((message_id, false));
     }
 
     delete_superseded_empty_run_progress_messages(
@@ -328,7 +546,10 @@ async fn append_visible_streaming_agent_message(
         "streaming"
     };
 
-    let mut transaction = pool.begin().await.map_err(to_string)?;
+    let mut transaction = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(to_string)?;
     let message_id: Uuid = sqlx::query_scalar(
         r#"
         insert into messages (
@@ -371,7 +592,7 @@ async fn append_visible_streaming_agent_message(
     if truncated && complete_on_truncation {
         queue_agent_message_mentions(pool, message_id).await?;
     }
-    Ok(message_id)
+    Ok((message_id, false))
 }
 
 /// Rebuild a partial reply from authoritative blocks, retaining control framing
@@ -397,6 +618,11 @@ pub(crate) async fn reconcile_streaming_agent_message(
         }
     }
 
+    // Serialize against any in-flight coalesced delta timer before replacing
+    // the buffered state and overwriting the message body.
+    let flush_lock = flush_lock_for(pool, stream_key);
+    let _guard = flush_lock.lock().await;
+
     // Replace the partial gate as well as the body. Appending a full block to a
     // pending prefix would corrupt control JSON; appending only a suffix cannot
     // repair lost middle deltas or a block already flushed at a boundary.
@@ -407,6 +633,12 @@ pub(crate) async fn reconcile_streaming_agent_message(
         thread_root_id,
         hide_empty_reply: false,
         has_visible_text: false,
+        has_persisted_visible: false,
+        message_id: None,
+        control_context: context,
+        pending_visible: String::new(),
+        pending_complete_on_truncation: false,
+        flush_scheduled: false,
         queued_events: Vec::new(),
     };
     let mut visible = String::new();
@@ -439,14 +671,16 @@ pub(crate) async fn reconcile_streaming_agent_message(
     if context.is_none() {
         state.queued_events.append(&mut events);
     }
-    stream_buffers()
-        .lock()
-        .unwrap()
-        .insert(stream_buffer_key(pool, stream_key), state);
 
     let message_id =
         ensure_streaming_agent_message(pool, agent_id, channel_id, thread_root_id, stream_key)
             .await?;
+    state.message_id = Some(message_id);
+    state.has_persisted_visible = !visible.is_empty();
+    stream_buffers()
+        .lock()
+        .unwrap()
+        .insert(stream_buffer_key(pool, stream_key), state);
     let (visible, _) = capped_stream_delta(&visible, 0);
     let mut transaction = pool
         .begin_with("BEGIN IMMEDIATE")
@@ -498,6 +732,7 @@ pub(crate) async fn reconcile_streaming_agent_message(
         .await?;
     }
     transaction.commit().await.map_err(to_string)?;
+    drop(_guard);
 
     if let Some((agent_id, run_id, _)) = context {
         // The existing per-run receipts make replay safe for controls already
@@ -523,7 +758,7 @@ pub(crate) async fn start_streaming_agent_text_block(
     let context = load_streaming_control_context(pool, stream_key).await?;
     flush_stream_control_buffer(pool, context, stream_key).await?;
     if !stored_streaming_message_body_is_empty(pool, stream_key).await? {
-        append_visible_streaming_agent_message(
+        let _ = append_visible_streaming_agent_message(
             pool,
             agent_id,
             channel_id,
@@ -654,10 +889,15 @@ pub(crate) async fn adopt_streaming_agent_message_key(
     }
     transaction.commit().await.map_err(to_string)?;
     if message_id.is_some() {
+        let old_lock = flush_lock_for(pool, pending_stream_key);
+        let _guard = old_lock.lock().await;
         let mut buffers = stream_buffers().lock().unwrap();
         if let Some(pending) = buffers.remove(&stream_buffer_key(pool, pending_stream_key)) {
             buffers.insert(stream_buffer_key(pool, stream_key), pending);
         }
+        drop(buffers);
+        drop(_guard);
+        remove_flush_lock(pool, pending_stream_key);
     }
     Ok(message_id)
 }
@@ -694,6 +934,7 @@ async fn delete_streaming_agent_message(
     message_id: Uuid,
     reason: &str,
 ) -> CommandResult<()> {
+    let mut key_to_clean = None;
     if reason != "stream_event_consumed" {
         if let Some(key) =
             sqlx::query_scalar::<_, String>("select stream_key from messages where id=$1")
@@ -702,13 +943,19 @@ async fn delete_streaming_agent_message(
                 .await
                 .map_err(to_string)?
         {
+            let lock = flush_lock_for(pool, &key);
+            let _guard = lock.lock().await;
             stream_buffers()
                 .lock()
                 .unwrap()
                 .remove(&stream_buffer_key(pool, &key));
+            key_to_clean = Some(key);
         }
     }
-    let mut transaction = pool.begin().await.map_err(to_string)?;
+    let mut transaction = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(to_string)?;
     sqlx::query("delete from messages where id = $1")
         .bind(message_id)
         .execute(&mut *transaction)
@@ -720,6 +967,9 @@ async fn delete_streaming_agent_message(
     )
     .await?;
     transaction.commit().await.map_err(to_string)?;
+    if let Some(key) = key_to_clean {
+        remove_flush_lock(pool, &key);
+    }
     Ok(())
 }
 
@@ -728,10 +978,14 @@ pub(crate) async fn delete_streaming_agent_message_by_key(
     stream_key: &str,
     reason: &str,
 ) -> CommandResult<()> {
+    let lock = flush_lock_for(pool, stream_key);
+    let _guard = lock.lock().await;
     stream_buffers()
         .lock()
         .unwrap()
         .remove(&stream_buffer_key(pool, stream_key));
+    drop(_guard);
+    remove_flush_lock(pool, stream_key);
     let message_id: Option<Uuid> =
         sqlx::query_scalar("select id from messages where stream_key = $1")
             .bind(stream_key)
@@ -814,10 +1068,14 @@ async fn settle_orphaned_streaming_message(
     message_id: Uuid,
     stream_key: &str,
 ) -> CommandResult<bool> {
+    let lock = flush_lock_for(pool, stream_key);
+    let _guard = lock.lock().await;
     stream_buffers()
         .lock()
         .unwrap()
         .remove(&stream_buffer_key(pool, stream_key));
+    drop(_guard);
+    remove_flush_lock(pool, stream_key);
     let mut transaction = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
@@ -965,7 +1223,10 @@ async fn finish_streaming_agent_message_inner(
         // are consumed. Remove it only at the terminal boundary, before freshness
         // handling can turn an empty body into a held reply. Never cascade-delete
         // content that a user attached to, or replied to under, the placeholder.
-        let mut transaction = pool.begin().await.map_err(to_string)?;
+        let mut transaction = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(to_string)?;
         let message_id: Option<Uuid> = sqlx::query_scalar(
             r#"
             delete from messages
@@ -1047,7 +1308,10 @@ async fn finish_streaming_agent_message_inner(
         }
     }
 
-    let mut transaction = pool.begin().await.map_err(to_string)?;
+    let mut transaction = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(to_string)?;
     let affected = sqlx::query(
         r#"
         update messages
@@ -1084,6 +1348,7 @@ async fn finish_streaming_agent_message_inner(
         }
     }
     transaction.commit().await.map_err(to_string)?;
+    remove_flush_lock(pool, stream_key);
     if delivery_state == "complete" {
         if let Some(message_id) = completed_message_id {
             attach_linked_files_best_effort(pool, message_id).await;
@@ -1245,6 +1510,8 @@ async fn flush_stream_control_buffer(
     context: Option<(Uuid, Uuid, Option<Uuid>)>,
     stream_key: &str,
 ) -> CommandResult<bool> {
+    let flush_lock = flush_lock_for(pool, stream_key);
+    let _guard = flush_lock.lock().await;
     let pending = stream_buffers()
         .lock()
         .unwrap()
@@ -1261,19 +1528,24 @@ async fn flush_stream_control_buffer(
         .events
         .iter()
         .any(|json| control_event_hides_empty_streaming_reply(json));
+    let mut combined_visible = std::mem::take(&mut state.pending_visible);
     if !output.visible.is_empty() {
+        combined_visible.push_str(&output.visible);
+    }
+    if !combined_visible.is_empty() {
         // Avoid recursively completing a capped message while flushing its gate.
-        Box::pin(append_visible_streaming_agent_message(
+        let _ = Box::pin(append_visible_streaming_agent_message(
             pool,
             state.agent_id,
             state.channel_id,
             state.thread_root_id,
             stream_key,
-            &output.visible,
+            &combined_visible,
             false,
         ))
         .await?;
     }
+    drop(_guard);
     if let Some((agent_id, run_id, work_item_id)) = context {
         for json in state.queued_events.into_iter().chain(output.events) {
             handle_streaming_agent_event_json(pool, agent_id, run_id, &json).await?;

@@ -42,7 +42,7 @@ use crate::{
         prepend_memory_context,
     },
     provider_auth::{provider_needs_login, start_due_provider_probes},
-    run_log::append_run_log,
+    run_log::{append_run_log, prune_old_agent_activities, prune_old_run_logs},
     ui_notifications::{enqueue_ui_event, reconcile_work_item_change, UiEvent},
     usage::agent_budget_exhausted,
 };
@@ -586,6 +586,12 @@ async fn run_supervisor_iteration(
     write_supervisor_heartbeat(pool).await?;
     if last_command_cleanup.elapsed() >= Duration::from_secs(3600) {
         cleanup_supervisor_commands(pool).await?;
+        if let Err(err) = prune_old_run_logs(pool).await {
+            eprintln!("Lantor run log retention cleanup failed: {err}");
+        }
+        if let Err(err) = prune_old_agent_activities(pool).await {
+            eprintln!("Lantor activity retention cleanup failed: {err}");
+        }
         *last_command_cleanup = Instant::now();
     }
     if last_maintenance.elapsed() >= SUPERVISOR_MAINTENANCE_INTERVAL {
