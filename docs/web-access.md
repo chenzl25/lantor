@@ -42,6 +42,13 @@ A Cloudflare Tunnel running on the same Mac can also use
 Access: a Tunnel without Access would expose Lantor's unauthenticated API to
 the public internet.
 
+When requests arrive through Cloudflare Access (carrying `Cf-Access-Jwt-Assertion`
+or `Cf-Access-Authenticated-User-Email`), **Settings → Cloudflare Access** shows
+the authenticated email and a **Sign out** button. Confirming sign-out unsubscribes
+Web Push on that device, clears cached offline resume snapshots and local unsent
+drafts, and navigates to `/cdn-cgi/access/logout` (bypassing the app-shell service
+worker so it works in both browser tabs and Home Screen web apps).
+
 ## Bind overrides
 
 To turn the web server off, set `LANTOR_WEB_BIND=off` (also accepts `none`,

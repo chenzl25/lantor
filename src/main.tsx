@@ -104,12 +104,12 @@ import {
   latestContextTokens,
   parseContextLimitTokens,
 } from "./agent-context";
-import { isPushTarget, OPEN_TARGET_MESSAGE, parseOpenTargetHash, setAppBadge, syncPushSubscription, type PushTarget } from "./web-push";
+import { disablePush, isPushTarget, OPEN_TARGET_MESSAGE, parseOpenTargetHash, setAppBadge, syncPushSubscription, type PushTarget } from "./web-push";
 import { SettingsModal, type ChatTextSize, type FontPreset, type ThemePreference } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { ThreadPanel } from "./components/ThreadPanel";
 import { WebAppStatus } from "./components/WebAppStatus";
-import { clearWebSignInMarker, isWebSessionExpired, subscribeWebSession } from "./web-session";
+import { clearWebSignInMarker, isWebSessionExpired, isWebSigningOut, signOutWebAccess, subscribeWebSession } from "./web-session";
 import { followVisualViewport } from "./visual-viewport";
 import { ThreadPagePrefetches } from "./thread-page-prefetch";
 import {
@@ -127,7 +127,7 @@ import { isServerUnreachable, serverUnreachableMessage, subscribeServerReachabil
 import { useWebOnline } from "./hooks/useWebOnline";
 import { useVisibleChannelRead } from "./hooks/useVisibleChannelRead";
 import { useVisibleThreadRead } from "./hooks/useVisibleThreadRead";
-import { loadComposerDrafts, useRememberedComposerDrafts, type ComposerDraftScope } from "./composer-drafts";
+import { clearAllComposerDrafts, loadComposerDrafts, useRememberedComposerDrafts, type ComposerDraftScope } from "./composer-drafts";
 import { THREAD_PAGE_REPLIES, mergeThreadReplyStart, repliesInLoadedRun, threadPageRequest, type ThreadReplyStart } from "./thread-pages";
 import type { ChannelReadLocation } from "./hooks/useChannelMessageScroll";
 import { UnreadBadge } from "./components/UnreadBadge";
@@ -1630,7 +1630,7 @@ function App() {
   saveResumeCopyRef.current = () => {
     const version = appShellVersion();
     if (!version || !data || !bootstrappedRef.current || isTauriRuntime() || !isMobileViewport() || !isHomeScreenApp()
-      || isWebSessionExpired()) return;
+      || isWebSessionExpired() || isWebSigningOut()) return;
     const recent = resumeRecentRef.current;
     const recentChannels = new Set(recent.channelIds);
     saveResumeSnapshot({
@@ -5811,6 +5811,16 @@ function App() {
         fontPreset={fontPreset}
         showImageThumbnails={showImageThumbnails}
         supervisor={data.supervisor}
+        webAccess={!isTauriRuntime() ? (data.web_access ?? null) : null}
+        onSignOutWebAccess={
+          !isTauriRuntime() && data.web_access
+            ? () => signOutWebAccess(data.web_access?.logout_url, {
+              disablePush,
+              clearResumeCache: clearResumeSnapshot,
+              clearDrafts: () => clearAllComposerDrafts({ suspendFutureWrites: true }),
+            })
+            : undefined
+        }
         onThemePreferenceChange={setThemePreference}
         onChatTextSizeChange={setChatTextSize}
         onFontPresetChange={setFontPreset}

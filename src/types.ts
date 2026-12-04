@@ -672,9 +672,16 @@ export type CliVersionStatus = {
   checked_at: string;
 };
 
+export type WebAccessSession = {
+  provider: "cloudflare_access" | string;
+  email: string | null;
+  logout_url: string;
+};
+
 export type Bootstrap = {
   db_url: string;
   web_base_url: string | null;
+  web_access?: WebAccessSession | null;
   owner_profile: OwnerProfile;
   channels: Channel[];
   thread_activities: ThreadActivity[];

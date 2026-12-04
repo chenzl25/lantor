@@ -6,13 +6,16 @@ import {
 // Reverse-proxy authentication (for example Cloudflare Access) lives outside
 // Lantor. A fetch/SSE redirect cannot navigate the browser to its login page.
 let expired = false;
+let signingOut = false;
 let revision = 0;
 const listeners = new Set<() => void>();
 let probe: Promise<void> | null = null;
 let lastProbeAt = -Infinity;
 
 export const sessionExpiredMessage = "Your session has expired. Sign in again to reconnect.";
+export const DEFAULT_CLOUDFLARE_ACCESS_LOGOUT_URL = "/cdn-cgi/access/logout";
 export const isWebSessionExpired = () => expired;
+export const isWebSigningOut = () => signingOut;
 export function subscribeWebSession(listener: () => void) {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
@@ -88,6 +91,70 @@ export function checkWebSession(): Promise<void> {
 }
 
 const SIGN_IN_MARKER = "lantor-auth";
+const SIGN_OUT_CLEANUP_TIMEOUT_MS = 3_000;
+
+export function safeSameOriginLogoutUrl(candidate: string | null | undefined): string {
+  const trimmed = candidate?.trim() ?? "";
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//") && !/[\r\n]/.test(trimmed)) {
+    return trimmed;
+  }
+  return DEFAULT_CLOUDFLARE_ACCESS_LOGOUT_URL;
+}
+
+export type SignOutWebAccessOptions = {
+  disablePush?: () => Promise<unknown>;
+  clearResumeCache?: () => Promise<unknown>;
+  clearDrafts?: () => void;
+  clearAppBadge?: () => Promise<unknown>;
+  navigate?: (url: string) => void;
+  cleanupTimeoutMs?: number;
+};
+
+/**
+ * Signs out of a reverse-proxy session (such as Cloudflare Access): unsubscribes
+ * Web Push on this device while the cookie is still valid, clears local offline
+ * caches and unsent drafts (suspending pagehide rewrites), then navigates the
+ * page to the proxy logout endpoint.
+ */
+export async function signOutWebAccess(
+  logoutUrl: string | null | undefined,
+  options?: SignOutWebAccessOptions,
+): Promise<void> {
+  const target = safeSameOriginLogoutUrl(logoutUrl);
+  signingOut = true;
+  const timeoutMs = options?.cleanupTimeoutMs ?? SIGN_OUT_CLEANUP_TIMEOUT_MS;
+  const tasks: Promise<unknown>[] = [];
+  if (options?.disablePush) tasks.push(options.disablePush());
+  if (options?.clearResumeCache) tasks.push(options.clearResumeCache());
+  if (options?.clearAppBadge) {
+    tasks.push(options.clearAppBadge());
+  } else if (typeof navigator !== "undefined" && typeof navigator.clearAppBadge === "function") {
+    tasks.push(navigator.clearAppBadge());
+  }
+  if (tasks.length > 0) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled(tasks),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+  options?.clearDrafts?.();
+  if (options?.navigate) {
+    options.navigate(target);
+  } else if (typeof window !== "undefined") {
+    window.location.assign(target);
+  }
+}
+
+export function resetWebSigningOutForTests() {
+  signingOut = false;
+}
 
 export function webSignInUrl() {
   const url = new URL(window.location.href);

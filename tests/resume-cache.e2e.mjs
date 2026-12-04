@@ -50,6 +50,10 @@ let state = freshState(), holdBootstrap = false, releaseBootstrap = () => {}, se
 const threadMessages = rootId => state.messages.filter(m => m.id === rootId || m.thread_root_id === rootId);
 const api = createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
+  if (url.pathname === "/cdn-cgi/access/logout") {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end("<!doctype html><h1>Signed out</h1>");
+    return;
+  }
   if (!url.pathname.startsWith("/api/")) {
     const file = resolve("dist", url.pathname === "/" ? "index.html" : url.pathname.slice(1));
     if (!file.startsWith(resolve("dist") + "/")) { res.writeHead(404).end(); return; }
@@ -190,7 +194,7 @@ try {
     await browser.close(); browser = null;
   }
 
-  // A desktop keeps no copy.
+  // A desktop keeps no copy, and Settings hides Cloudflare Access when no proxy session exists.
   state = freshState();
   browser = await chromium.launch();
   const page = await (await browser.newContext({ viewport: { width: 1280, height: 820 }, serviceWorkers: "block" })).newPage();
@@ -199,7 +203,47 @@ try {
   await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
   await page.waitForTimeout(300);
   assert.equal(await stored(page), null, "a desktop keeps no copy");
-  console.log("resume cache: ok");
+  await page.getByRole("button", { name: "Settings" }).click();
+  const settingsDialog = page.getByRole("dialog", { name: "Settings" });
+  await settingsDialog.waitFor();
+  assert.equal(await settingsDialog.getByRole("button", { name: "Sign out" }).count(), 0, "no Cloudflare Access sign-out without proxy headers");
+  await settingsDialog.getByRole("button", { name: "Close" }).click();
+
+  // When accessed through Cloudflare Access, Settings shows Sign out, cleans local caches/drafts, and navigates to /cdn-cgi/access/logout.
+  state = {
+    ...freshState(),
+    web_access: {
+      provider: "cloudflare_access",
+      email: "dylan@example.com",
+      logout_url: "/cdn-cgi/access/logout",
+    },
+  };
+  const cfContext = await browser.newContext({ viewport: { width: 393, height: 852 }, isMobile: true, hasTouch: true, serviceWorkers: "block" });
+  await cfContext.addInitScript(() => {
+    Object.defineProperty(navigator, "standalone", { configurable: true, get: () => true });
+  });
+  const cfPage = await cfContext.newPage();
+  cfPage.setDefaultTimeout(10_000);
+  await cfPage.goto(origin, { waitUntil: "domcontentloaded" });
+  await cfPage.locator(".mobile-bottom-nav").waitFor();
+  await cfPage.evaluate(() => {
+    window.localStorage.setItem("lantor.composerDrafts.v1", JSON.stringify({ "channel:c1": { text: "private draft", savedAt: Date.now() } }));
+  });
+  await savedOnHide(cfPage);
+  assert.ok(await stored(cfPage), "resume cache written before sign-out");
+  await cfPage.getByRole("button", { name: "Your menu" }).click();
+  await cfPage.getByRole("menuitem", { name: /Settings/ }).click();
+  const cfSettings = cfPage.getByRole("dialog", { name: "Settings" });
+  await cfSettings.getByText("dylan@example.com").waitFor();
+  await cfSettings.getByRole("button", { name: "Sign out" }).click();
+  await Promise.all([
+    cfPage.waitForURL((url) => url.pathname === "/cdn-cgi/access/logout"),
+    cfSettings.getByRole("button", { name: "Confirm sign out" }).click(),
+  ]);
+  await cfPage.locator("h1", { hasText: "Signed out" }).waitFor();
+  assert.equal(await stored(cfPage), null, "sign-out clears IndexedDB resume cache and pagehide does not rewrite it");
+  assert.equal(await cfPage.evaluate(() => window.localStorage.getItem("lantor.composerDrafts.v1")), null, "sign-out clears stored composer drafts");
+  console.log("resume cache & cloudflare access sign-out: ok");
 } finally {
   await browser?.close();
   await new Promise(done => { api.closeAllConnections?.(); api.close(done); });

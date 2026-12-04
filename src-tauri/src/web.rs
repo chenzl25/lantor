@@ -514,6 +514,41 @@ async fn api_health() -> impl IntoResponse {
     Json(json!({ "ok": true }))
 }
 
+const CLOUDFLARE_ACCESS_JWT_HEADER: &str = "cf-access-jwt-assertion";
+const CLOUDFLARE_ACCESS_EMAIL_HEADER: &str = "cf-access-authenticated-user-email";
+const CLOUDFLARE_ACCESS_LOGOUT_URL: &str = "/cdn-cgi/access/logout";
+const MAX_WEB_ACCESS_EMAIL_CHARS: usize = 320;
+
+fn trimmed_header_value(headers: &HeaderMap, name: &str) -> Option<String> {
+    let raw = headers.get(name)?.to_str().ok()?;
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(MAX_WEB_ACCESS_EMAIL_CHARS)
+        .collect();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+fn cloudflare_access_session_from_headers(
+    headers: &HeaderMap,
+) -> Option<crate::models::WebAccessSession> {
+    let has_jwt = trimmed_header_value(headers, CLOUDFLARE_ACCESS_JWT_HEADER).is_some();
+    let email = trimmed_header_value(headers, CLOUDFLARE_ACCESS_EMAIL_HEADER);
+    if !has_jwt && email.is_none() {
+        return None;
+    }
+    Some(crate::models::WebAccessSession {
+        provider: "cloudflare_access".to_owned(),
+        email,
+        logout_url: CLOUDFLARE_ACCESS_LOGOUT_URL.to_owned(),
+    })
+}
+
 async fn api_bootstrap(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
@@ -546,6 +581,7 @@ async fn api_bootstrap(
     .map(|mut bootstrap| {
         if !desktop {
             crate::web_avatar::rewrite_bootstrap(&mut bootstrap);
+            bootstrap.web_access = cloudflare_access_session_from_headers(&headers);
         }
         Json(bootstrap)
     })
@@ -1570,10 +1606,46 @@ mod tests {
     use axum::http::{HeaderMap, HeaderValue};
 
     use super::{
-        event_stream_start, requested_event_cursor, resolve_web_bind_value, EventsQuery,
-        DEFAULT_LANTOR_WEB_BIND,
+        cloudflare_access_session_from_headers, event_stream_start, requested_event_cursor,
+        resolve_web_bind_value, EventsQuery, CLOUDFLARE_ACCESS_LOGOUT_URL, DEFAULT_LANTOR_WEB_BIND,
     };
+    use crate::models::WebAccessSession;
     use crate::test_support::{drop_test_schema, test_pool};
+
+    #[test]
+    fn cloudflare_access_session_detects_verified_proxy_headers() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(cloudflare_access_session_from_headers(&headers), None);
+
+        headers.insert("cf-access-jwt-assertion", HeaderValue::from_static("   "));
+        assert_eq!(cloudflare_access_session_from_headers(&headers), None);
+
+        headers.insert(
+            "cf-access-jwt-assertion",
+            HeaderValue::from_static("eyJhbGciOiJSUzI1NiJ9.payload.sig"),
+        );
+        assert_eq!(
+            cloudflare_access_session_from_headers(&headers),
+            Some(WebAccessSession {
+                provider: "cloudflare_access".to_owned(),
+                email: None,
+                logout_url: CLOUDFLARE_ACCESS_LOGOUT_URL.to_owned(),
+            })
+        );
+
+        headers.insert(
+            "cf-access-authenticated-user-email",
+            HeaderValue::from_static(" dylan@example.com "),
+        );
+        assert_eq!(
+            cloudflare_access_session_from_headers(&headers),
+            Some(WebAccessSession {
+                provider: "cloudflare_access".to_owned(),
+                email: Some("dylan@example.com".to_owned()),
+                logout_url: CLOUDFLARE_ACCESS_LOGOUT_URL.to_owned(),
+            })
+        );
+    }
 
     #[test]
     fn web_bind_defaults_to_loopback_and_honors_overrides() {

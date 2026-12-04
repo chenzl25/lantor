@@ -529,10 +529,19 @@ pub(crate) struct BootstrapPerf {
     pub(crate) counts: BootstrapPerfCounts,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct WebAccessSession {
+    pub(crate) provider: String,
+    pub(crate) email: Option<String>,
+    pub(crate) logout_url: String,
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct Bootstrap {
     pub(crate) db_url: String,
     pub(crate) web_base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) web_access: Option<WebAccessSession>,
     pub(crate) owner_profile: OwnerProfile,
     pub(crate) channels: Vec<Channel>,
     pub(crate) thread_activities: Vec<ThreadActivity>,
