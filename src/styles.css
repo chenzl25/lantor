@@ -2152,6 +2152,12 @@ button,
   height: 1px;
 }
 
+.message-row-deferred {
+  box-sizing: border-box;
+  contain: layout style size;
+  overflow-anchor: none;
+}
+
 @supports (overflow-anchor: auto) and (overflow-clip-margin: 100px) and selector(:has(*)) {
   .conversation .message-list,
   .thread .thread-scroll {
@@ -2180,6 +2186,7 @@ button,
      containing block; jumps and live streams need their actual content height.
      Focus needs no rule: a row with focus inside is already kept rendered, and
      Chromium crashes if a press that moves focus out flips the row back to auto. */
+  .message-render-boundary.message-row-deferred,
   .message-render-boundary:has(.attachment-lightbox, .attachment-download-toast),
   .message-render-boundary[data-streaming="true"],
   .message-render-boundary[data-jump-focused="true"],

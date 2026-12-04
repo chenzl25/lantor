@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEv
 import { composerDraftKey, rememberComposerDraft } from "../composer-drafts";
 import { useEventCallback } from "../hooks/useEventCallback";
 import { useMessageRows } from "../hooks/useMessageRows";
+import { useMessageWindow } from "../hooks/useMessageWindow";
 import { useRetainedValue } from "../hooks/useRetainedValue";
 import { useAutoGrowTextarea } from "../hooks/useAutoGrowTextarea";
 import { useCoarsePointer } from "../hooks/useCoarsePointer";
@@ -343,9 +344,11 @@ export function ThreadPanel({
   });
   const onRowMenu = useEventCallback((message: Message, x: number, y: number) => setMessageMenu({ message, x, y }));
   const onRowArtifact = useEventCallback(openArtifact);
+  const observeWindowRowRef = useRef<(messageId: string, node: HTMLElement | null) => void>(() => {});
   const onRowMount = useEventCallback((messageId: string, node: HTMLElement | null) => {
     if (node) threadMessageRefs.current.set(messageId, node);
     else threadMessageRefs.current.delete(messageId);
+    observeWindowRowRef.current(messageId, node);
   });
   const rowActions = useMemo<MessageRowActions>(() => ({
     referenceStore,
@@ -832,6 +835,20 @@ export function ThreadPanel({
     )),
     scrollToMatch: scrollThreadToFindMatch,
   });
+  const pinnedReplyWindowIds = useMemo(
+    () => [focusedMessageId, tapFocusedMessageId],
+    [focusedMessageId, tapFocusedMessageId],
+  );
+  const replyWindow = useMessageWindow({
+    scopeKey: activeRoot?.id ?? null,
+    enabled: Boolean(activeRoot) && !threadFind.open,
+    messages: replies,
+    viewportRef: threadScrollRef,
+    anchorMessageId: focusedMessageId,
+    pinnedIds: pinnedReplyWindowIds,
+    expandedIds: expandedThreadMessageIds,
+  });
+  observeWindowRowRef.current = replyWindow.observeRow;
   const handledFindRequestRef = useRef(findRequest);
   useEffect(() => {
     if (handledFindRequestRef.current === findRequest) return;
@@ -1157,15 +1174,20 @@ export function ThreadPanel({
                 {loadingEarlierReplies ? "Loading…" : "Show earlier replies"}
               </button>
             )}
-            {replies.map((reply, index) => <MessageRow
-              key={reply.id} data={rows[reply.id]} actions={rowActions} variant="reply"
-              compact={isCompactFollowupMessage(reply, replies[index - 1])}
-              dateDivider={index === 0 || !isSameCalendarDay(reply.created_at, replies[index - 1]?.created_at ?? "")}
-              saved={savedMessageIds.has(reply.id)} expanded={expandedThreadMessageIds.has(reply.id)}
-              jumpFocused={focusedMessageId === reply.id} tapFocused={tapFocusedMessageId === reply.id}
-              tapActions={phoneLayout && tapFocusedMessageId === reply.id}
-              showImageThumbnails={showImageThumbnails}
-            />)}
+            {replies.map((reply, index) => {
+              const deferred = replyWindow.isDeferred(index);
+              return <MessageRow
+                key={reply.id} data={rows[reply.id]} actions={rowActions} variant="reply"
+                compact={isCompactFollowupMessage(reply, replies[index - 1])}
+                dateDivider={index === 0 || !isSameCalendarDay(reply.created_at, replies[index - 1]?.created_at ?? "")}
+                saved={savedMessageIds.has(reply.id)} expanded={expandedThreadMessageIds.has(reply.id)}
+                jumpFocused={focusedMessageId === reply.id} tapFocused={tapFocusedMessageId === reply.id}
+                tapActions={phoneLayout && tapFocusedMessageId === reply.id}
+                showImageThumbnails={showImageThumbnails}
+                deferred={deferred}
+                deferredHeight={deferred ? replyWindow.deferredHeight(reply) : replyWindow.lockedHeight(index, reply)}
+              />;
+            })}
           </section>
           <div className="thread-bottom-anchor" aria-hidden="true" />
           {messageMenu && (
