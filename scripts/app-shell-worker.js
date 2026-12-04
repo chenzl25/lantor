@@ -6,13 +6,42 @@ const paths = new Set(entries.map((entry) => entry.url));
 const hashedAsset = /^\/assets\/[^/]+-[\w-]{8,}\.(?:js|css|woff2?|ttf|otf|png|svg|webp|avif|ico)$/;
 const privatePath = (path) => /^(?:\/api|\/attachments)(?:\/|$)/.test(path);
 
+async function matchesIntegrity(response, expectedIntegrity) {
+  if (!response?.ok || !expectedIntegrity?.startsWith("sha256-") || !self.crypto?.subtle) return false;
+  const bytes = await response.clone().arrayBuffer();
+  const digest = new Uint8Array(await self.crypto.subtle.digest("SHA-256", bytes));
+  let binary = "";
+  for (let i = 0; i < digest.length; i += 1) binary += String.fromCharCode(digest[i]);
+  return `sha256-${btoa(binary)}` === expectedIntegrity;
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
     try {
+      // Carry over unchanged content-hashed assets from prior shell caches
+      // after verifying their SHA-256 digest so deploys only download changed
+      // bundles instead of re-fetching megabytes of immutable fonts/chunks.
+      const priorNames = (await caches.keys()).filter((name) => name.startsWith(PREFIX) && name !== CACHE);
+      const priorCaches = await Promise.all(priorNames.map((name) => caches.open(name)));
+      const missing = [];
+      await Promise.all(entries.map(async (entry) => {
+        if (hashedAsset.test(entry.url) && priorCaches.length > 0) {
+          for (const prior of priorCaches) {
+            const existing = await prior.match(entry.url);
+            if (existing && await matchesIntegrity(existing, entry.integrity)) {
+              await cache.put(entry.url, existing);
+              return;
+            }
+          }
+        }
+        missing.push(entry);
+      }));
       // addAll is atomic; integrity rejects a partial deploy or SPA fallback
       // masquerading as a missing bundle. Leave the active version intact.
-      await cache.addAll(entries.map(({ url, integrity }) => new Request(url, { integrity, cache: "reload", credentials: "same-origin" })));
+      if (missing.length > 0) {
+        await cache.addAll(missing.map(({ url, integrity }) => new Request(url, { integrity, cache: "reload", credentials: "same-origin" })));
+      }
       await self.skipWaiting();
     } catch (error) {
       await caches.delete(CACHE);

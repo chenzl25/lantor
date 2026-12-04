@@ -160,10 +160,16 @@ pressure, so the copy is only a cache; the server stays authoritative.
 ## Deployment and refresh
 
 Run `npm run build` and deploy the complete `dist/` directory together. The
-version covers the HTML, worker code and asset contents. Each precache request
-has SHA-256 integrity, so a partial deployment or missing chunk served as HTML
-rejects installation and leaves the prior worker intact. Compression sidecars
-are generated after the versioned HTML and worker are written.
+version covers the HTML, worker code and asset contents. Legacy `.woff`/`.ttf`
+font copies are omitted from precaching whenever the bundle emits a modern
+`.woff2` (or `.woff` for `.ttf`-only fallbacks) for the same font face. During
+an update, unchanged content-hashed `/assets/*` entries already present in an
+earlier shell cache are verified against their SHA-256 manifest digest and
+carried over locally so deploys only download changed bundles. Each fetched
+precache request also has SHA-256 integrity, so a partial deployment or missing
+chunk served as HTML rejects installation and leaves the prior worker intact.
+Compression sidecars are generated after the versioned HTML and worker are
+written.
 
 The current backend already sends `no-cache` for `sw.js`/HTML and immutable
 caching for hashed assets. Registration uses `updateViaCache: "none"`; navigation
