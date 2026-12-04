@@ -862,10 +862,10 @@ export function GithubPanel({
                           onOpenThread(threadRootId);
                         }}
                         onReview={reviewable
-                          ? (target) => setReviewTarget({
+                          ? (target, authorLogin) => setReviewTarget({
                               number: target.number!,
                               title: target.title,
-                              authorLogin: null,
+                              authorLogin: authorLogin ?? null,
                             })
                           : undefined}
                       />

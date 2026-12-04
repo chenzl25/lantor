@@ -608,6 +608,43 @@ pub(crate) async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         )
         "#,
         r#"
+        create table if not exists github_inbox_detail_cache (
+            repository_key text not null,
+            number integer not null,
+            kind text not null,
+            name_with_owner text not null,
+            state text not null,
+            is_draft boolean not null,
+            author_login text not null,
+            author_avatar_url text not null,
+            author_association text not null,
+            review_decision text not null,
+            approvers_json text not null,
+            changes_requested_by_json text not null,
+            reactions_json text not null,
+            comments_count integer not null,
+            reviews_count integer not null,
+            last_comment_at text not null,
+            last_comment_author text not null,
+            last_activity_kind text not null,
+            last_activity_at text not null,
+            last_activity_author text not null,
+            github_updated_at text not null,
+            fetched_at text not null,
+            primary key (repository_key, number)
+        )
+        "#,
+        r#"
+        create table if not exists github_author_repo_pr_cache (
+            repository_key text not null,
+            author_login text not null,
+            pr_count integer not null,
+            merged_pr_count integer not null,
+            fetched_at text not null,
+            primary key (repository_key, author_login)
+        )
+        "#,
+        r#"
         create table if not exists push_announced_items (
             item_key text primary key not null,
             announced_at text not null default (strftime('%Y-%m-%dT%H:%M:%f+00:00','now'))

@@ -84,6 +84,47 @@ function resetState({ linked = false } = {}) {
   requests = [];
 }
 
+const avatarDataUrl = label => `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="#2563eb"/><text x="16" y="21" font-size="16" text-anchor="middle" fill="#fff">${label}</text></svg>`)}`;
+const detailFixtures = () => ({
+  "org/repo#101": {
+    name_with_owner: "org/repo", number: 101, kind: "pull", state: "open", is_draft: false,
+    author_login: "alice", author_avatar_url: avatarDataUrl("A"), author_association: "CONTRIBUTOR",
+    author_pr_count: 14, author_merged_pr_count: 11, review_decision: "APPROVED",
+    approvers: [
+      { login: "bob", avatar_url: avatarDataUrl("B") },
+      { login: "carol", avatar_url: avatarDataUrl("C") },
+    ],
+    changes_requested_by: [],
+    reactions: [{ content: "THUMBS_UP", count: 3 }, { content: "ROCKET", count: 1 }],
+    comments_count: 4, reviews_count: 2,
+    last_comment_at: minutesAgo(15), last_comment_author: "carol",
+    last_activity_kind: "pushed", last_activity_at: minutesAgo(5), last_activity_author: "alice",
+    updated_at: minutesAgo(1),
+  },
+  "org/docs#102": {
+    name_with_owner: "org/docs", number: 102, kind: "issue", state: "open", is_draft: false,
+    author_login: "eve", author_avatar_url: avatarDataUrl("E"), author_association: "NONE",
+    author_pr_count: null, author_merged_pr_count: null, review_decision: "",
+    approvers: [], changes_requested_by: [],
+    reactions: [{ content: "EYES", count: 2 }],
+    comments_count: 1, reviews_count: 0,
+    last_comment_at: minutesAgo(30), last_comment_author: "alice",
+    last_activity_kind: "commented", last_activity_at: minutesAgo(30), last_activity_author: "alice",
+    updated_at: minutesAgo(2),
+  },
+  "org/repo#105": {
+    name_with_owner: "org/repo", number: 105, kind: "pull", state: "open", is_draft: false,
+    author_login: "frank", author_avatar_url: avatarDataUrl("F"), author_association: "FIRST_TIME_CONTRIBUTOR",
+    author_pr_count: 1, author_merged_pr_count: 0, review_decision: "CHANGES_REQUESTED",
+    approvers: [], changes_requested_by: [{ login: "bob", avatar_url: avatarDataUrl("B") }],
+    reactions: [],
+    comments_count: 0, reviews_count: 1,
+    last_comment_at: minutesAgo(40), last_comment_author: "bob",
+    last_activity_kind: "changes_requested", last_activity_at: minutesAgo(40), last_activity_author: "bob",
+    updated_at: minutesAgo(5),
+  },
+});
+
 const inboxResponse = () => structuredClone(state.github_inbox);
 const dist = resolve("dist");
 const api = createServer(async (req, res) => {
@@ -131,6 +172,16 @@ const api = createServer(async (req, res) => {
         number: ref.number, kind: "pull", title: "Make the spilling sort an external merge sort", url: "https://github.com/org/repo/pull/101",
         state: "open", state_reason: "", is_draft: false, checks_status: "success", updated_at: createdAt })) };
       break;
+    case "/api/lookup_github_inbox_details": {
+      const fixtures = detailFixtures();
+      result = {
+        error: null,
+        items: (args.items ?? [])
+          .map(entry => fixtures[`${entry.nameWithOwner.toLowerCase()}#${entry.number}`])
+          .filter(Boolean),
+      };
+      break;
+    }
     case "/api/refresh_github_inbox":
       // Slow enough that the panel shows its cached threads first.
       await new Promise(done => setTimeout(done, 150));
@@ -202,9 +253,20 @@ async function run(engine, name, contextOptions) {
     assert.deepEqual(tabCounts, ["Participating5", "Review requested1", "Assigned1", "Mentioned1", "Team mentioned1"], name);
     await tab("Review requested").click();
     assert.deepEqual(await visibleIds(), ["101"], `${name}: review requests only`);
-    // The pull request shows its state from the reference lookup.
-    await panel.locator('.github-inbox-row[data-thread-id="101"] .github-reference[data-status="open"]').waitFor();
+    // The pull request shows its state from the reference lookup and rich
+    // metadata (author, repo PR count, approvals, reactions, recent activity).
+    const row101 = panel.locator('.github-inbox-row[data-thread-id="101"]');
+    await row101.locator('.github-reference[data-status="open"]').waitFor();
+    await row101.locator(".github-inbox-author", { hasText: "@alice" }).waitFor();
+    await row101.locator(".github-inbox-pr-count", { hasText: "14 PRs" }).waitFor();
+    await row101.locator(".github-inbox-review-badge.approved", { hasText: "2 approved" }).waitFor();
+    await row101.locator(".github-inbox-reaction", { hasText: "👍" }).filter({ hasText: "3" }).waitFor();
+    await row101.locator(".github-inbox-activity", { hasText: "@carol" }).waitFor();
+    await row101.locator(".github-inbox-activity-event", { hasText: "pushed" }).waitFor();
     await tab("Participating").click();
+    const row105 = panel.locator('.github-inbox-row[data-thread-id="105"]');
+    await row105.locator(".github-inbox-pr-count.first-time", { hasText: "1st PR" }).waitFor();
+    await row105.locator(".github-inbox-review-badge.changes", { hasText: "Changes requested" }).waitFor();
     // One repository: the rail lists them beside the list; phones use a menu.
     const repositories = panel.getByRole("group", { name: "Repositories" });
     if (mobile) await panel.getByRole("combobox", { name: "Repository" }).selectOption("org/docs");
@@ -331,6 +393,8 @@ async function runLinked(engine, name, contextOptions) {
     // Pull requests and issues of org/repo; not its advisory, not org/docs.
     assert.deepEqual(await list.locator(".github-inbox-row").evaluateAll(nodes => nodes.map(node => node.dataset.threadId)),
       ["101", "103", "105", "106"], `${name}: newest first`);
+    // Rich details also render in the channel's Notifications tab.
+    await list.locator('.github-inbox-row[data-thread-id="101"] .github-inbox-review-badge.approved', { hasText: "2 approved" }).waitFor();
 
     // A pull request card shows its unread notification; opening it reads it on GitHub.
     await page.getByRole("tab", { name: /^Pull requests/ }).click();

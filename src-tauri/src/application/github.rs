@@ -106,6 +106,19 @@ pub(crate) async fn lookup_github_references(
     crate::github::lookup_github_reference_states(pool, request.references).await
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LookupGithubInboxDetailsRequest {
+    pub(crate) items: Vec<crate::github::GithubInboxDetailKey>,
+}
+
+pub(crate) async fn lookup_github_inbox_details(
+    pool: &SqlitePool,
+    request: LookupGithubInboxDetailsRequest,
+) -> CommandResult<crate::github::GithubInboxDetailLookup> {
+    crate::github::lookup_github_inbox_details(pool, request.items).await
+}
+
 pub(crate) async fn set_github_reference_alias(
     pool: &SqlitePool,
     request: SetGithubReferenceAliasRequest,
