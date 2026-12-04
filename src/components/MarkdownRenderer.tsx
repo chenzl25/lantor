@@ -1,5 +1,6 @@
 import { reportUiError } from "../ui-notice";
 import {
+  memo,
   ReactNode,
   type MouseEvent,
   type PointerEvent,
@@ -14,6 +15,7 @@ import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markd
 import remarkGfm from "remark-gfm";
 import type { PluggableList } from "unified";
 import { attachmentAssetUrl, isTauriRuntime, openExternalUrl, opensLinksNatively } from "../apiClient";
+import { splitStableMarkdownBlocks } from "../markdown-blocks";
 import { openAttachmentSheet, usesAttachmentSheet } from "../attachment-sheet";
 import {
   MESSAGE_REFERENCE_PATTERN,
@@ -278,6 +280,62 @@ function MarkdownTableScroll({ children, scrollKey }: { children?: ReactNode; sc
   );
 }
 
+type MarkdownBlockProps = {
+  body: string;
+  enableLantorLinks: boolean;
+  remarkPlugins: PluggableList;
+  rehypePlugins?: PluggableList;
+  baseLinkComponent: Components["a"];
+  scrollKey?: string;
+  streaming: boolean;
+};
+
+const MarkdownBlock = memo(function MarkdownBlock({
+  body,
+  enableLantorLinks,
+  remarkPlugins,
+  rehypePlugins,
+  baseLinkComponent,
+  scrollKey,
+  streaming,
+}: MarkdownBlockProps) {
+  const linkedBody = useMemo(
+    () => (enableLantorLinks ? messageReferenceMarkdown(linkifyMessageBody(body)) : body),
+    [body, enableLantorLinks],
+  );
+  const tableIndexRef = useRef(0);
+  tableIndexRef.current = 0;
+  const codeIndexRef = useRef(0);
+  codeIndexRef.current = 0;
+
+  const components = useMemo<Components>(() => ({
+    a: baseLinkComponent,
+    pre: ({ children, node }) => {
+      const fence = codeFence(node as HastNode | undefined);
+      if (!fence) return <pre>{children}</pre>;
+      const stateKey = scrollKey ? `${scrollKey}:code:${codeIndexRef.current}` : undefined;
+      codeIndexRef.current += 1;
+      return <CodeBlock {...fence} streaming={streaming} stateKey={stateKey} />;
+    },
+    table: ({ children }) => {
+      const tableScrollKey = scrollKey ? `${scrollKey}:table:${tableIndexRef.current}` : undefined;
+      tableIndexRef.current += 1;
+      return <MarkdownTableScroll scrollKey={tableScrollKey}>{children}</MarkdownTableScroll>;
+    },
+  }), [baseLinkComponent, scrollKey, streaming]);
+
+  return (
+    <ReactMarkdown
+      remarkPlugins={remarkPlugins}
+      rehypePlugins={rehypePlugins}
+      urlTransform={transformMessageUrl}
+      components={components}
+    >
+      {linkedBody}
+    </ReactMarkdown>
+  );
+});
+
 export function MarkdownRenderer({
   body,
   references,
@@ -295,10 +353,6 @@ export function MarkdownRenderer({
   rehypePlugins,
   channelId,
 }: MessageMarkdownProps & { remarkPlugins?: PluggableList; rehypePlugins?: PluggableList }) {
-  const linkedBody = useMemo(
-    () => enableLantorLinks ? messageReferenceMarkdown(linkifyMessageBody(body)) : body,
-    [body, enableLantorLinks],
-  );
   const githubReferences = useSyncExternalStore(subscribeGithubReferences, getGithubReferenceIndex, getGithubReferenceIndex);
   const enrichedRemarkPlugins = useMemo<PluggableList>(() => [
     ...remarkPlugins,
@@ -313,114 +367,136 @@ export function MarkdownRenderer({
       },
     }],
   ], [channelId, githubReferences, remarkPlugins]);
-  const tableIndexRef = useRef(0);
-  tableIndexRef.current = 0;
-  const codeIndexRef = useRef(0);
-  codeIndexRef.current = 0;
   const handleOpenReference = useCallback((reference: ResolvedMessageReference) => {
     if (!sourceMessageId) return;
     onOpenReference?.(sourceMessageId, reference);
   }, [onOpenReference, sourceMessageId]);
-  const markdownComponents = useMemo<Components>(() => ({
-    a: ({ children, href, node, ...props }) => {
-      const [, kind, id] = href?.match(/^\/lantor\/reference\/(message|thread)\/([0-9a-fA-F-]{8,36})/) ?? [];
-      if (streamingReferenceStore && (kind === "message" || kind === "thread")) {
-        return <StreamingReferenceCard store={streamingReferenceStore} reference={{ kind, id, token: `[[${kind}:${id}]]` }}
-          onOpen={sourceMessageId && onOpenReference ? handleOpenReference : undefined} />;
-      }
-      const reference = referenceFromHref(href, messages, channels, references);
-      if (reference) {
-        return (
-          <MessageReferenceCard
-            reference={reference}
-            compact
-            onOpen={sourceMessageId && onOpenReference ? handleOpenReference : undefined}
-          />
-        );
-      }
-      const githubLink = parseGithubIssueUrl(href);
-      if (githubLink && href) {
-        // A bare URL autolinks to itself; show it as `rw#123` instead.
-        const bareUrl = node ? hastText(node as HastNode) === href : false;
-        const { [REFERENCE_TITLE_PROPERTY]: referenceTitle, ...linkProps } = props as typeof props & Record<string, unknown>;
-        return (
-          <GithubReferenceLink
-            {...linkProps}
-            href={href}
-            link={githubLink}
-            references={githubReferences}
-            compactLabel={bareUrl}
-            showTitle={referenceTitle !== undefined}
-            onPointerDown={isolateLinkEvent}
-            onContextMenu={isolateLinkEvent}
-            // The link may point at the resolved /pull/ page instead of `href`.
-            onClick={(event) => handleLinkClick(event, event.currentTarget.getAttribute("href") ?? href, false, onLocalAgentLink, null)}
-          >
-            {children}
-          </GithubReferenceLink>
-        );
-      }
-      const slackLink = parseSlackUrl(href);
-      if (slackLink && href) {
-        return (
-          <SlackLink
-            {...props}
-            href={href}
-            link={slackLink}
-            bareUrl={node ? hastText(node as HastNode) === href : false}
-            onPointerDown={isolateLinkEvent}
-            onContextMenu={isolateLinkEvent}
-            onClick={(event) => handleLinkClick(event, href, false, onLocalAgentLink, null)}
-          >
-            {children}
-          </SlackLink>
-        );
-      }
-      const isLocalLink = Boolean(href?.startsWith(LOCAL_ENTITY_PATH_PREFIX));
-      const attachment = isLocalLink ? null : linkedAttachment(href, attachments);
-      // Browsers cannot reach host paths, so they get the snapshot instead.
-      const target = attachment && !isTauriRuntime()
-        ? attachmentAssetUrl(attachment.storage_path, attachment.id)
-        : href;
+  const linkComponent = useMemo<Components["a"]>(() => ({ children, href, node, ...props }) => {
+    const [, kind, id] = href?.match(/^\/lantor\/reference\/(message|thread)\/([0-9a-fA-F-]{8,36})/) ?? [];
+    if (streamingReferenceStore && (kind === "message" || kind === "thread")) {
+      return <StreamingReferenceCard store={streamingReferenceStore} reference={{ kind, id, token: `[[${kind}:${id}]]` }}
+        onOpen={sourceMessageId && onOpenReference ? handleOpenReference : undefined} />;
+    }
+    const reference = referenceFromHref(href, messages, channels, references);
+    if (reference) {
       return (
-        <a
-          {...props}
-          href={target}
-          className={isLocalLink ? "local-entity-link" : undefined}
-          target={isLocalLink ? undefined : "_blank"}
-          rel={isLocalLink ? undefined : "noreferrer"}
+        <MessageReferenceCard
+          reference={reference}
+          compact
+          onOpen={sourceMessageId && onOpenReference ? handleOpenReference : undefined}
+        />
+      );
+    }
+    const githubLink = parseGithubIssueUrl(href);
+    if (githubLink && href) {
+      // A bare URL autolinks to itself; show it as `rw#123` instead.
+      const bareUrl = node ? hastText(node as HastNode) === href : false;
+      const { [REFERENCE_TITLE_PROPERTY]: referenceTitle, ...linkProps } = props as typeof props & Record<string, unknown>;
+      return (
+        <GithubReferenceLink
+          {...linkProps}
+          href={href}
+          link={githubLink}
+          references={githubReferences}
+          compactLabel={bareUrl}
+          showTitle={referenceTitle !== undefined}
           onPointerDown={isolateLinkEvent}
           onContextMenu={isolateLinkEvent}
-          onClick={(event) => handleLinkClick(event, target, isLocalLink, onLocalAgentLink, attachment)}
+          // The link may point at the resolved /pull/ page instead of `href`.
+          onClick={(event) => handleLinkClick(event, event.currentTarget.getAttribute("href") ?? href, false, onLocalAgentLink, null)}
         >
           {children}
-        </a>
+        </GithubReferenceLink>
       );
-    },
-    pre: ({ children, node }) => {
-      const fence = codeFence(node as HastNode | undefined);
-      if (!fence) return <pre>{children}</pre>;
-      const stateKey = scrollKey ? `${scrollKey}:code:${codeIndexRef.current}` : undefined;
-      codeIndexRef.current += 1;
-      return <CodeBlock {...fence} streaming={streaming} stateKey={stateKey} />;
-    },
-    table: ({ children }) => {
-      const tableScrollKey = scrollKey ? `${scrollKey}:table:${tableIndexRef.current}` : undefined;
-      tableIndexRef.current += 1;
-      return <MarkdownTableScroll scrollKey={tableScrollKey}>{children}</MarkdownTableScroll>;
-    },
-  }), [streamingReferenceStore, references, channels, handleOpenReference, messages, onLocalAgentLink, onOpenReference, scrollKey, sourceMessageId, attachments, streaming, githubReferences]);
+    }
+    const slackLink = parseSlackUrl(href);
+    if (slackLink && href) {
+      return (
+        <SlackLink
+          {...props}
+          href={href}
+          link={slackLink}
+          bareUrl={node ? hastText(node as HastNode) === href : false}
+          onPointerDown={isolateLinkEvent}
+          onContextMenu={isolateLinkEvent}
+          onClick={(event) => handleLinkClick(event, href, false, onLocalAgentLink, null)}
+        >
+          {children}
+        </SlackLink>
+      );
+    }
+    const isLocalLink = Boolean(href?.startsWith(LOCAL_ENTITY_PATH_PREFIX));
+    const attachment = isLocalLink ? null : linkedAttachment(href, attachments);
+    // Browsers cannot reach host paths, so they get the snapshot instead.
+    const target = attachment && !isTauriRuntime()
+      ? attachmentAssetUrl(attachment.storage_path, attachment.id)
+      : href;
+    return (
+      <a
+        {...props}
+        href={target}
+        className={isLocalLink ? "local-entity-link" : undefined}
+        target={isLocalLink ? undefined : "_blank"}
+        rel={isLocalLink ? undefined : "noreferrer"}
+        onPointerDown={isolateLinkEvent}
+        onContextMenu={isolateLinkEvent}
+        onClick={(event) => handleLinkClick(event, target, isLocalLink, onLocalAgentLink, attachment)}
+      >
+        {children}
+      </a>
+    );
+  }, [streamingReferenceStore, references, channels, handleOpenReference, messages, onLocalAgentLink, onOpenReference, sourceMessageId, attachments, githubReferences]);
+
+  // While streaming long replies, freeze closed top-level blocks into memoized
+  // chunks so each delta only linkifies and parses the growing tail. Once the
+  // reply settles (`streaming === false`), render as a single unified pass.
+  const chunks = useMemo(
+    () => (streaming ? splitStableMarkdownBlocks(body) : null),
+    [body, streaming],
+  );
+
+  if (chunks && chunks.stableBlocks.length > 0) {
+    return (
+      <div className="markdown-body">
+        {chunks.stableBlocks.map((block, index) => (
+          <MarkdownBlock
+            key={index}
+            body={block}
+            enableLantorLinks={enableLantorLinks}
+            remarkPlugins={enrichedRemarkPlugins}
+            rehypePlugins={rehypePlugins}
+            baseLinkComponent={linkComponent}
+            scrollKey={scrollKey ? `${scrollKey}:chunk:${index}` : undefined}
+            streaming={streaming}
+          />
+        ))}
+        {chunks.tail.length > 0 && (
+          <MarkdownBlock
+            key={`tail:${chunks.stableBlocks.length}`}
+            body={chunks.tail}
+            enableLantorLinks={enableLantorLinks}
+            remarkPlugins={enrichedRemarkPlugins}
+            rehypePlugins={rehypePlugins}
+            baseLinkComponent={linkComponent}
+            scrollKey={scrollKey ? `${scrollKey}:tail` : undefined}
+            streaming={true}
+          />
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="markdown-body">
-      <ReactMarkdown
+      <MarkdownBlock
+        body={body}
+        enableLantorLinks={enableLantorLinks}
         remarkPlugins={enrichedRemarkPlugins}
         rehypePlugins={rehypePlugins}
-        urlTransform={transformMessageUrl}
-        components={markdownComponents}
-      >
-        {linkedBody}
-      </ReactMarkdown>
+        baseLinkComponent={linkComponent}
+        scrollKey={scrollKey}
+        streaming={streaming}
+      />
     </div>
   );
 }
