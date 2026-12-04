@@ -15038,6 +15038,17 @@ body.resizing-column * {
   line-height: 18px;
 }
 
+.github-inbox-detail.github-card-detail {
+  margin-top: 0;
+}
+
+.github-inbox-activity-updated {
+  color: var(--ink-muted);
+  font-size: var(--type-size-caption);
+  line-height: 18px;
+  white-space: nowrap;
+}
+
 .github-inbox-author {
   display: inline-flex;
   align-items: center;

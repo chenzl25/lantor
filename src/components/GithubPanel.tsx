@@ -32,6 +32,7 @@ import {
   githubNotificationKey,
   githubNotificationsByResource,
 } from "../github-inbox";
+import { useGithubInboxDetail } from "../github-inbox-details";
 import { githubComparisonRequestKey, mergeGithubReviewComparisons } from "../github-review";
 import { formatRelativeTime } from "../ui-utils";
 import {
@@ -58,6 +59,7 @@ import type {
 } from "../types";
 import { GithubInboxRow } from "./GithubInboxRow";
 import { GithubIssueDrawer } from "./GithubIssueDrawer";
+import { GithubItemDetailStrip } from "./GithubItemDetailStrip";
 import { GithubReviewDialog } from "./GithubReviewDialog";
 import { Modal } from "./Modal";
 
@@ -211,6 +213,81 @@ function rereviewActionLabel(pullRequest: GithubPullRequest) {
     return `Re-review ${commits} ${commits === 1 ? "commit" : "commits"}`;
   }
   return "Review again";
+}
+
+function GithubPullCardMeta({
+  repository,
+  pullRequest,
+  unread,
+}: {
+  repository: string;
+  pullRequest: GithubPullRequest;
+  unread: boolean;
+}) {
+  const detail = useGithubInboxDetail({
+    repository,
+    number: pullRequest.number,
+    subject_type: "PullRequest",
+    updated_at: pullRequest.updated_at,
+    unread,
+  });
+  if (detail) {
+    return (
+      <GithubItemDetailStrip
+        detail={detail}
+        trailingUpdatedAt={pullRequest.updated_at}
+        className="github-card-detail"
+      />
+    );
+  }
+  return (
+    <p>
+      @{pullRequest.author_login}
+      <span aria-hidden="true"> · </span>
+      <span title={formattedUpdate(pullRequest.updated_at)}>
+        Updated {formatRelativeTime(pullRequest.updated_at)}
+      </span>
+    </p>
+  );
+}
+
+function GithubIssueCardMeta({
+  repository,
+  issue,
+  unread,
+}: {
+  repository: string;
+  issue: GithubIssue;
+  unread: boolean;
+}) {
+  const detail = useGithubInboxDetail({
+    repository,
+    number: issue.number,
+    subject_type: "Issue",
+    updated_at: issue.updated_at,
+    unread,
+  });
+  if (detail) {
+    return (
+      <GithubItemDetailStrip
+        detail={detail}
+        trailingUpdatedAt={issue.updated_at}
+        className="github-card-detail"
+      />
+    );
+  }
+  return (
+    <p>
+      @{issue.author_login}
+      <span aria-hidden="true"> · </span>
+      <MessageCircle size={13} />
+      {issue.comments_count}
+      <span aria-hidden="true"> · </span>
+      <span title={formattedUpdate(issue.updated_at)}>
+        Updated {formatRelativeTime(issue.updated_at)}
+      </span>
+    </p>
+  );
 }
 
 export function GithubPanel({
@@ -1010,13 +1087,11 @@ export function GithubPanel({
                             <span className="github-card-title-text">{pullRequest.title}</span>
                             <ExternalLink size={14} />
                           </button>
-                          <p>
-                            @{pullRequest.author_login}
-                            <span aria-hidden="true"> · </span>
-                            <span title={formattedUpdate(pullRequest.updated_at)}>
-                              Updated {formatRelativeTime(pullRequest.updated_at)}
-                            </span>
-                          </p>
+                          <GithubPullCardMeta
+                            repository={binding.name_with_owner}
+                            pullRequest={pullRequest}
+                            unread={unread}
+                          />
                           <div
                             className={`github-check-summary ${pullRequest.checks.status}`}
                             title={
@@ -1231,16 +1306,11 @@ export function GithubPanel({
                               )}
                             </div>
                           )}
-                          <p>
-                            @{issue.author_login}
-                            <span aria-hidden="true"> · </span>
-                            <MessageCircle size={13} />
-                            {issue.comments_count}
-                            <span aria-hidden="true"> · </span>
-                            <span title={formattedUpdate(issue.updated_at)}>
-                              Updated {formatRelativeTime(issue.updated_at)}
-                            </span>
-                          </p>
+                          <GithubIssueCardMeta
+                            repository={binding.name_with_owner}
+                            issue={issue}
+                            unread={unread}
+                          />
                         </div>
                         <div className="github-pull-actions">
                           {linked ? (

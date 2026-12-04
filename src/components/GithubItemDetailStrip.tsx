@@ -1,0 +1,161 @@
+import { AlertCircle, Check, MessageCircle } from "lucide-react";
+import { useEffect, useState } from "react";
+
+import {
+  githubAuthorPrBadge,
+  githubDiscussionSummary,
+  githubReactionEmoji,
+  githubReviewBadge,
+} from "../github-inbox-details";
+import type { GithubInboxDetail } from "../types";
+import { formatRelativeTime, formatTime } from "../ui-utils";
+
+export function GithubAvatar({ login, url, size }: { login: string; url: string; size: number }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [url]);
+
+  const initial = (login.trim()[0] ?? "?").toUpperCase();
+  if (!url || failed) {
+    return (
+      <span
+        className="github-inbox-avatar fallback"
+        style={{ width: size, height: size }}
+        aria-hidden="true"
+      >
+        {initial}
+      </span>
+    );
+  }
+  return (
+    <img
+      className="github-inbox-avatar"
+      src={url}
+      alt=""
+      width={size}
+      height={size}
+      loading="lazy"
+      decoding="async"
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
+type GithubItemDetailStripProps = {
+  detail: GithubInboxDetail;
+  /** Optional card-level updated timestamp when the surrounding layout has no separate time column. */
+  trailingUpdatedAt?: string;
+  className?: string;
+};
+
+/** Inline author, repo PR count, review decision, reactions, and recent comment/activity strip. */
+export function GithubItemDetailStrip({
+  detail,
+  trailingUpdatedAt,
+  className,
+}: GithubItemDetailStripProps) {
+  const authorPrBadge = githubAuthorPrBadge(detail);
+  const reviewBadge = githubReviewBadge(detail);
+  const discussion = githubDiscussionSummary(detail);
+  const reactionsTitle = detail.reactions.length > 0
+    ? detail.reactions.map((reaction) => `${githubReactionEmoji(reaction.content)} ${reaction.count}`).join(" · ")
+    : undefined;
+
+  return (
+    <div
+      className={["github-inbox-detail", className].filter(Boolean).join(" ")}
+      aria-label="GitHub thread details"
+    >
+      <span
+        className="github-inbox-author"
+        title={authorPrBadge?.title ?? `@${detail.author_login}`}
+      >
+        <GithubAvatar login={detail.author_login} url={detail.author_avatar_url} size={18} />
+        <span className="github-inbox-author-login">@{detail.author_login}</span>
+        {authorPrBadge && (
+          <span
+            className={`github-inbox-pr-count${authorPrBadge.highlight ? " first-time" : ""}`}
+          >
+            {authorPrBadge.label}
+          </span>
+        )}
+      </span>
+
+      {reviewBadge && (
+        <span
+          className={`github-inbox-review-badge ${reviewBadge.tone}`}
+          title={reviewBadge.title}
+        >
+          {reviewBadge.tone === "approved" && <Check size={12} aria-hidden="true" />}
+          {reviewBadge.tone === "changes" && <AlertCircle size={12} aria-hidden="true" />}
+          <span>{reviewBadge.label}</span>
+          {reviewBadge.actors.length > 0 && (
+            <span className="github-inbox-avatar-stack" aria-hidden="true">
+              {reviewBadge.actors.slice(0, 3).map((actor) => (
+                <GithubAvatar key={actor.login} login={actor.login} url={actor.avatar_url} size={15} />
+              ))}
+            </span>
+          )}
+        </span>
+      )}
+
+      {detail.reactions.length > 0 && (
+        <span className="github-inbox-reactions" title={reactionsTitle}>
+          {detail.reactions.slice(0, 3).map((reaction) => (
+            <span className="github-inbox-reaction" key={reaction.content}>
+              <span aria-hidden="true">{githubReactionEmoji(reaction.content)}</span>
+              <span>{reaction.count}</span>
+            </span>
+          ))}
+          {detail.reactions.length > 3 && (
+            <span className="github-inbox-reaction overflow">+{detail.reactions.length - 3}</span>
+          )}
+        </span>
+      )}
+
+      {discussion.lastCommentAt ? (
+        <span
+          className="github-inbox-activity"
+          title={
+            `${discussion.lastCommentAuthor ? `@${discussion.lastCommentAuthor} ` : ""}commented ${formatTime(discussion.lastCommentAt)} · `
+            + `${detail.comments_count} ${detail.comments_count === 1 ? "comment" : "comments"}`
+            + (detail.kind === "pull" ? `, ${detail.reviews_count} ${detail.reviews_count === 1 ? "review" : "reviews"}` : "")
+          }
+        >
+          <MessageCircle size={12} aria-hidden="true" />
+          <span>{discussion.totalDiscussions}</span>
+          <span className="github-inbox-activity-sep" aria-hidden="true">·</span>
+          <span>
+            {discussion.lastCommentAuthor ? `@${discussion.lastCommentAuthor} ` : ""}
+            {formatRelativeTime(discussion.lastCommentAt)}
+          </span>
+        </span>
+      ) : !discussion.latestNonCommentActivity ? (
+        <span className="github-inbox-activity muted">
+          <MessageCircle size={12} aria-hidden="true" />
+          <span>No comments</span>
+        </span>
+      ) : null}
+
+      {discussion.latestNonCommentActivity && (
+        <span
+          className="github-inbox-activity-event"
+          title={
+            `${discussion.latestNonCommentActivity.author ? `@${discussion.latestNonCommentActivity.author} ` : ""}`
+            + `${discussion.latestNonCommentActivity.verb} ${formatTime(discussion.latestNonCommentActivity.at)}`
+          }
+        >
+          {discussion.latestNonCommentActivity.author ? `@${discussion.latestNonCommentActivity.author} ` : ""}
+          {discussion.latestNonCommentActivity.verb} {formatRelativeTime(discussion.latestNonCommentActivity.at)}
+        </span>
+      )}
+
+      {trailingUpdatedAt && (
+        <span className="github-inbox-activity-updated" title={formatTime(trailingUpdatedAt)}>
+          Updated {formatRelativeTime(trailingUpdatedAt)}
+        </span>
+      )}
+    </div>
+  );
+}
