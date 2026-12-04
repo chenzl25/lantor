@@ -15,7 +15,13 @@ use crate::{
 use super::reminder_checks::{check_timeout, spawn_reminder_check, ReminderCheckJob};
 
 pub(super) async fn process_due_reminders(pool: &SqlitePool) -> CommandResult<()> {
-    let mut transaction = pool.begin().await.map_err(to_string)?;
+    // Both the desktop/web backend and the headless supervisor run the
+    // reminder worker. Acquire SQLite's write lock upfront so concurrent ticks
+    // serialize via busy_timeout instead of failing deferred write upgrades.
+    let mut transaction = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(to_string)?;
     let rows = sqlx::query(
         r#"
         update reminders
@@ -855,6 +861,81 @@ mod tests {
                     .await
                     .map_err(|err| err.to_string())?;
             assert!(due_at > now, "next due {due_at} should be after now {now}");
+            Ok(())
+        }
+        .await;
+        drop_test_schema(pool, schema).await;
+        assert!(result.is_ok(), "{:?}", result.err());
+    }
+
+    #[tokio::test]
+    async fn concurrent_due_reminder_processing_fires_once() {
+        let Some((pool, schema)) = crate::test_support::test_pool_with_connections(4).await else {
+            return;
+        };
+        let result: Result<(), String> = async {
+            let channel_id = insert_test_channel(&pool, "reminders-concurrent").await?;
+            let one_shot_id: Uuid = sqlx::query_scalar(
+                r#"
+                insert into reminders (channel_id, title, note, due_at, recurrence, status)
+                values ($1, 'One-shot concurrent', 'Ping once', strftime('%Y-%m-%dT%H:%M:%f+00:00','now','-1 minute'), 'none', 'scheduled')
+                returning id
+                "#,
+            )
+            .bind(channel_id)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+            let daily_id: Uuid = sqlx::query_scalar(
+                r#"
+                insert into reminders (channel_id, title, note, due_at, recurrence_anchor_at, recurrence, status)
+                values (
+                    $1,
+                    'Daily concurrent',
+                    'Ping daily once',
+                    strftime('%Y-%m-%dT%H:%M:%f+00:00','now','-1 minute'),
+                    strftime('%Y-%m-%dT%H:%M:%f+00:00','now','-1 minute'),
+                    'daily',
+                    'scheduled'
+                )
+                returning id
+                "#,
+            )
+            .bind(channel_id)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+
+            let (r1, r2, r3, r4) = tokio::join!(
+                process_due_reminders(&pool),
+                process_due_reminders(&pool),
+                process_due_reminders(&pool),
+                process_due_reminders(&pool),
+            );
+            r1?;
+            r2?;
+            r3?;
+            r4?;
+
+            for reminder_id in [one_shot_id, daily_id] {
+                let fired_events: i64 = sqlx::query_scalar(
+                    "select count(*) from reminder_events where reminder_id = $1 and event_type = 'fired'",
+                )
+                .bind(reminder_id)
+                .fetch_one(&pool)
+                .await
+                .map_err(|err| err.to_string())?;
+                assert_eq!(fired_events, 1, "reminder {reminder_id} should fire once");
+            }
+
+            let system_messages: i64 = sqlx::query_scalar(
+                "select count(*) from messages where channel_id = $1 and sender_role = 'system' and body like 'Reminder:%'",
+            )
+            .bind(channel_id)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+            assert_eq!(system_messages, 2);
             Ok(())
         }
         .await;

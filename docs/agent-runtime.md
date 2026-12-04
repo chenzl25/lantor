@@ -5,7 +5,9 @@ configuration, a model, Codex reasoning and speed preferences, an optional
 custom launch command, an optional working directory, and profile metadata. The
 desktop app starts the same binary in
 `--supervisor` mode; the supervisor owns process launch, stop commands, run
-logs, event ingestion, and work-item scheduling.
+logs, event ingestion, work-item scheduling, and background reminder/loop
+execution (so reminders and loops keep running even when the desktop app is
+closed).
 
 Codex model presets cover GPT-6 and newer: GPT-6 Astra, GPT-6.1 Sol,
 GPT-6.1 Terra, GPT-6 Sol and GPT-6 Luna. The default is GPT-6 Sol. The Codex
@@ -385,9 +387,10 @@ the new build by itself once no agent is working
   checks.
 - While a newer build waits, every pass of the supervisor loop first checks
   that nothing is working: no run or request in progress, no command being
-  carried out, no warm process in a turn. Queued requests do not count. The
-  check comes before scheduling, and only this loop starts work, so nothing
-  starts in between. Until then the loop works as usual.
+  carried out, no warm process in a turn, and no reminder loop check running.
+  Queued requests do not count. The check comes before scheduling, and only this
+  loop starts work, so nothing starts in between. Until then the loop works as
+  usual.
 - It then stops its idle Claude, Codex and Antigravity processes, as the
   ten-minute idle stop does, and executes the new file in place: same process
   id, arguments and environment. The supervisor lock is close-on-exec, so the

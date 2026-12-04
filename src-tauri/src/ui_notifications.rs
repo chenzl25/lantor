@@ -213,7 +213,10 @@ pub(crate) async fn insert_system_message(
     if body.is_empty() {
         return Err("system message body is empty".to_owned());
     }
-    let mut transaction = pool.begin().await.map_err(to_string)?;
+    let mut transaction = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(to_string)?;
     let message_id: Uuid = sqlx::query_scalar(
         r#"
         insert into messages (channel_id, thread_root_id, sender_name, sender_role, body, is_task)
