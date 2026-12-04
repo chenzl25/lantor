@@ -8,6 +8,7 @@ import {
   applySnapshot,
   parseBackendEventPayload,
   reconcileHydratedMessageDelta,
+  unicodeCodePointLength,
   reconcileThreadHydration,
   sortMessages,
   type SnapshotApplyOptions,
@@ -747,4 +748,19 @@ test("scoped thread_activities patches merge one channel without dropping others
   const changedUnread = reconcileShallowRecord(initialUnread, buildThreadUnreadCounts(current.thread_activities));
   assert.notStrictEqual(changedUnread, initialUnread);
   assert.deepEqual(changedUnread, { "root-b1": 2, "root-a1": 1 });
+});
+
+test("unicodeCodePointLength matches Array.from(text).length across ASCII, CJK, emoji, and lone surrogates", () => {
+  const samples = [
+    "",
+    "hello world",
+    "中文消息测试",
+    "🙂🚀✨",
+    "mix 中🙂文 👨‍👩‍👧‍👦 end",
+    "lone-high-\ud800-and-low-\udc00",
+    "a".repeat(20_000) + "🙂".repeat(100),
+  ];
+  for (const sample of samples) {
+    assert.equal(unicodeCodePointLength(sample), Array.from(sample).length, `sample: ${sample.slice(0, 32)}`);
+  }
 });

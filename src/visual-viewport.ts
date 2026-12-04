@@ -57,21 +57,46 @@ export const VIEWPORT_FOLLOWERS: ReadonlyArray<{ selector: string; styles(box: V
   },
 ];
 
+const ANY_VIEWPORT_FOLLOWER_SELECTOR = VIEWPORT_FOLLOWERS.map((entry) => entry.selector).join(", ");
+// High-churn content containers that never host top-level layout followers
+// (dialogs portal directly to document.body; panels/composers sit outside
+// scrolling message bodies).
+const IGNORED_MUTATION_CONTAINERS = ".message-list, .thread-scroll, .agent-drawer-body, .markdown-body";
+
+export function isIgnoredViewportMutationTarget(target: Node): boolean {
+  return typeof (target as Element).closest === "function"
+    && Boolean((target as Element).closest(IGNORED_MUTATION_CONTAINERS));
+}
+
 // Writes the box to every follower on the page, including one that mounts
 // while the keyboard is up, and removes exactly what it wrote.
 export function pageViewportLayout(root: HTMLElement = document.body): ViewportLayout {
   const written = new Map<HTMLElement, string[]>();
   let box: VisualViewportBox | null = null;
   let observer: MutationObserver | null = null;
-  const write = (scope: Element) => {
+  const applyElementStyles = (element: Element, values: Record<string, string>) => {
+    if (!(element instanceof HTMLElement)) return;
+    const keys = Object.keys(values);
+    for (const property of keys) element.style.setProperty(property, values[property]);
+    written.set(element, keys);
+  };
+  const write = (scope: Element, checkContainer: boolean) => {
     if (!box) return;
+    const selfMatches = scope.matches(ANY_VIEWPORT_FOLLOWER_SELECTOR);
+    const hasDescendants = scope.childElementCount > 0;
+    if (checkContainer && !selfMatches && (!hasDescendants || !scope.querySelector(ANY_VIEWPORT_FOLLOWER_SELECTOR))) {
+      return;
+    }
     for (const { selector, styles } of VIEWPORT_FOLLOWERS) {
-      const matches = [...(scope.matches(selector) ? [scope] : []), ...scope.querySelectorAll(selector)];
-      for (const element of matches) {
-        if (!(element instanceof HTMLElement)) continue;
-        const values = styles(box);
-        for (const [property, value] of Object.entries(values)) element.style.setProperty(property, value);
-        written.set(element, Object.keys(values));
+      let cachedValues: Record<string, string> | null = null;
+      const getValues = () => (cachedValues ??= styles(box!));
+      if (selfMatches && scope.matches(selector)) {
+        applyElementStyles(scope, getValues());
+      }
+      if (hasDescendants) {
+        for (const element of scope.querySelectorAll(selector)) {
+          applyElementStyles(element, getValues());
+        }
       }
     }
   };
@@ -88,10 +113,15 @@ export function pageViewportLayout(root: HTMLElement = document.body): ViewportL
         clear();
         return;
       }
-      write(root);
+      write(root, false);
       if (observer || typeof MutationObserver === "undefined") return;
       observer = new MutationObserver((records) => {
-        for (const record of records) for (const node of record.addedNodes) if (node instanceof Element) write(node);
+        for (const record of records) {
+          if (isIgnoredViewportMutationTarget(record.target)) continue;
+          for (const node of record.addedNodes) {
+            if (node instanceof Element) write(node, true);
+          }
+        }
       });
       observer.observe(root, { childList: true, subtree: true });
     },
