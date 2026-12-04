@@ -20,6 +20,10 @@ const agent = { id: id(800), handle: "Hancock", display_name: "Hancock", role: "
   model: "gpt-6-sol", reasoning_effort: "high", service_tier: "", avatar: "H", description: "", launch_command: "", environment_variables: "",
   working_directory: "", workspace_exists: false, workspace_memory_path: "", workspace_memory_exists: false,
   workspace_entries: [], details_loaded: true, daily_budget_micros: 0, subscription_status: null };
+const channelAgents = [agent, ...Array.from({ length: 12 }, (_, index) => ({
+  ...agent, id: id(801 + index), handle: `reviewer-${index + 1}`, display_name: `Reviewer ${index + 1}`, avatar: "R",
+}))];
+const lastAgent = channelAgents.at(-1);
 const message = (n, extra = {}) => ({ id: id(n), seq: n, channel_id: channelId, thread_root_id: null, sender_agent_id: null,
   sender_name: "Dylan", sender_role: "owner", body: `Discussion ${n}`, is_task: false, thread_followed: false,
   delivery_state: "complete", stream_key: "", task_number: null, task_status: null, attachments: [], artifacts: [], created_at: now, updated_at: now, ...extra });
@@ -46,7 +50,7 @@ const githubInbox = { enabled: true, account_login: "octo", synced_at: now, erro
   items: [notification(101, "org/repo"), notification(102, "org/docs"), notification(103, "org/repo")] };
 const freshState = () => ({ db_url: "synthetic://phone-controls", web_base_url: null, owner_profile: { display_name: "Dylan", avatar: "D", description: "" },
   channels, messages: [root, ...replies, ...notes], channel_message_history: [{ channel_id: channelId, before_seq: null, has_more: false }],
-  agents: [agent], channel_members: [{ channel_id: channelId, agent_id: agent.id }],
+  agents: channelAgents, channel_members: channelAgents.map(member => ({ channel_id: channelId, agent_id: member.id })),
   // A task in review puts a count on Needs you and a status menu in the Tasks tab.
   tasks: [{ id: id(900), number: 1, message_id: root.id, channel_id: channelId, title: "Review the toolbar", status: "in_review", version: 1,
     channel_name: "ui-review", assignee_id: agent.id, assignee_name: "Hancock", created_at: now, updated_at: now }],
@@ -262,7 +266,9 @@ try {
     await waitForThreadBottom(page, `${name}, five-line reply`);
     await replyBox.fill("");
     await page.keyboard.type("@");
-    await page.locator(".mention-picker").waitFor();
+    const mentions = thread.locator(".mention-picker");
+    await mentions.waitFor();
+    assert.equal(await mentions.getByRole("button").count(), channelAgents.length, `${name}: all channel agents can be mentioned in a reply`);
     await waitForThreadBottom(page, `${name}, mention list open`);
     await replyBox.fill("");
     await page.locator(".mention-picker").waitFor({ state: "detached" });
@@ -286,6 +292,16 @@ try {
     assert.equal((await box(page, ".conversation .topbar")).top, 336, `${name}: the channel header stays visible`);
     assert.equal((await box(page, ".conversation .composer")).bottom, 852, `${name}: the channel composer sits on the keyboard`);
     await waitForThreadBottom(page, `${name}, keyboard up`);
+    await replyBox.fill("@");
+    await mentions.waitFor();
+    assert.ok(await mentions.evaluate(list => list.clientHeight < list.scrollHeight && list.getBoundingClientRect().top >= 336),
+      `${name}: the mention list scrolls within the space above the keyboard`);
+    const lastOption = mentions.getByRole("button").filter({ hasText: `@${lastAgent.handle}` });
+    await lastOption.scrollIntoViewIfNeeded();
+    assert.ok(await mentions.evaluate(list => list.scrollTop > 0), `${name}: the last option is reached by scrolling the picker`);
+    await lastOption.tap();
+    assert.equal(await replyBox.inputValue(), `@${lastAgent.handle} `);
+    await replyBox.fill("");
     //    The sizes go to the elements that use them: no message inherits them,
     //    which would restyle every message whenever the keyboard moves.
     const viewportVariables = () => page.evaluate(() => ["html", ".thread .reply-body", ".conversation .message-list"].flatMap(selector => {
@@ -534,6 +550,25 @@ try {
   await page.goto(origin, { waitUntil: "domcontentloaded" });
   const rootRow = page.locator(`.conversation [data-message-id="${root.id}"]`);
   await rootRow.waitFor();
+  const composer = page.locator(".conversation .composer textarea");
+  const mentions = page.locator(".conversation .mention-picker");
+  await composer.fill("@");
+  await mentions.waitFor();
+  assert.equal(await mentions.getByRole("button").count(), channelAgents.length);
+  await composer.press("ArrowUp");
+  const lastOption = mentions.locator("button.active");
+  assert.ok((await lastOption.textContent()).includes(`@${lastAgent.handle}`));
+  assert.ok(await lastOption.evaluate(option => {
+    const list = option.parentElement;
+    return list.scrollTop > 0 && option.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom;
+  }), "the keyboard-selected agent scrolls into view");
+  await composer.press("Enter");
+  assert.equal(await composer.inputValue(), `@${lastAgent.handle} `);
+  await composer.fill("@reviewer-12");
+  assert.equal(await mentions.getByRole("button").count(), 1, "typing still filters the full agent list");
+  await mentions.getByRole("button").click();
+  assert.equal(await composer.inputValue(), `@${lastAgent.handle} `);
+  await composer.fill("");
   if (!(await page.locator(".thread").count())) { await rootRow.hover(); await rootRow.getByRole("button", { name: "View replies", exact: true }).click(); }
   const row = page.locator(`.thread [data-message-id="${target.id}"]`);
   await row.locator(".markdown-body").click();

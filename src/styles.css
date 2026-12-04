@@ -7700,6 +7700,9 @@ body.resizing-column * {
 .mention-picker {
   display: grid;
   gap: 6px;
+  max-height: min(20rem, calc(var(--visual-viewport-height, 100dvh) * 0.4));
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
   margin-bottom: 8px;
   padding: 8px;
   border: 1px solid rgba(10, 132, 255, 0.16);
