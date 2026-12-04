@@ -1,5 +1,5 @@
 import { Bookmark, CheckCircle2, Link2, MessageSquare, Quote } from "lucide-react";
-import { memo, useCallback, useEffect, useState, type MouseEvent } from "react";
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { useAgentReplyMode } from "../hooks/useAgentReplyMode";
 import { useStreamingMessage } from "../hooks/useStreamingMessage";
 import type { MessageRowData } from "../hooks/useMessageRows";
@@ -15,7 +15,7 @@ import { AgentAvatar, AgentAvatarWithProfile } from "./AgentAvatar";
 import { MessageAttachments } from "./MessageAttachments";
 import { MessageArtifacts } from "./MessageArtifacts";
 import { DecisionCard } from "./DecisionCard";
-import { useMessageDecision } from "../decisions";
+import { DecisionStoreContext, useMessageDecision } from "../decisions";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { MessageReplySummary } from "./MessageReplySummary";
 
@@ -50,6 +50,9 @@ type MessageRowProps = {
   unreadReplyCount?: number;
   taskNumber?: number;
   taskStatus?: string;
+  /** When true, render a height-preserving `<article>` shell without Markdown DOM. */
+  deferred?: boolean;
+  deferredHeight?: number;
 };
 
 /** A phone has no hover and keeps long-press for text selection, so a tapped thread message lists its actions. */
@@ -77,9 +80,72 @@ function MessageTapActions({ saved, onAction }: { saved: boolean; onAction: (act
 
 const INTERACTIVE_TARGETS = "a,button,input,select,textarea,summary,[contenteditable='true'],[role='button'],[role='link'],.message-artifacts,.message-attachments,.decision-card";
 
-export const MessageRow = memo(function MessageRow({
-  data, actions, variant, compact = false, dateDivider = false, unreadDivider = false, saved, expanded,
-  focused = false, jumpFocused, tapFocused = false, tapActions = false, showImageThumbnails,
+export const MessageRow = memo(function MessageRow(props: MessageRowProps) {
+  const {
+    data, actions, variant, compact = false, dateDivider = false, unreadDivider = false,
+    saved, focused = false, jumpFocused, tapFocused = false,
+    deferred = false, deferredHeight,
+  } = props;
+  const message = data.message;
+  const onMount = actions.onMount;
+  const messageId = message.id;
+  const nodeRef = useRef<HTMLElement | null>(null);
+  const setNode = useCallback((node: HTMLElement | null) => {
+    nodeRef.current = node;
+    onMount?.(messageId, node);
+  }, [messageId, onMount]);
+  useLayoutEffect(() => {
+    if (nodeRef.current) onMount?.(messageId, nodeRef.current);
+  }, [deferred, messageId, onMount]);
+  const decisionStore = useContext(DecisionStoreContext);
+  const hasDecision = message.sender_role === "system" && Boolean(decisionStore?.get(messageId));
+  const channel = variant === "channel";
+  const root = variant === "thread-root";
+  // Lantor raises its own decision cards as system messages; they render as cards.
+  const system = message.sender_role === "system" && !hasDecision;
+  const act = (action: MessageRowAction) => actions.onAction(message, action);
+  return <>
+    {dateDivider && <div className="message-date-divider" role="separator"><span /><time dateTime={message.created_at}>{formatDateDivider(message.created_at)}</time><span /></div>}
+    {unreadDivider && <div className="message-unread-divider" role="separator"><span /><b>New messages</b><span /></div>}
+    <article
+      ref={setNode}
+      data-message-id={message.id}
+      data-message-seq={message.seq}
+      data-deferred={deferred ? "true" : undefined}
+      data-jump-focused={deferred ? undefined : jumpFocused ? "true" : "false"}
+      data-streaming={!deferred && message.delivery_state === "streaming" ? "true" : undefined}
+      className={[
+        "message-render-boundary",
+        deferred ? "message-row-deferred" : "",
+        channel && !system ? "message-card" : root ? "thread-root" : "",
+        system ? "system-message" : "",
+        compact ? "compact" : "",
+        !deferred && focused ? "focused" : "",
+        !deferred && saved ? "saved" : "",
+        !deferred && tapFocused ? "tap-focused" : "",
+      ].filter(Boolean).join(" ")}
+      style={deferredHeight !== undefined ? { height: `${deferredHeight}px`, minHeight: `${deferredHeight}px` } : undefined}
+      onClick={deferred ? undefined : (event) => {
+        if (system || !isPrimaryUnmodifiedClick(event) || window.getSelection()?.toString().trim()) return;
+        if (channel) {
+          if (event.nativeEvent.composedPath().some((node) => node instanceof Element && node.matches(INTERACTIVE_TARGETS))
+            || (event.target instanceof Element && event.target.closest(INTERACTIVE_TARGETS))) return;
+          if (window.matchMedia("(max-width: 760px)").matches) act("thread");
+        } else act("focus");
+      }}
+      onContextMenu={deferred ? undefined : (event) => {
+        if (system || window.matchMedia("(hover: none)").matches) return;
+        event.preventDefault(); event.stopPropagation(); actions.onMenu(message, event.clientX, event.clientY);
+      }}
+    >
+      {!deferred && <MessageRowContent {...props} />}
+    </article>
+  </>;
+});
+
+function MessageRowContent({
+  data, actions, variant, compact = false, saved, expanded,
+  tapActions = false, showImageThumbnails,
   replyCount = 0, unreadReplyCount = 0, taskNumber, taskStatus,
 }: MessageRowProps) {
   const { agent, deletedAgent, ownerAvatar, references, reply } = data;
@@ -93,8 +159,6 @@ export const MessageRow = memo(function MessageRow({
   // The artifact card already shows what this body says.
   const bodyHidden = bodyOnlyAnnouncesArtifact(message);
   const collapsible = !decision && !bodyHidden && message.delivery_state !== "streaming" && shouldCollapseMessage(message.body);
-  const onMount = actions.onMount;
-  const setNode = useCallback((node: HTMLElement | null) => onMount?.(message.id, node), [message.id, onMount]);
   const act = (action: MessageRowAction) => actions.onAction(message, action);
   const body = message.body.trim() && !bodyHidden ? <MessageMarkdown
     body={message.body}
@@ -155,27 +219,7 @@ export const MessageRow = memo(function MessageRow({
       {channel && reply && <MessageReplySummary reply={reply} replyCount={replyCount} unreadReplyCount={unreadReplyCount} onOpenThread={() => act("thread")} />}
     </div>
   </>;
-  return <>
-    {dateDivider && <div className="message-date-divider" role="separator"><span /><time dateTime={message.created_at}>{formatDateDivider(message.created_at)}</time><span /></div>}
-    {unreadDivider && <div className="message-unread-divider" role="separator"><span /><b>New messages</b><span /></div>}
-    <article ref={setNode} data-message-id={message.id} data-message-seq={message.seq}
-      className={["message-render-boundary", channel && !system ? "message-card" : root ? "thread-root" : "", system ? "system-message" : "", compact ? "compact" : "", focused ? "focused" : "", saved ? "saved" : "", tapFocused ? "tap-focused" : ""].filter(Boolean).join(" ")}
-      data-jump-focused={jumpFocused ? "true" : "false"}
-      data-streaming={message.delivery_state === "streaming" ? "true" : undefined}
-      onClick={(event) => {
-        if (system || !isPrimaryUnmodifiedClick(event) || window.getSelection()?.toString().trim()) return;
-        if (channel) {
-          if (event.nativeEvent.composedPath().some((node) => node instanceof Element && node.matches(INTERACTIVE_TARGETS))
-            || (event.target instanceof Element && event.target.closest(INTERACTIVE_TARGETS))) return;
-          if (window.matchMedia("(max-width: 760px)").matches) act("thread");
-        } else act("focus");
-      }}
-      onContextMenu={(event) => {
-        if (system || window.matchMedia("(hover: none)").matches) return;
-        event.preventDefault(); event.stopPropagation(); actions.onMenu(message, event.clientX, event.clientY);
-      }}>
-      {system ? <div className="system-message-line" data-find-text>{body}<time data-find-skip>{formatTime(message.created_at)}</time></div>
-        : root ? <div className="thread-message-with-avatar">{contents}</div> : contents}
-    </article>
-  </>;
-});
+  return system
+    ? <div className="system-message-line" data-find-text>{body}<time data-find-skip>{formatTime(message.created_at)}</time></div>
+    : root ? <div className="thread-message-with-avatar">{contents}</div> : contents;
+}

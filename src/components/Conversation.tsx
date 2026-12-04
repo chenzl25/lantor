@@ -28,6 +28,7 @@ import { mentionableAgentsForChannel } from "../mentions";
 import { copyText } from "../clipboard";
 import { APP_DISPLAY_NAME } from "../branding";
 import { useChannelMessageScroll, type ChannelReadLocation } from "../hooks/useChannelMessageScroll";
+import { useMessageWindow } from "../hooks/useMessageWindow";
 import { isCompactFollowupMessage } from "../message-grouping";
 import { messageToMarkdown } from "../message-share";
 import { appendMessageReferenceToken, messageReferenceToken, parseMessageReferences, removeMessageReferenceToken, withoutMessageReferenceTokens, type MessageReferenceKind, type ResolvedMessageReference } from "../message-references";
@@ -287,13 +288,26 @@ export function Conversation({
       case "expand": toggleChannelMessageExpanded(message.id); break;
     }
   });
+  const pinnedWindowIds = useMemo(
+    () => [focusedMessageId, messageScroll.unreadDividerId, activeRoot?.id],
+    [activeRoot?.id, focusedMessageId, messageScroll.unreadDividerId],
+  );
+  const messageWindow = useMessageWindow({
+    scopeKey: channelId,
+    enabled: activeTab === "chat",
+    messages: rootMessages,
+    viewportRef: messageScroll.viewportRef,
+    anchorMessageId: focusedMessageId ?? messageScroll.unreadDividerId,
+    pinnedIds: pinnedWindowIds,
+    expandedIds: expandedChannelMessageIds,
+  });
   const onRowMenu = useEventCallback((message: Message, x: number, y: number) => setMessageMenu({ message, x, y }));
   const onRowArtifact = useEventCallback(openArtifact);
   const rowActions = useMemo<MessageRowActions>(() => ({
     referenceStore,
-    onAction: onRowAction, onMenu: onRowMenu, onArtifact: onRowArtifact,
+    onAction: onRowAction, onMenu: onRowMenu, onArtifact: onRowArtifact, onMount: messageWindow.observeRow,
     onAgent: openLinkedAgentDetail, onReference: handleReferenceOpen,
-  }), [onRowAction, onRowMenu, onRowArtifact, openLinkedAgentDetail, handleReferenceOpen, referenceStore]);
+  }), [messageWindow.observeRow, onRowAction, onRowMenu, onRowArtifact, openLinkedAgentDetail, handleReferenceOpen, referenceStore]);
 
   function insertMessageReference(message: Message, kind: MessageReferenceKind) {
     const referenceId = kind === "thread" ? (message.thread_root_id ?? message.id) : message.id;
@@ -577,6 +591,7 @@ export function Conversation({
               )}
             {rootMessages.map((message, index) => {
               const task = taskForMessage(message.id);
+              const deferred = messageWindow.isDeferred(index);
               return <MessageRow
                 key={message.id} data={rows[message.id]} actions={rowActions} variant="channel"
                 compact={message.id !== messageScroll.unreadDividerId && isCompactFollowupMessage(message, rootMessages[index - 1])}
@@ -587,6 +602,8 @@ export function Conversation({
                 showImageThumbnails={showImageThumbnails}
                 replyCount={threadReplyCounts[message.id] ?? 0} unreadReplyCount={threadUnreadCounts[message.id] ?? 0}
                 taskNumber={task?.number} taskStatus={task?.status}
+                deferred={deferred}
+                deferredHeight={deferred ? messageWindow.deferredHeight(message) : messageWindow.lockedHeight(index, message)}
               />;
             })}
             <div className="message-list-bottom-anchor" aria-hidden="true" />
