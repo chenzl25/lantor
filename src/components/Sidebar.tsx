@@ -95,30 +95,32 @@ export function Sidebar({
   const dmListRef = useRef<HTMLElement | null>(null);
   const mobileOwnerMenuRef = useRef<HTMLDivElement | null>(null);
   const mobileOwnerTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const recentMessages = channelSortMode === "recent" ? data.messages : null;
+  const recentThreadActivities = channelSortMode === "recent" ? data.thread_activities : null;
   const normalChannels = useMemo(() => {
+    const channels = data.channels.filter((item) => item.kind !== "dm");
+    if (channelSortMode !== "recent") {
+      return channels.sort(compareChannelsByName);
+    }
     const latestActivityByChannel = new Map<string, number>();
-    for (const item of data.channels) {
+    for (const item of channels) {
       latestActivityByChannel.set(item.id, timestampValue(item.latest_message_at));
     }
-    for (const message of data.messages) {
+    for (const message of recentMessages ?? []) {
       const current = latestActivityByChannel.get(message.channel_id) ?? 0;
       latestActivityByChannel.set(message.channel_id, Math.max(current, timestampValue(message.created_at)));
     }
-    for (const activity of data.thread_activities) {
+    for (const activity of recentThreadActivities ?? []) {
       const current = latestActivityByChannel.get(activity.channel_id) ?? 0;
       latestActivityByChannel.set(activity.channel_id, Math.max(current, timestampValue(activity.latest_activity_at)));
     }
 
-    return data.channels
-      .filter((item) => item.kind !== "dm")
-      .sort((left, right) => {
-        if (channelSortMode === "recent") {
-          const latestDelta = (latestActivityByChannel.get(right.id) ?? 0) - (latestActivityByChannel.get(left.id) ?? 0);
-          if (latestDelta !== 0) return latestDelta;
-        }
-        return compareChannelsByName(left, right);
-      });
-  }, [channelSortMode, data.channels, data.messages, data.thread_activities]);
+    return channels.sort((left, right) => {
+      const latestDelta = (latestActivityByChannel.get(right.id) ?? 0) - (latestActivityByChannel.get(left.id) ?? 0);
+      if (latestDelta !== 0) return latestDelta;
+      return compareChannelsByName(left, right);
+    });
+  }, [channelSortMode, data.channels, recentMessages, recentThreadActivities]);
   const dmChannels = data.channels.filter((item) => item.kind === "dm");
   const showDmConversations = mobileFocus === "dms" && window.matchMedia("(max-width: 760px)").matches;
   const dmRows = showDmConversations

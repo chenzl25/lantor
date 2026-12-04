@@ -14,7 +14,7 @@ import {
   Trash2,
   UserPlus,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FocusEvent, type MouseEvent as ReactMouseEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type TextareaHTMLAttributes } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FocusEvent, type MouseEvent as ReactMouseEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type TextareaHTMLAttributes } from "react";
 import { composerDraftKey, rememberComposerDraft } from "../composer-drafts";
 import { useEventCallback } from "../hooks/useEventCallback";
 import { useMessageRows } from "../hooks/useMessageRows";
@@ -37,12 +37,14 @@ import { ActivityProgressDock, activeProgressByAgent, indexProgress, type Active
 import { AgentAvatar, AgentAvatarWithProfile } from "./AgentAvatar";
 import { ComposerReferenceTextarea } from "./ComposerReferenceTextarea";
 import { DraftAttachmentsPreview } from "./DraftAttachmentsPreview";
-import { GithubPanel, type GithubPanelInboxProps } from "./GithubPanel";
-import { WikiPanel } from "./WikiPanel";
+import type { GithubPanelInboxProps } from "./GithubPanel";
 import { MessageActionMenu } from "./MessageActionMenu";
 import { MessageRow, type MessageRowActions, type MessageRowAction } from "./MessageRow";
 import { MessageReferencePreview, type MessageReferencePreviewItem } from "./MessageReferencePreview";
 import { TaskBoard } from "./TaskBoard";
+
+const GithubPanel = lazy(() => import("./GithubPanel").then((module) => ({ default: module.GithubPanel })));
+const WikiPanel = lazy(() => import("./WikiPanel").then((module) => ({ default: module.WikiPanel })));
 import { UnreadBadge } from "./UnreadBadge";
 
 type WritingSuggestionsTextareaAttrs = TextareaHTMLAttributes<HTMLTextAreaElement> & { "writingsuggestions": "false" };
@@ -622,19 +624,25 @@ export function Conversation({
           titleDrafts={taskTitleDrafts} onTitleChange={setTaskTitleDraft} onTitleSave={saveTaskTitle}
           onAssign={claimTask} onStatusChange={updateTaskStatus} onOpen={openTask} />
       ) : activeTab === "wiki" ? (
-        channel ? <WikiPanel channel={channel} /> : null
+        channel ? (
+          <Suspense fallback={null}>
+            <WikiPanel channel={channel} />
+          </Suspense>
+        ) : null
       ) : channel ? (
-        <GithubPanel
-          {...githubInbox}
-          channel={channel}
-          agents={taskAssigneeOptions}
-          onCreateReviewTask={createGithubReviewTask}
-          onCreateIssueTask={createGithubIssueTask}
-          onOpenThread={(threadRootId) => {
-            setActiveThreadId(threadRootId);
-            setActiveTab("chat");
-          }}
-        />
+        <Suspense fallback={null}>
+          <GithubPanel
+            {...githubInbox}
+            channel={channel}
+            agents={taskAssigneeOptions}
+            onCreateReviewTask={createGithubReviewTask}
+            onCreateIssueTask={createGithubIssueTask}
+            onOpenThread={(threadRootId) => {
+              setActiveThreadId(threadRootId);
+              setActiveTab("chat");
+            }}
+          />
+        </Suspense>
       ) : null}
 
       {activeTab === "chat" && (
