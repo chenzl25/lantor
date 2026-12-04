@@ -41,6 +41,7 @@ const teamMention = notification("100", "team_mention", true, { title: "Team rev
 let state;
 let requests = [];
 let cursor = 0;
+let releaseRefresh = null;
 const clients = new Set();
 const publish = event => { cursor++; for (const client of clients) client.write(`id: ${cursor}\nevent: lantor\ndata: ${JSON.stringify(event)}\n\n`); };
 // As the backend counts a bound channel's GitHub unread state.
@@ -55,14 +56,19 @@ const pullRequest = (number, title, extra = {}) => ({ number, title, url: `https
   checks: { status: "success", total: 1, pending: 0, failed: 0, failing_checks: [] }, is_review_requested: true, is_authored: false,
   linked_thread_root_id: null, linked_task_id: null, linked_task_number: null, linked_task_status: null, linked_assignee_id: null,
   linked_assignee_name: null, review_anchor_sha: null, review_is_stale: false, review_commits_ahead: null, ...extra });
+const issue = (number, title, extra = {}) => ({ number, title, url: `https://github.com/org/repo/issues/${number}`,
+  author_login: "grace", assignee_logins: [], labels: [], state: "OPEN", created_at: createdAt, updated_at: createdAt,
+  comments_count: 2, is_related: true, linked_thread_root_id: null, linked_task_id: null, linked_task_number: null,
+  linked_task_status: null, linked_assignee_id: null, linked_assignee_name: null, ...extra });
 const overview = () => ({ account: { login: "octo", host: "github.com" },
   binding: { channel_id: channelId, repository_id: "R_1", name_with_owner: "org/repo", url: "https://github.com/org/repo", local_path: "",
     account_login: "octo", review_login: "octo", review_queue_synced_at: new Date().toISOString(),
     issue_queue_synced_at: new Date().toISOString(), created_at: createdAt, updated_at: createdAt },
-  review_requests: [pullRequest(105, "Assigned pull request"), pullRequest(107, "A quiet pull request")], issues: [] });
+  review_requests: [pullRequest(105, "Assigned pull request"), pullRequest(107, "A quiet pull request")],
+  issues: [issue(106, "Spill files leak")] });
 
 /** `linked`: the channel is bound to org/repo and counts the inbox's unread threads. */
-function resetState({ linked = false } = {}) {
+function resetState({ linked = false, holdRefresh = false } = {}) {
   const items = initialItems();
   if (linked) {
     items.push(notification("106", "mention", true, { subject_type: "Issue", title: "Spill files leak",
@@ -82,6 +88,7 @@ function resetState({ linked = false } = {}) {
     // Synced long enough ago that opening the panel checks GitHub again.
     github_inbox: { enabled: true, account_login: "octo", synced_at: linked ? new Date().toISOString() : minutesAgo(10), error: null, items } };
   requests = [];
+  releaseRefresh = holdRefresh ? null : "released";
 }
 
 const avatarDataUrl = label => `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="#2563eb"/><text x="16" y="21" font-size="16" text-anchor="middle" fill="#fff">${label}</text></svg>`)}`;
@@ -122,6 +129,17 @@ const detailFixtures = () => ({
     last_comment_at: minutesAgo(40), last_comment_author: "bob",
     last_activity_kind: "changes_requested", last_activity_at: minutesAgo(40), last_activity_author: "bob",
     updated_at: minutesAgo(5),
+  },
+  "org/repo#106": {
+    name_with_owner: "org/repo", number: 106, kind: "issue", state: "open", is_draft: false,
+    author_login: "grace", author_avatar_url: avatarDataUrl("G"), author_association: "MEMBER",
+    author_pr_count: null, author_merged_pr_count: null, review_decision: "",
+    approvers: [], changes_requested_by: [],
+    reactions: [{ content: "THUMBS_UP", count: 2 }],
+    comments_count: 2, reviews_count: 0,
+    last_comment_at: minutesAgo(20), last_comment_author: "alice",
+    last_activity_kind: "commented", last_activity_at: minutesAgo(20), last_activity_author: "alice",
+    updated_at: minutesAgo(6),
   },
 });
 
@@ -183,8 +201,11 @@ const api = createServer(async (req, res) => {
       break;
     }
     case "/api/refresh_github_inbox":
-      // Slow enough that the panel shows its cached threads first.
-      await new Promise(done => setTimeout(done, 150));
+      // Hold until the test has checked the cached threads first.
+      await new Promise(done => {
+        if (releaseRefresh === "released") done();
+        else releaseRefresh = done;
+      });
       if (!state.github_inbox.items.some(entry => entry.thread_id === teamMention.thread_id)) state.github_inbox.items.push(teamMention);
       // As the backend lists them: newest first.
       state.github_inbox.items.sort((left, right) => right.updated_at.localeCompare(left.updated_at));
@@ -215,7 +236,7 @@ const origin = `http://127.0.0.1:${api.address().port}`;
 const calls = path => requests.filter(r => r.path === path).map(r => r.args);
 
 async function run(engine, name, contextOptions) {
-  resetState();
+  resetState({ holdRefresh: true });
   const browser = await engine.launch();
   try {
     const context = await browser.newContext({ serviceWorkers: "block", ...contextOptions });
@@ -242,6 +263,8 @@ async function run(engine, name, contextOptions) {
     // Cached threads show at once, newest first as on GitHub; the stale
     // cache is checked again.
     assert.deepEqual(await visibleIds(), ["101", "102", "103", "104", "105"], `${name}: cached threads, newest first`);
+    if (typeof releaseRefresh === "function") releaseRefresh();
+    releaseRefresh = "released";
     await panel.locator('.github-inbox-row[data-thread-id="100"]').waitFor();
     assert.deepEqual(await visibleIds(), ["100", "101", "102", "103", "104", "105"], `${name}: a new thread on top`);
     assert.equal(calls("/api/refresh_github_inbox").length, 1, `${name}: opening a stale inbox checks GitHub once`);
@@ -396,16 +419,26 @@ async function runLinked(engine, name, contextOptions) {
     // Rich details also render in the channel's Notifications tab.
     await list.locator('.github-inbox-row[data-thread-id="101"] .github-inbox-review-badge.approved', { hasText: "2 approved" }).waitFor();
 
-    // A pull request card shows its unread notification; opening it reads it on GitHub.
+    // A pull request card shows its unread notification and rich details; opening it reads it on GitHub.
     await page.getByRole("tab", { name: /^Pull requests/ }).click();
     const card = page.locator(".github-pull-card", { hasText: "Assigned pull request" });
     await card.locator("mark.notification", { hasText: "assigned" }).waitFor();
+    await card.locator(".github-inbox-author", { hasText: "@frank" }).waitFor();
+    await card.locator(".github-inbox-pr-count.first-time", { hasText: "1st PR" }).waitFor();
+    await card.locator(".github-inbox-review-badge.changes", { hasText: "Changes requested" }).waitFor();
     assert.equal(await page.locator(".github-pull-card.unread").count(), 1, `${name}: only #105 is unread`);
     await card.locator(".github-pull-title").click();
     await page.locator(".github-pull-card.unread").waitFor({ state: "detached" });
     assert.deepEqual(calls("/api/mark_github_inbox_read"), [{ threadId: "105" }], name);
     assert.deepEqual(await page.evaluate(() => window.__opened), ["https://github.com/org/repo/pull/105"], name);
     await githubTab.locator(".tab-unread-badge", { hasText: "2" }).waitFor();
+
+    // An issue card in the Issues tab also shows its shared rich details.
+    await page.getByRole("tab", { name: /^Issues/ }).click();
+    const issueCard = page.locator(".github-issue-card", { hasText: "Spill files leak" });
+    await issueCard.locator(".github-inbox-author", { hasText: "@grace" }).waitFor();
+    await issueCard.locator(".github-inbox-reaction", { hasText: "👍" }).filter({ hasText: "2" }).waitFor();
+    await issueCard.locator(".github-inbox-activity", { hasText: "@alice" }).waitFor();
 
     // Mark all read reads the rest of the repository's threads.
     await notificationsTab.click();

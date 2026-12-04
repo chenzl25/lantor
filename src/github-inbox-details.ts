@@ -216,8 +216,8 @@ function applyGithubInboxDetailLookup(
   if (changed) listeners.forEach((listener) => listener());
 }
 
-/** Subscribes a row to its rich GitHub metadata, requesting it on demand. */
-export function useGithubInboxDetail(item: GithubInboxItem | null): GithubInboxDetail | null {
+/** Subscribes a row or card to its rich GitHub metadata, requesting it on demand. */
+export function useGithubInboxDetail(item: GithubInboxDetailRequestItem | null): GithubInboxDetail | null {
   const supported = Boolean(
     item && item.number !== null && (item.subject_type === "PullRequest" || item.subject_type === "Issue"),
   );
