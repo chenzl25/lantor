@@ -74,6 +74,7 @@ impl Fixture {
                 active: Some(ClaudeActiveTurn {
                     run_id: run,
                     started_at: Instant::now(),
+                    last_event_at: Instant::now(),
                     first_delta_at: None,
                     work_item_id: Some(work),
                     channel_id: Some(channel),

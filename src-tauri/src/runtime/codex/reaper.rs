@@ -11,16 +11,12 @@ use super::{
 use crate::app::CommandResult;
 use crate::events::activity::record_agent_activity;
 use crate::runtime::process::terminate_process_group;
-use crate::runtime::warm::stop_idle_process;
+use crate::runtime::warm::{stop_idle_process, WARM_TURN_STALL_TIMEOUT};
 use crate::ui_notifications::notify_supervisor_wake;
 
 const CODEX_IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const CODEX_IDLE_REAPER_INTERVAL: Duration = Duration::from_secs(30);
-// An in-flight turn that started (has a turn_id) but produced no codex output
-// for this long is treated as wedged: codex never sent `turn/completed`, so
-// without this the initiating work_item would stay `running` forever. Kept
-// comfortably above any realistic single silent tool/model step.
-const CODEX_TURN_STALL_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+const CODEX_TURN_STALL_TIMEOUT: Duration = WARM_TURN_STALL_TIMEOUT;
 
 // Shared teardown: finalize the active turn, kill the wedged app-server, mark
 // the session failed and drop the runtime so the next wake spawns a fresh one.

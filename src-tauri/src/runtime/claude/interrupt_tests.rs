@@ -8,6 +8,7 @@ fn active_turn(run_id: Uuid, interrupt_requested: bool) -> ClaudeActiveTurn {
     ClaudeActiveTurn {
         run_id,
         started_at: Instant::now(),
+        last_event_at: Instant::now(),
         first_delta_at: None,
         work_item_id: None,
         channel_id: None,

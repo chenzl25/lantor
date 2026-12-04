@@ -46,8 +46,8 @@ use crate::runtime::{
         reconcile_streaming_agent_message, start_streaming_agent_text_block,
     },
     warm::{
-        stop_idle_process, wait_for_warm_process, warm_stderr_reader, WarmProvider, WarmRegistry,
-        WarmRuntime, WarmState,
+        recover_stalled_warm_process, stop_idle_process, wait_for_warm_process, warm_stderr_reader,
+        WarmProvider, WarmRegistry, WarmRuntime, WarmState, WARM_TURN_STALL_TIMEOUT,
     },
 };
 use crate::ui_notifications::reconcile_work_item_change;
@@ -134,6 +134,9 @@ impl WarmState for WarmAntigravityState {
 struct AntigravityActiveTurn {
     run_id: Uuid,
     started_at: Instant,
+    // Bumped on every agy stdout line while this turn is active so the reaper
+    // can recover a wedged process that never emits a `result` event.
+    last_event_at: Instant,
     first_delta_at: Option<Instant>,
     work_item_id: Option<Uuid>,
     channel_id: Option<Uuid>,
@@ -379,13 +382,14 @@ async fn spawn_warm_antigravity_runtime(
     }
     tokio::spawn(wait_for_warm_process(
         pool.clone(),
-        registry,
+        registry.clone(),
         agent_id,
         runtime.clone(),
         child,
     ));
     tokio::spawn(antigravity_idle_reaper(
         pool.clone(),
+        registry,
         agent_id,
         runtime.clone(),
     ));
@@ -584,10 +588,12 @@ pub(crate) async fn supervisor_start_antigravity_streaming_agent(
         } else if state.active.is_some() {
             Err(BUSY_BEFORE_TURN_START.to_owned())
         } else {
-            state.last_activity = Instant::now();
+            let now = Instant::now();
+            state.last_activity = now;
             state.active = Some(AntigravityActiveTurn {
                 run_id,
-                started_at: Instant::now(),
+                started_at: now,
+                last_event_at: now,
                 first_delta_at: None,
                 work_item_id,
                 channel_id,
@@ -703,7 +709,17 @@ async fn handle_antigravity_stdout_line(
     runtime: &Arc<WarmAntigravityRuntime>,
     line: &str,
 ) -> CommandResult<()> {
-    let active_run_id = runtime.state.lock().await.active_run_id();
+    let active_run_id = {
+        let mut state = runtime.state.lock().await;
+        let now = Instant::now();
+        state.last_activity = now;
+        if let Some(active) = state.active.as_mut() {
+            active.last_event_at = now;
+            Some(active.run_id)
+        } else {
+            None
+        }
+    };
     if let Some(run_id) = active_run_id {
         append_run_log(pool, run_id, format!("[agy] {line}\n")).await?;
     }
@@ -1004,30 +1020,230 @@ async fn settle_final_reply(
     .await
 }
 
+enum AntigravityReaperAction {
+    Continue,
+    Exit,
+    StopIdle,
+    RecoverStalled(u128),
+}
+
+async fn next_antigravity_reaper_action(
+    runtime: &Arc<WarmAntigravityRuntime>,
+    idle_timeout: Duration,
+    stall_timeout: Duration,
+) -> AntigravityReaperAction {
+    let mut state = runtime.state.lock().await;
+    if !state.alive {
+        return AntigravityReaperAction::Exit;
+    }
+    if let Some(active) = state.active.as_ref() {
+        let elapsed = active.last_event_at.elapsed();
+        if elapsed >= stall_timeout {
+            state.alive = false;
+            return AntigravityReaperAction::RecoverStalled(elapsed.as_millis());
+        }
+        return AntigravityReaperAction::Continue;
+    }
+    if state.last_activity.elapsed() >= idle_timeout {
+        state.alive = false;
+        return AntigravityReaperAction::StopIdle;
+    }
+    AntigravityReaperAction::Continue
+}
+
+async fn reap_stalled_antigravity_turn(
+    pool: &SqlitePool,
+    registry: &WarmAntigravityRegistry,
+    agent_id: Uuid,
+    runtime: &Arc<WarmAntigravityRuntime>,
+    stalled_ms: u128,
+) {
+    let detail = format!(
+        "active turn produced no agy events for {stalled_ms} ms; source=idle_reaper; process_group={}",
+        runtime
+            .pid
+            .map(|pid| pid.to_string())
+            .unwrap_or_else(|| "unavailable".to_owned())
+    );
+    let _ = recover_stalled_warm_process(pool, registry, agent_id, runtime, detail).await;
+}
+
 async fn antigravity_idle_reaper(
     pool: SqlitePool,
+    registry: WarmAntigravityRegistry,
     agent_id: Uuid,
     runtime: Arc<WarmAntigravityRuntime>,
 ) {
     loop {
         sleep(ANTIGRAVITY_IDLE_REAPER_INTERVAL).await;
-        let should_stop = {
-            let mut state = runtime.state.lock().await;
-            let should_stop = state.alive
-                && !state.is_busy()
-                && state.last_activity.elapsed() >= ANTIGRAVITY_IDLE_TIMEOUT;
-            if should_stop {
-                state.alive = false;
-            }
-            should_stop
-        };
-        if !should_stop {
-            if !runtime.state.lock().await.alive {
+        match next_antigravity_reaper_action(
+            &runtime,
+            ANTIGRAVITY_IDLE_TIMEOUT,
+            WARM_TURN_STALL_TIMEOUT,
+        )
+        .await
+        {
+            AntigravityReaperAction::Continue => continue,
+            AntigravityReaperAction::Exit => return,
+            AntigravityReaperAction::StopIdle => {
+                stop_idle_process(&pool, agent_id, &runtime, "idle timeout").await;
                 return;
             }
-            continue;
+            AntigravityReaperAction::RecoverStalled(stalled_ms) => {
+                reap_stalled_antigravity_turn(&pool, &registry, agent_id, &runtime, stalled_ms)
+                    .await;
+                return;
+            }
         }
-        stop_idle_process(&pool, agent_id, &runtime, "idle timeout").await;
-        return;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        process::Stdio,
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+
+    use tokio::{process::Command, sync::Mutex as AsyncMutex};
+    use uuid::Uuid;
+
+    use super::{
+        agy_stream_key, next_antigravity_reaper_action, reap_stalled_antigravity_turn,
+        AntigravityActiveTurn, AntigravityCli, AntigravityReaperAction, WarmAntigravityRegistry,
+        WarmAntigravityRuntime, WarmAntigravityState, ANTIGRAVITY_IDLE_TIMEOUT,
+        ANTIGRAVITY_RUNTIME,
+    };
+    use crate::runtime::warm::WARM_TURN_STALL_TIMEOUT;
+    use crate::test_support::{
+        drop_test_schema, insert_test_agent, insert_test_channel, test_pool,
+    };
+    use crate::usage::RunUsage;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stalled_antigravity_turn_is_recovered_and_process_terminated() {
+        let Some((pool, schema)) = test_pool().await else {
+            return;
+        };
+        let result: Result<(), String> = async {
+            let agent_id = insert_test_agent(&pool, "agy-stalled").await?;
+            sqlx::query("update agents set runtime = $2 where id = $1")
+                .bind(agent_id)
+                .bind(ANTIGRAVITY_RUNTIME)
+                .execute(&pool)
+                .await
+                .map_err(|err| err.to_string())?;
+            let channel_id = insert_test_channel(&pool, "agy-stalled-ch").await?;
+            let work_item_id: Uuid = sqlx::query_scalar(
+                r#"
+                insert into agent_work_items (agent_id, channel_id, title, context, status)
+                values ($1, $2, 'stalled agy turn', 'stalled agy turn', 'running')
+                returning id
+                "#,
+            )
+            .bind(agent_id)
+            .bind(channel_id)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+            let run_id: Uuid = sqlx::query_scalar(
+                r#"
+                insert into agent_runs (agent_id, work_item_id, command, status)
+                values ($1, $2, 'agy', 'running')
+                returning id
+                "#,
+            )
+            .bind(agent_id)
+            .bind(work_item_id)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+
+            let mut child = Command::new("sleep")
+                .arg("30")
+                .process_group(0)
+                .stdin(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .map_err(|err| err.to_string())?;
+            let pid = child.id().map(|id| id as i32);
+            let stdin = child.stdin.take().ok_or("sleep stdin unavailable")?;
+            let stale = Instant::now() - WARM_TURN_STALL_TIMEOUT - Duration::from_secs(5);
+            let runtime = Arc::new(WarmAntigravityRuntime {
+                stdin: AsyncMutex::new(stdin),
+                state: AsyncMutex::new(WarmAntigravityState {
+                    alive: true,
+                    active: Some(AntigravityActiveTurn {
+                        run_id,
+                        started_at: stale,
+                        last_event_at: stale,
+                        first_delta_at: None,
+                        work_item_id: Some(work_item_id),
+                        channel_id: Some(channel_id),
+                        thread_root_id: None,
+                        stream_key: agy_stream_key(run_id),
+                        pending_memory_context: None,
+                        surface_delivered_seq: None,
+                        streamed_text: String::new(),
+                        text_step: None,
+                        step_text: String::new(),
+                        has_interim_text: false,
+                        usage: RunUsage::default(),
+                        context_tokens: 0,
+                    }),
+                    conversation_id: None,
+                    resuming_conversation_id: None,
+                    last_surface: None,
+                    injected_memory_context: None,
+                    standing_prompt_in_first_turn: false,
+                    last_activity: stale,
+                }),
+                pid,
+                environment_variables: String::new(),
+                provider: AntigravityCli,
+            });
+            let registry = WarmAntigravityRegistry::default();
+            registry.insert(agent_id, runtime.clone()).await;
+
+            let action = next_antigravity_reaper_action(
+                &runtime,
+                ANTIGRAVITY_IDLE_TIMEOUT,
+                WARM_TURN_STALL_TIMEOUT,
+            )
+            .await;
+            let stalled_ms = match action {
+                AntigravityReaperAction::RecoverStalled(ms) => ms,
+                _ => return Err("expected RecoverStalled action".to_owned()),
+            };
+            reap_stalled_antigravity_turn(&pool, &registry, agent_id, &runtime, stalled_ms).await;
+
+            assert!(
+                tokio::time::timeout(Duration::from_secs(10), child.wait())
+                    .await
+                    .is_ok(),
+                "stalled agy process group should exit"
+            );
+            assert!(registry.get(agent_id).await.is_none());
+            let run_status: String =
+                sqlx::query_scalar("select status from agent_runs where id = $1")
+                    .bind(run_id)
+                    .fetch_one(&pool)
+                    .await
+                    .map_err(|err| err.to_string())?;
+            let work_status: String =
+                sqlx::query_scalar("select status from agent_work_items where id = $1")
+                    .bind(work_item_id)
+                    .fetch_one(&pool)
+                    .await
+                    .map_err(|err| err.to_string())?;
+            assert_eq!(run_status, "failed");
+            assert_eq!(work_status, "failed");
+            Ok(())
+        }
+        .await;
+        drop_test_schema(pool, schema).await;
+        result.unwrap();
     }
 }
