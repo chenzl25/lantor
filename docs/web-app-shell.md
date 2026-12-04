@@ -106,6 +106,10 @@ empty space while the keyboard slid away. Now:
 - If no keyboard arrives within 900ms (a hardware keyboard), the layout goes
   back.
 
+The `@` picker in channel and thread composers lists all matching channel
+agents. The list scrolls independently, with its height bounded by the visual
+viewport so the composer stays visible when the keyboard is up.
+
 `npm run test:phone-controls` stands in for the keyboard by replacing
 `window.visualViewport`, since Playwright engines show no on-screen keyboard.
 

@@ -55,13 +55,11 @@ export function insertChannelMention(text: string, state: MentionState, name: st
 
 export function filterMentionAgents(agents: Agent[], query: string) {
   const lowered = query.toLowerCase();
-  return agents
-    .filter((agent) => {
-      const haystack =
-        `${agent.handle} ${agent.display_name} ${agent.role} ${agent.description} ${agent.runtime} ${agent.model}`.toLowerCase();
-      return haystack.includes(lowered);
-    })
-    .slice(0, 6);
+  return agents.filter((agent) => {
+    const haystack =
+      `${agent.handle} ${agent.display_name} ${agent.role} ${agent.description} ${agent.runtime} ${agent.model}`.toLowerCase();
+    return haystack.includes(lowered);
+  });
 }
 
 export function filterMentionChannels(channels: Channel[], query: string) {

@@ -1,4 +1,4 @@
-import { useMemo, useState, type KeyboardEvent, type RefObject } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import {
   filterMentionChannels,
   filterMentionAgents,
@@ -25,6 +25,7 @@ export type MentionPickerCandidate =
 export function useMentionPicker({ agents, channels = [], value, setValue, textareaRef }: UseMentionPickerArgs) {
   const [mentionState, setMentionState] = useState<TokenMentionState | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
+  const mentionPickerRef = useRef<HTMLDivElement>(null);
   const mentionCandidates = useMemo<MentionPickerCandidate[]>(() => {
     if (!mentionState) return [];
     if (mentionState.kind === "channel") {
@@ -41,6 +42,22 @@ export function useMentionPicker({ agents, channels = [], value, setValue, texta
     }));
   }, [agents, channels, mentionState]);
 
+  useLayoutEffect(() => {
+    const picker = mentionPickerRef.current;
+    const option = picker?.children[mentionIndex];
+    if (!picker || !option) return;
+
+    // Keep keyboard navigation inside the picker, including on phones.
+    const visibleTop = picker.getBoundingClientRect().top + picker.clientTop;
+    const visibleBottom = visibleTop + picker.clientHeight;
+    const { top, bottom } = option.getBoundingClientRect();
+    if (top < visibleTop) {
+      picker.scrollTop += top - visibleTop;
+    } else if (bottom > visibleBottom) {
+      picker.scrollTop += bottom - visibleBottom;
+    }
+  }, [mentionIndex, mentionState]);
+
   function focusComposer(cursor?: number) {
     window.requestAnimationFrame(() => {
       textareaRef.current?.focus();
@@ -53,13 +70,19 @@ export function useMentionPicker({ agents, channels = [], value, setValue, texta
   function refreshMentionState(text: string, cursor: number) {
     const agentState = getMentionState(text, cursor);
     const channelState = getChannelMentionState(text, cursor);
-    setMentionState(
-      agentState
-        ? { ...agentState, kind: "agent" }
-        : channelState
-          ? { ...channelState, kind: "channel" }
-          : null,
-    );
+    const nextState: TokenMentionState | null = agentState
+      ? { ...agentState, kind: "agent" }
+      : channelState
+        ? { ...channelState, kind: "channel" }
+        : null;
+    // A selection event with the same caret must keep the keyboard highlight.
+    if (
+      mentionState?.kind === nextState?.kind &&
+      mentionState?.query === nextState?.query &&
+      mentionState?.start === nextState?.start &&
+      mentionState?.end === nextState?.end
+    ) return;
+    setMentionState(nextState);
     setMentionIndex(0);
   }
 
@@ -108,6 +131,7 @@ export function useMentionPicker({ agents, channels = [], value, setValue, texta
     mentionState,
     mentionIndex,
     mentionCandidates,
+    mentionPickerRef,
     refreshMentionState,
     chooseMention,
     handleMentionKeyDown,

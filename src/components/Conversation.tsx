@@ -778,6 +778,7 @@ function ConversationComposer({
     mentionState,
     mentionIndex,
     mentionCandidates,
+    mentionPickerRef,
     refreshMentionState,
     chooseMention,
     handleMentionKeyDown,
@@ -917,7 +918,7 @@ function ConversationComposer({
       onDrop={handleComposerDrop}
     >
       {mentionState && mentionCandidates.length > 0 && (
-        <div className="mention-picker">
+        <div ref={mentionPickerRef} className="mention-picker">
           {mentionCandidates.map((candidate, index) => (
             <button
               key={`${candidate.kind}:${candidate.id}`}
