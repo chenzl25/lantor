@@ -22,7 +22,7 @@ use crate::freshness::advance_agent_target_watermark_for_work_item;
 use crate::prompts::{
     build_codex_streaming_prompt, codex_developer_instructions, prepend_memory_context,
 };
-use crate::run_log::append_run_log;
+use crate::run_log::{append_run_log, append_run_log_buffered};
 use crate::runtime::{
     lifecycle::{
         create_run_in_tx, fail_work_item_before_run, join_work_item_to_run,
@@ -37,6 +37,7 @@ use crate::runtime::{
     session_context::{forget_session_context, load_injected_memory, SurfaceDelivery},
     streaming::{
         adopt_streaming_agent_message_key, append_streaming_agent_message_deferred_completion,
+        append_streaming_agent_message_deferred_completion_batched,
         delete_streaming_agent_message_by_key, ensure_streaming_agent_message,
         streaming_message_body_is_empty,
     },
@@ -1206,7 +1207,7 @@ async fn handle_codex_warm_stdout_line(
     if let Some(run_id) = active_run_id {
         // Best effort: a lost log line must not keep a turn-ending event from
         // finishing the turn below.
-        let _ = append_run_log(pool, run_id, format!("[codex] {line}\n")).await;
+        let _ = append_run_log_buffered(pool, run_id, format!("[codex] {line}\n")).await;
     }
 
     if codex_item_type(&value) == Some("contextCompaction") {
@@ -1432,7 +1433,7 @@ async fn handle_codex_warm_stdout_line(
                     &stream.stream_key,
                 )
                 .await?;
-                append_streaming_agent_message_deferred_completion(
+                append_streaming_agent_message_deferred_completion_batched(
                     pool,
                     agent_id,
                     channel_id,
@@ -1536,7 +1537,7 @@ async fn handle_codex_warm_stdout_line(
             };
             if let Some(delta) = value.pointer("/params/delta").and_then(Value::as_str) {
                 if !delta.trim().is_empty() {
-                    append_run_log(pool, run_id, format!("[thinking] {delta}\n")).await?;
+                    append_run_log_buffered(pool, run_id, format!("[thinking] {delta}\n")).await?;
                 }
             }
         }

@@ -17,7 +17,7 @@ use crate::events::control::{
     silent_reply_reason,
 };
 use crate::freshness::advance_agent_target_watermark_for_work_item;
-use crate::run_log::append_run_log;
+use crate::run_log::{append_run_log, append_run_log_buffered};
 use crate::runtime::lifecycle::{
     create_run_in_tx, end_cold_run, fail_cold_launch, fail_warm_start, mark_run_running_in_tx,
     ColdRunEnd, NewRun, WarmStartFailed, WarmStartFailure, MAX_WARM_START_ATTEMPTS,
@@ -302,7 +302,7 @@ pub(crate) async fn pipe_run_output<R>(
     loop {
         match lines.next_line().await {
             Ok(Some(line)) => {
-                let _ = append_run_log(&pool, run_id, format!("[{label}] {line}\n")).await;
+                let _ = append_run_log_buffered(&pool, run_id, format!("[{label}] {line}\n")).await;
                 if let Some((kind, title, detail)) = classify_agent_output_activity(label, &line) {
                     let _ = record_agent_activity_throttled(
                         &pool,

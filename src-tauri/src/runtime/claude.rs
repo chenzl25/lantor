@@ -16,7 +16,7 @@ use crate::events::activity::{
 };
 use crate::freshness::advance_agent_target_watermark_for_work_item;
 use crate::prompts::{build_claude_streaming_prompt, claude_system_prompt, prepend_memory_context};
-use crate::run_log::append_run_log;
+use crate::run_log::append_run_log_buffered;
 use crate::runtime::{
     lifecycle::{
         create_run_in_tx, fail_work_item_before_run, mark_agent_runtime_failed,
@@ -29,7 +29,7 @@ use crate::runtime::{
     },
     session_context::{forget_session_context, load_injected_memory, SurfaceDelivery},
     streaming::{
-        append_streaming_agent_message, ensure_streaming_agent_message,
+        append_streaming_agent_message_batched, ensure_streaming_agent_message,
         reconcile_streaming_agent_message, start_streaming_agent_text_block,
     },
     warm::{
@@ -973,7 +973,7 @@ async fn apply_claude_warm_stdout_line(
             Some(uuid) => format!("[claude] input replayed uuid={uuid}\n"),
             None => format!("[claude] {line}\n"),
         };
-        append_run_log(pool, run_id, entry).await?;
+        append_run_log_buffered(pool, run_id, entry).await?;
     }
     let value = value.map_err(to_string)?;
     if let Some(uuid) = replayed_uuid {
@@ -1130,8 +1130,10 @@ async fn apply_claude_warm_stdout_line(
             .await?;
         }
         if let Some(channel_id) = active.1 {
-            append_streaming_agent_message(pool, agent_id, channel_id, active.2, &active.3, delta)
-                .await?;
+            append_streaming_agent_message_batched(
+                pool, agent_id, channel_id, active.2, &active.3, delta,
+            )
+            .await?;
         }
         return Ok(ClaudeLineFlow::Continue);
     }

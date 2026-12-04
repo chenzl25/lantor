@@ -1,10 +1,11 @@
 use super::{
     adopt_streaming_agent_message_key, append_streaming_agent_message,
-    append_streaming_agent_message_deferred_completion, consume_streaming_agent_control_lines,
-    dispatch_streaming_agent_message_mentions, ensure_streaming_agent_message,
-    finish_streaming_agent_message, finish_streaming_agent_message_deferred_mentions,
-    maybe_hide_silent_streaming_reply, reconcile_streaming_agent_message,
-    settle_orphaned_streaming_messages, streaming_message_body_is_empty,
+    append_streaming_agent_message_batched, append_streaming_agent_message_deferred_completion,
+    consume_streaming_agent_control_lines, dispatch_streaming_agent_message_mentions,
+    ensure_streaming_agent_message, finish_streaming_agent_message,
+    finish_streaming_agent_message_deferred_mentions, maybe_hide_silent_streaming_reply,
+    reconcile_streaming_agent_message, settle_orphaned_streaming_messages,
+    streaming_message_body_is_empty,
 };
 use crate::domain::reminders::load_reminders;
 use crate::message_store::load_messages;
@@ -1772,5 +1773,73 @@ async fn completed_streaming_reply_attaches_linked_workspace_files() {
     let _ = std::fs::remove_dir_all(&workspace);
     // Completion uses the configured attachment root; remove what it wrote.
     crate::attachments::remove_attachment_files(&result.clone().unwrap_or_default());
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn batched_streaming_deltas_flush_first_token_and_coalesce_follow_ups() {
+    let Some((pool, schema)) = test_pool().await else {
+        return;
+    };
+    let result: Result<(), String> = async {
+        let agent_id = insert_test_agent(&pool, "stream-batch").await?;
+        let channel_id = insert_test_channel(&pool, "stream-batch").await?;
+        let stream_key = "stream-batch:item";
+
+        // First visible chunk persists immediately so time-to-first-token is unchanged.
+        let message_id = append_streaming_agent_message_batched(
+            &pool, agent_id, channel_id, None, stream_key, "Hello",
+        )
+        .await?;
+        let first_body: String = sqlx::query_scalar("select body from messages where id = $1")
+            .bind(message_id)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+        assert_eq!(first_body, "Hello");
+
+        // Rapid follow-up deltas coalesce in memory rather than committing once per token.
+        for chunk in [" ", "w", "o", "r", "l", "d", "!"] {
+            append_streaming_agent_message_batched(
+                &pool, agent_id, channel_id, None, stream_key, chunk,
+            )
+            .await?;
+        }
+        let delta_events_before_flush: i64 = sqlx::query_scalar(
+            "select count(*) from ui_events where json_extract(event_json, '$.type') = 'message_delta'",
+        )
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        assert_eq!(
+            delta_events_before_flush, 0,
+            "rapid deltas within the coalescing window should buffer before DB commit"
+        );
+
+        // Finishing the stream flushes all buffered text in a single write before completion.
+        finish_streaming_agent_message(&pool, stream_key, "complete").await?;
+        let (final_body, state): (String, String) =
+            sqlx::query_as("select body, delivery_state from messages where id = $1")
+                .bind(message_id)
+                .fetch_one(&pool)
+                .await
+                .map_err(|err| err.to_string())?;
+        assert_eq!(final_body, "Hello world!");
+        assert_eq!(state, "complete");
+
+        let delta_events_after_finish: i64 = sqlx::query_scalar(
+            "select count(*) from ui_events where json_extract(event_json, '$.type') = 'message_delta'",
+        )
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        assert_eq!(
+            delta_events_after_finish, 1,
+            "all 7 rapid deltas should coalesce into one SQLite delta event"
+        );
+        Ok(())
+    }
+    .await;
+    drop_test_schema(pool, schema).await;
     result.unwrap();
 }

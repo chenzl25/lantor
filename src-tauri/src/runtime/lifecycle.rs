@@ -54,6 +54,7 @@ pub(crate) struct TurnEnd<'a> {
 /// transient lock errors. A `queued` work item is handed back to the
 /// scheduler rather than completed.
 pub(crate) async fn end_turn(pool: &SqlitePool, end: &TurnEnd<'_>) -> CommandResult<()> {
+    let _ = crate::run_log::flush_run_log(pool, end.run_id).await;
     retry_transient_sqlite(|| end_turn_once(pool, end)).await
 }
 
@@ -126,6 +127,7 @@ pub(crate) struct ColdRunEnd<'a> {
 }
 
 pub(crate) async fn end_cold_run(pool: &SqlitePool, end: &ColdRunEnd<'_>) -> CommandResult<()> {
+    let _ = crate::run_log::flush_run_log(pool, end.run_id).await;
     let mut transaction = pool.begin().await.map_err(to_string)?;
     close_run_in_tx(
         &mut transaction,
@@ -188,6 +190,7 @@ pub(crate) async fn fail_warm_start(
     error_log: &str,
     failure: WarmStartFailure,
 ) -> CommandResult<WarmStartFailed> {
+    let _ = crate::run_log::flush_run_log(pool, run_id).await;
     let mut transaction = pool.begin().await.map_err(to_string)?;
     close_run_in_tx(&mut transaction, run_id, "failed", None, error_log).await?;
 
@@ -451,6 +454,7 @@ pub(crate) async fn close_orphaned_run(
     agent_id: Uuid,
     run_id: Uuid,
 ) -> CommandResult<Option<Vec<(Uuid, String)>>> {
+    let _ = crate::run_log::flush_run_log(pool, run_id).await;
     let mut transaction = pool
         .begin_with("BEGIN IMMEDIATE")
         .await

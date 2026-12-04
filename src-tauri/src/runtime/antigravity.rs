@@ -29,7 +29,7 @@ use crate::prompts::{
     antigravity_standing_prompt, build_antigravity_streaming_prompt, prepend_memory_context,
     write_antigravity_instructions,
 };
-use crate::run_log::append_run_log;
+use crate::run_log::append_run_log_buffered;
 use crate::runtime::{
     lifecycle::{
         create_run_in_tx, fail_work_item_before_run, mark_agent_runtime_failed,
@@ -42,7 +42,7 @@ use crate::runtime::{
     },
     session_context::{forget_session_context, load_injected_memory, SurfaceDelivery},
     streaming::{
-        append_streaming_agent_message, ensure_streaming_agent_message,
+        append_streaming_agent_message_batched, ensure_streaming_agent_message,
         reconcile_streaming_agent_message, start_streaming_agent_text_block,
     },
     warm::{
@@ -721,7 +721,7 @@ async fn handle_antigravity_stdout_line(
         }
     };
     if let Some(run_id) = active_run_id {
-        append_run_log(pool, run_id, format!("[agy] {line}\n")).await?;
+        append_run_log_buffered(pool, run_id, format!("[agy] {line}\n")).await?;
     }
     let Ok(value) = serde_json::from_str::<Value>(line) else {
         return Ok(());
@@ -967,7 +967,7 @@ async fn append_reply_text(
         start_streaming_agent_text_block(pool, agent_id, channel_id, thread_root_id, &stream_key)
             .await?;
     }
-    append_streaming_agent_message(
+    append_streaming_agent_message_batched(
         pool,
         agent_id,
         channel_id,
