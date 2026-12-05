@@ -753,6 +753,27 @@ async fn should_schedule_queued_work_item(
         }
         return Ok(!agent_has_active_or_pending_start(pool, agent_id).await?);
     }
+    if runtime
+        .as_deref()
+        .is_some_and(|runtime| runtime.eq_ignore_ascii_case(ANTIGRAVITY_RUNTIME))
+    {
+        if let Some((active_channel_id, active_thread_root_id)) =
+            antigravity::steerable_antigravity_turn_surface(&registries.antigravity, agent_id).await
+        {
+            if same_codex_surface(
+                pool,
+                channel_id,
+                thread_root_id,
+                active_channel_id,
+                active_thread_root_id,
+            )
+            .await?
+            {
+                return Ok(true);
+            }
+        }
+        return Ok(!agent_has_active_or_pending_start(pool, agent_id).await?);
+    }
     if !runtime
         .as_deref()
         .is_some_and(|runtime| runtime.eq_ignore_ascii_case("codex"))
@@ -1321,6 +1342,27 @@ async fn supervisor_stop_run(
             "run",
             "Stop requested",
             "Claude accepted interrupt request",
+        )
+        .await?;
+        return Ok(());
+    }
+
+    if runtime.eq_ignore_ascii_case(ANTIGRAVITY_RUNTIME)
+        && antigravity::interrupt_warm_antigravity_run(
+            pool,
+            &registries.antigravity,
+            agent_id,
+            run_id,
+        )
+        .await?
+    {
+        record_agent_activity(
+            pool,
+            Some(agent_id),
+            Some(run_id),
+            "run",
+            "Stop requested",
+            "Antigravity accepted cancel request",
         )
         .await?;
         return Ok(());
@@ -2317,6 +2359,7 @@ mod tests {
     /// tool and ends with its final answer; the next process resumes the
     /// conversation, and a conversation agy no longer has starts over.
     #[cfg(unix)]
+    #[cfg(unix)]
     #[tokio::test]
     async fn an_antigravity_turn_streams_its_answer_and_the_next_process_resumes_it() {
         use std::os::unix::fs::PermissionsExt;
@@ -2328,8 +2371,18 @@ mod tests {
         let result: Result<(), String> = async {
             let bin = directory.join("bin");
             std_fs::create_dir_all(&bin).map_err(|err| err.to_string())?;
-            // The second process says the old conversation is gone, as agy does
-            // by starting a new one.
+            // Pre-populate a legacy Lantor-managed GEMINI.md to confirm ACP startup removes it.
+            std_fs::write(
+                directory.join(crate::prompts::ANTIGRAVITY_INSTRUCTIONS_FILE),
+                format!(
+                    "{}\n\nlegacy stream-json instructions\n",
+                    crate::prompts::ANTIGRAVITY_INSTRUCTIONS_MARKER
+                ),
+            )
+            .map_err(|err| err.to_string())?;
+            // Fake ACP server:
+            // - Process 1 creates session aaaa..., accepts set_config_option, and serves turns.
+            // - Process 2 rejects session/resume for aaaa... (-32603) and creates bbbb... on session/new.
             let script = r#"#!/bin/sh
 dir="$(dirname "$0")/.."
 count=$(cat "$dir/count" 2>/dev/null || echo 0)
@@ -2337,18 +2390,33 @@ count=$((count + 1))
 echo "$count" > "$dir/count"
 printf '%s\n' "$*" > "$dir/args-$count"
 if [ "$count" = 1 ]; then id=aaaaaaaa-1111-4111-8111-111111111111; else id=bbbbbbbb-2222-4222-8222-222222222222; fi
-printf '%s\n' "{\"event\":\"init\",\"conversation_id\":\"$id\",\"init\":{\"cwd\":\"$PWD\",\"tools\":[\"run_command\"]}}"
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$dir/input-$count"
-  printf '%s\n' "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"$id\",\"step_index\":0,\"state\":\"DONE\",\"step_type\":\"user_input\"}}"
-  printf '%s\n' "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"$id\",\"step_index\":1,\"state\":\"ACTIVE\",\"step_type\":\"agent_response\",\"text_delta\":\"Checking the logs first.\"}}"
-  printf '%s\n' "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"$id\",\"step_index\":1,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"usage\":{\"input_tokens\":100,\"output_tokens\":10,\"thinking_tokens\":5,\"cache_read_tokens\":0}}}"
-  printf '%s\n' "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"$id\",\"step_index\":2,\"state\":\"ACTIVE\",\"step_type\":\"tool\",\"tool_name\":\"run_command\",\"tool_info\":{\"name\":\"run_command\",\"parameters\":{\"CommandLine\":\"tail app.log\"}}}}"
-  printf '%s\n' "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"$id\",\"step_index\":2,\"state\":\"DONE\",\"step_type\":\"tool\",\"tool_name\":\"run_command\"}}"
-  printf '%s\n' "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"$id\",\"step_index\":3,\"state\":\"ACTIVE\",\"step_type\":\"agent_response\",\"text_delta\":\"The logs \"}}"
-  printf '%s\n' "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"$id\",\"step_index\":3,\"state\":\"ACTIVE\",\"step_type\":\"agent_response\",\"text_delta\":\"are clean.\"}}"
-  printf '%s\n' "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"$id\",\"step_index\":3,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"usage\":{\"input_tokens\":20,\"output_tokens\":4,\"thinking_tokens\":1,\"cache_read_tokens\":90}}}"
-  printf '%s\n' "{\"event\":\"result\",\"result\":{\"conversation_id\":\"$id\",\"status\":\"SUCCESS\",\"response\":\"The logs are clean.\\n\",\"num_turns\":1,\"usage\":{\"input_tokens\":120,\"output_tokens\":14,\"thinking_tokens\":6,\"cache_read_tokens\":90}}}"
+  req_id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$req_id,\"result\":{\"protocolVersion\":1}}"
+      ;;
+    *'"method":"session/resume"'*)
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$req_id,\"error\":{\"code\":-32603,\"message\":\"Failed to read session\"}}"
+      ;;
+    *'"method":"session/new"'*)
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$req_id,\"result\":{\"sessionId\":\"$id\",\"configOptions\":[{\"id\":\"model\",\"currentValue\":\"gemini-4-carbon\"},{\"id\":\"thought_level\",\"currentValue\":\"medium\"}]}}"
+      ;;
+    *'"method":"session/set_config_option"'*)
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$req_id,\"result\":{\"configOptions\":[{\"id\":\"model\",\"currentValue\":\"gemini-4-neon\"},{\"id\":\"thought_level\",\"currentValue\":\"high\"}]}}"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$id\",\"update\":{\"sessionUpdate\":\"usage_update\",\"used\":0,\"size\":1048576}}}"
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$id\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Checking the logs first.\"}}}}"
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$id\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"call_1\",\"name\":\"run_command\",\"kind\":\"execute\",\"title\":\"tail app.log\",\"args\":{\"CommandLine\":\"tail app.log\"}}}}"
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$id\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"call_1\",\"status\":\"completed\"}}}"
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$id\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"The logs \"}}}}"
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$id\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"are clean.\"}}}}"
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$id\",\"update\":{\"sessionUpdate\":\"usage_update\",\"used\":14200,\"size\":1048576}}}"
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$req_id,\"result\":{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":120,\"outputTokens\":20,\"cachedReadTokens\":90,\"cachedWriteTokens\":0,\"thoughtTokens\":6,\"totalTokens\":230}}}"
+      ;;
+  esac
 done
 "#;
             let agy = bin.join("agy");
@@ -2427,14 +2495,22 @@ done
                 replies,
                 [("The logs are clean.".to_owned(), "complete".to_owned())]
             );
-            let (input_tokens, output_tokens, cost_micros): (i64, i64, i64) = sqlx::query_as(
-                "select input_tokens, output_tokens, cost_micros from agent_runs where work_item_id = $1",
+            let (input_tokens, output_tokens, current_input_tokens, cost_micros): (
+                i64,
+                i64,
+                i64,
+                i64,
+            ) = sqlx::query_as(
+                "select input_tokens, output_tokens, current_input_tokens, cost_micros from agent_runs where work_item_id = $1",
             )
             .bind(first)
             .fetch_one(&pool)
             .await
             .map_err(|err| err.to_string())?;
-            assert_eq!((input_tokens, output_tokens, cost_micros), (210, 20, 0));
+            assert_eq!(
+                (input_tokens, output_tokens, current_input_tokens, cost_micros),
+                (210, 20, 14200, 0)
+            );
             let conversation: String = sqlx::query_scalar(
                 "select provider_thread_id from runtime_sessions where agent_id = $1 and runtime = 'antigravity'",
             )
@@ -2443,21 +2519,59 @@ done
             .await
             .map_err(|err| err.to_string())?;
             assert_eq!(conversation, "aaaaaaaa-1111-4111-8111-111111111111");
-            let args = std_fs::read_to_string(directory.join("args-1")).map_err(|err| err.to_string())?;
-            assert!(args.contains("--dangerously-skip-permissions"), "{args}");
-            assert!(args.contains("--model gemini-4-carbon"), "{args}");
-            assert!(args.contains("--effort high"), "{args}");
-            assert!(!args.contains("--conversation"), "{args}");
-            let instructions = std_fs::read_to_string(directory.join("GEMINI.md"))
-                .map_err(|err| err.to_string())?;
-            assert!(instructions.contains("You are @agy-end-to-end"));
-            let first_input = std_fs::read_to_string(directory.join("input-1"))
-                .map_err(|err| err.to_string())?;
-            assert!(first_input.starts_with("{\"event\":\"user\""), "{first_input}");
-            assert!(!first_input.contains("You are @agy-end-to-end"), "the standing prompt is GEMINI.md");
+            let args =
+                std_fs::read_to_string(directory.join("args-1")).map_err(|err| err.to_string())?;
+            assert!(args.contains("acp --stdio --dangerously-skip-permissions"), "{args}");
+            assert!(
+                !directory.join("GEMINI.md").exists(),
+                "ACP startup must clean up legacy Lantor-managed GEMINI.md"
+            );
+            let first_input =
+                std_fs::read_to_string(directory.join("input-1")).map_err(|err| err.to_string())?;
+            assert!(
+                first_input.contains("\"method\":\"session/new\"")
+                    && first_input.contains("You are @agy-end-to-end"),
+                "{first_input}"
+            );
+            assert!(
+                first_input.lines().any(|line| {
+                    line.contains("\"configId\":\"thought_level\"")
+                        && line.contains("\"value\":\"high\"")
+                }),
+                "{first_input}"
+            );
 
-            // A new process resumes the conversation; agy no longer has it and
-            // starts another, which Lantor then records.
+            // Switch model live on the same warm process without restarting it.
+            sqlx::query("update agents set model = 'gemini-4-neon', reasoning_effort = 'xhigh' where id = $1")
+                .bind(agent_id)
+                .execute(&pool)
+                .await
+                .map_err(|err| err.to_string())?;
+            let switched = new_request("live switch").await?;
+            super::supervisor_start_agent(&pool, &registries, agent_id, Some(switched)).await?;
+            wait_until_done(switched).await?;
+            let spawn_count =
+                std_fs::read_to_string(directory.join("count")).map_err(|err| err.to_string())?;
+            assert_eq!(spawn_count.trim(), "1", "model switch must reuse warm ACP process");
+            let first_input =
+                std_fs::read_to_string(directory.join("input-1")).map_err(|err| err.to_string())?;
+            assert!(
+                first_input.lines().any(|line| {
+                    line.contains("\"configId\":\"model\"")
+                        && line.contains("\"value\":\"gemini-4-neon\"")
+                }),
+                "{first_input}"
+            );
+            assert!(
+                first_input.lines().any(|line| {
+                    line.contains("\"configId\":\"thought_level\"")
+                        && line.contains("\"value\":\"xhigh\"")
+                }),
+                "{first_input}"
+            );
+
+            // A new process tries session/resume; agy no longer has it and
+            // Lantor falls back to session/new and records the new conversation.
             registries
                 .antigravity
                 .stop_idle_processes(&pool, "test restart")
@@ -2471,10 +2585,12 @@ done
             let second = new_request("and now?").await?;
             super::supervisor_start_agent(&pool, &registries, agent_id, Some(second)).await?;
             wait_until_done(second).await?;
-            let args = std_fs::read_to_string(directory.join("args-2")).map_err(|err| err.to_string())?;
+            let second_input =
+                std_fs::read_to_string(directory.join("input-2")).map_err(|err| err.to_string())?;
             assert!(
-                args.contains("--conversation aaaaaaaa-1111-4111-8111-111111111111"),
-                "{args}"
+                second_input.contains("\"method\":\"session/resume\"")
+                    && second_input.contains("aaaaaaaa-1111-4111-8111-111111111111"),
+                "{second_input}"
             );
             let conversation: String = sqlx::query_scalar(
                 "select provider_thread_id from runtime_sessions where agent_id = $1 and runtime = 'antigravity'",
@@ -2492,6 +2608,349 @@ done
             .await
             .map_err(|err| err.to_string())?;
             assert_eq!(restarted, 1);
+            registries
+                .antigravity
+                .stop_idle_processes(&pool, "test done")
+                .await;
+            Ok(())
+        }
+        .await;
+        let _ = std_fs::remove_dir_all(&directory);
+        drop_test_schema(pool, database_path).await;
+        assert!(result.is_ok(), "{:?}", result.err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn antigravity_acp_steers_live_followup_and_cancels_without_killing_process() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let Some((pool, database_path)) = test_pool().await else {
+            return;
+        };
+        let directory = std::env::temp_dir().join(format!("lantor-agy-steer-{}", Uuid::new_v4()));
+        let result: Result<(), String> = async {
+            let bin = directory.join("bin");
+            std_fs::create_dir_all(&bin).map_err(|err| err.to_string())?;
+            // Fake ACP server supporting:
+            // - Prompt containing "STEER_ME": waits for second prompt, replies to first early + streams "BANANA" on second.
+            // - Prompt containing "CANCEL_ME": waits for session/cancel, returns stopReason=cancelled and stays alive.
+            // - Prompt containing "AFTER_CANCEL": replies "STILL_ALIVE" on the SAME process.
+            let script = r#"#!/bin/sh
+dir="$(dirname "$0")/.."
+count=$(cat "$dir/count" 2>/dev/null || echo 0)
+count=$((count + 1))
+echo "$count" > "$dir/count"
+id=cccccccc-3333-4333-8333-333333333333
+pending_steer_id=""
+pending_cancel_id=""
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$dir/input"
+  req_id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$req_id,\"result\":{\"protocolVersion\":1}}"
+      ;;
+    *'"method":"session/new"'*)
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$req_id,\"result\":{\"sessionId\":\"$id\",\"configOptions\":[{\"id\":\"model\",\"currentValue\":\"gemini-4-carbon\"},{\"id\":\"thought_level\",\"currentValue\":\"medium\"}]}}"
+      ;;
+    *'"method":"session/set_config_option"'*)
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$req_id,\"result\":{}}"
+      ;;
+    *'"method":"session/cancel"'*)
+      if [ -n "$pending_cancel_id" ]; then
+        printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$pending_cancel_id,\"result\":{\"stopReason\":\"cancelled\",\"usage\":{\"inputTokens\":50,\"outputTokens\":5,\"cachedReadTokens\":0}}}"
+        pending_cancel_id=""
+      fi
+      ;;
+    *'"method":"session/prompt"'*)
+      case "$line" in
+        *STEER_ME*)
+          pending_steer_id="$req_id"
+          printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$id\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Starting original task.\"}}}}"
+          ;;
+        *CANCEL_ME*)
+          pending_cancel_id="$req_id"
+          printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$id\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"slow_1\",\"name\":\"run_command\",\"kind\":\"execute\",\"args\":{\"CommandLine\":\"sleep 10\"}}}}"
+          ;;
+        *AFTER_CANCEL*)
+          printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$id\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"STILL_ALIVE\"}}}}"
+          printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$req_id,\"result\":{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":30,\"outputTokens\":2,\"cachedReadTokens\":10}}}"
+          ;;
+        *)
+          if [ -n "$pending_steer_id" ]; then
+            printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$pending_steer_id,\"result\":{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":100,\"outputTokens\":10,\"cachedReadTokens\":20}}}"
+            pending_steer_id=""
+            printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$id\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"BANANA\"}}}}"
+            printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$req_id,\"result\":{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":40,\"outputTokens\":4,\"cachedReadTokens\":80}}}"
+          fi
+          ;;
+      esac
+      ;;
+  esac
+done
+"#;
+            let agy = bin.join("agy");
+            std_fs::write(&agy, script).map_err(|err| err.to_string())?;
+            std_fs::set_permissions(&agy, std_fs::Permissions::from_mode(0o755))
+                .map_err(|err| err.to_string())?;
+
+            let agent_id = insert_test_agent(&pool, "agy-steer").await?;
+            sqlx::query(
+                r#"
+                update agents
+                set runtime = 'antigravity', model = 'gemini-4-carbon', reasoning_effort = 'medium',
+                    working_directory = $2, environment_variables = $3
+                where id = $1
+                "#,
+            )
+            .bind(agent_id)
+            .bind(directory.to_string_lossy().into_owned())
+            .bind(format!("PATH={}:/usr/bin:/bin", bin.display()))
+            .execute(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+            let channel_id = insert_test_channel(&pool, "agy-steer").await?;
+            let registries = WarmRegistries::default();
+
+            let create_item = |title: &'static str, context: &'static str| {
+                let pool = pool.clone();
+                async move {
+                    sqlx::query_scalar::<_, Uuid>(
+                        r#"
+                        insert into agent_work_items (agent_id, channel_id, title, context, status)
+                        values ($1, $2, $3, $4, 'queued')
+                        returning id
+                        "#,
+                    )
+                    .bind(agent_id)
+                    .bind(channel_id)
+                    .bind(title)
+                    .bind(context)
+                    .fetch_one(&pool)
+                    .await
+                    .map_err(|err| err.to_string())
+                }
+            };
+            let wait_status = |work_item_id: Uuid, expected: &'static str| {
+                let pool = pool.clone();
+                async move {
+                    for _ in 0..200 {
+                        let status: String =
+                            sqlx::query_scalar("select status from agent_work_items where id = $1")
+                                .bind(work_item_id)
+                                .fetch_one(&pool)
+                                .await
+                                .map_err(|err| err.to_string())?;
+                        if status == expected {
+                            return Ok(());
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                    Err(format!("work item never reached {expected}"))
+                }
+            };
+
+            // 1. Start initial turn, then steer it mid-turn on the same channel.
+            let first = create_item("first", "STEER_ME").await?;
+            super::supervisor_start_agent(&pool, &registries, agent_id, Some(first)).await?;
+            wait_status(first, "running").await?;
+            assert!(
+                super::should_schedule_queued_work_item(
+                    &pool,
+                    &registries,
+                    agent_id,
+                    Some(channel_id),
+                    None
+                )
+                .await?,
+                "same-surface follow-up must be schedulable while Antigravity turn is running"
+            );
+
+            let followup = create_item("steer", "Change to BANANA").await?;
+            super::supervisor_start_agent(&pool, &registries, agent_id, Some(followup)).await?;
+            wait_status(first, "done").await?;
+            wait_status(followup, "done").await?;
+
+            let replies: Vec<String> = sqlx::query_scalar(
+                "select body from messages where sender_agent_id = $1 order by seq",
+            )
+            .bind(agent_id)
+            .fetch_all(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+            assert_eq!(replies, vec!["BANANA".to_owned()]);
+            let (in_toks, out_toks): (i64, i64) = sqlx::query_as(
+                "select input_tokens, output_tokens from agent_runs where work_item_id = $1",
+            )
+            .bind(first)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+            assert_eq!((in_toks, out_toks), (240, 14));
+
+            // 2. Start a cancellable turn and cancel via ACP session/cancel.
+            let cancel_item = create_item("slow", "CANCEL_ME").await?;
+            super::supervisor_start_agent(&pool, &registries, agent_id, Some(cancel_item)).await?;
+            wait_status(cancel_item, "running").await?;
+            let cancel_run_id: Uuid =
+                sqlx::query_scalar("select id from agent_runs where work_item_id = $1")
+                    .bind(cancel_item)
+                    .fetch_one(&pool)
+                    .await
+                    .map_err(|err| err.to_string())?;
+            super::supervisor_stop_run(&pool, &registries, cancel_run_id, Some(cancel_item))
+                .await?;
+            wait_status(cancel_item, "cancelled").await?;
+
+            // 3. Process stayed alive after cancel: next turn runs on the same process.
+            let after_cancel = create_item("ping", "AFTER_CANCEL").await?;
+            super::supervisor_start_agent(&pool, &registries, agent_id, Some(after_cancel))
+                .await?;
+            wait_status(after_cancel, "done").await?;
+            let spawn_count =
+                std_fs::read_to_string(directory.join("count")).map_err(|err| err.to_string())?;
+            assert_eq!(
+                spawn_count.trim(),
+                "1",
+                "session/cancel must keep the warm ACP process alive"
+            );
+
+            registries
+                .antigravity
+                .stop_idle_processes(&pool, "test done")
+                .await;
+            Ok(())
+        }
+        .await;
+        let _ = std_fs::remove_dir_all(&directory);
+        drop_test_schema(pool, database_path).await;
+        assert!(result.is_ok(), "{:?}", result.err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn antigravity_acp_pauses_on_auth_failure_and_retries_transient_network_drop() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let Some((pool, database_path)) = test_pool().await else {
+            return;
+        };
+        let directory = std::env::temp_dir().join(format!("lantor-agy-fault-{}", Uuid::new_v4()));
+        let result: Result<(), String> = async {
+            let bin = directory.join("bin");
+            std_fs::create_dir_all(&bin).map_err(|err| err.to_string())?;
+            // Mode controlled by `$dir/mode`: "auth" fails session/new with -32000;
+            // "network" fails session/prompt with a transient connection drop.
+            let script = r#"#!/bin/sh
+dir="$(dirname "$0")/.."
+mode=$(cat "$dir/mode" 2>/dev/null || echo auth)
+id=dddddddd-4444-4444-8444-444444444444
+while IFS= read -r line; do
+  req_id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$req_id,\"result\":{\"protocolVersion\":1}}"
+      ;;
+    *'"method":"session/new"'*)
+      if [ "$mode" = "auth" ]; then
+        printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$req_id,\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}}"
+      else
+        printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$req_id,\"result\":{\"sessionId\":\"$id\",\"configOptions\":[{\"id\":\"model\",\"currentValue\":\"gemini-4-carbon\"},{\"id\":\"thought_level\",\"currentValue\":\"medium\"}]}}"
+      fi
+      ;;
+    *'"method":"session/set_config_option"'*)
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$req_id,\"result\":{}}"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$req_id,\"error\":{\"code\":-32603,\"message\":\"API error: connection reset by peer\"}}"
+      ;;
+  esac
+done
+"#;
+            let agy = bin.join("agy");
+            std_fs::write(&agy, script).map_err(|err| err.to_string())?;
+            std_fs::set_permissions(&agy, std_fs::Permissions::from_mode(0o755))
+                .map_err(|err| err.to_string())?;
+
+            let _all = insert_test_channel(&pool, "all").await?;
+            let channel_id = insert_test_channel(&pool, "agy-fault").await?;
+            let agent_id = insert_test_agent(&pool, "agy-fault").await?;
+            sqlx::query(
+                r#"
+                update agents
+                set runtime = 'antigravity', model = 'gemini-4-carbon', reasoning_effort = 'medium',
+                    working_directory = $2, environment_variables = $3
+                where id = $1
+                "#,
+            )
+            .bind(agent_id)
+            .bind(directory.to_string_lossy().into_owned())
+            .bind(format!("PATH={}:/usr/bin:/bin", bin.display()))
+            .execute(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+            let registries = WarmRegistries::default();
+
+            // 1. Auth required during session/new keeps work item queued & pauses antigravity.
+            std_fs::write(directory.join("mode"), "auth").map_err(|err| err.to_string())?;
+            let auth_item: Uuid = sqlx::query_scalar(
+                "insert into agent_work_items (agent_id, channel_id, title, context, status) values ($1, $2, 'need auth', 'hi', 'queued') returning id",
+            )
+            .bind(agent_id)
+            .bind(channel_id)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+            super::supervisor_start_agent(&pool, &registries, agent_id, Some(auth_item)).await?;
+            let auth_item_status: String =
+                sqlx::query_scalar("select status from agent_work_items where id = $1")
+                    .bind(auth_item)
+                    .fetch_one(&pool)
+                    .await
+                    .map_err(|err| err.to_string())?;
+            assert_eq!(auth_item_status, "queued");
+            let provider_status: String = sqlx::query_scalar(
+                "select status from provider_auth_state where runtime = 'antigravity'",
+            )
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+            assert_eq!(provider_status, "needs_login");
+
+            // Clear auth state and test transient network drop during session/prompt.
+            sqlx::query("delete from provider_auth_state where runtime = 'antigravity'")
+                .execute(&pool)
+                .await
+                .map_err(|err| err.to_string())?;
+            std_fs::write(directory.join("mode"), "network").map_err(|err| err.to_string())?;
+            super::supervisor_start_agent(&pool, &registries, agent_id, Some(auth_item)).await?;
+            for _ in 0..200 {
+                let (status, retry_not_before): (String, Option<String>) = sqlx::query_as(
+                    "select status, retry_not_before from agent_work_items where id = $1",
+                )
+                .bind(auth_item)
+                .fetch_one(&pool)
+                .await
+                .map_err(|err| err.to_string())?;
+                if status == "queued" && retry_not_before.is_some() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            let (status, retry_not_before): (String, Option<String>) = sqlx::query_as(
+                "select status, retry_not_before from agent_work_items where id = $1",
+            )
+            .bind(auth_item)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+            assert_eq!(status, "queued");
+            assert!(
+                retry_not_before.is_some(),
+                "transient network error should schedule a backoff retry"
+            );
+
             registries
                 .antigravity
                 .stop_idle_processes(&pool, "test done")

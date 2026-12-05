@@ -1,21 +1,28 @@
-//! Google Antigravity's `agy` CLI as a warm runtime, through its headless
-//! stream-json mode.
+//! Google Antigravity's `agy` CLI as a warm runtime, through its Agent Client
+//! Protocol (`agy acp --stdio`) JSON-RPC server.
 //!
-//! One `agy` process per agent answers turn after turn in one conversation,
-//! and a respawn resumes it with `--conversation`. The protocol has no way to
-//! add input to a running turn or to interrupt one, so a follow-up waits for
-//! the turn to end and a stop ends the process. Lantor's standing prompt is
-//! the workspace's `GEMINI.md`, which `agy` loads on every start.
+//! One warm `agy acp` process per agent initializes once, resumes or creates an
+//! ACP session with Lantor's standing prompt injected via
+//! `_meta.antigravity.systemPrompt.append`, applies model and thinking level
+//! live via `session/set_config_option`, accepts mid-turn steering prompts on
+//! the same surface, cancels cleanly via `session/cancel` without killing the
+//! process, and reports exact per-turn usage plus 1M context window occupancy.
 
-use std::{process::Stdio, sync::Arc, time::Duration, time::Instant};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    env,
+    process::Stdio,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use serde_json::Value;
 use sqlx::{Row, SqlitePool};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader},
-    process::Command,
-    sync::Mutex as AsyncMutex,
-    time::sleep,
+    process::{ChildStdout, Command},
+    sync::{oneshot, Mutex as AsyncMutex},
+    time::{sleep, timeout},
 };
 use uuid::Uuid;
 
@@ -27,18 +34,19 @@ use crate::events::activity::{
 use crate::freshness::advance_agent_target_watermark_for_work_item;
 use crate::prompts::{
     antigravity_standing_prompt, build_antigravity_streaming_prompt, prepend_memory_context,
-    write_antigravity_instructions,
+    remove_managed_antigravity_instructions,
 };
+use crate::provider_auth::record_provider_auth_failure;
 use crate::run_log::append_run_log_buffered;
 use crate::runtime::{
     lifecycle::{
-        create_run_in_tx, fail_work_item_before_run, mark_agent_runtime_failed,
-        mark_run_running_in_tx, NewRun, WarmStartFailure,
+        create_run_in_tx, fail_work_item_before_run, idle_agent_waiting_for_login,
+        mark_agent_runtime_failed, mark_run_running_in_tx, NewRun, WarmStartFailure,
     },
     memory_context_update,
     process::{
         cleanup_failed_warm_start, configure_agent_context_tool_env, configure_agent_identity_env,
-        truncate_activity_detail, upsert_runtime_thread_id,
+        terminate_process_group, truncate_activity_detail, upsert_runtime_thread_id,
     },
     session_context::{forget_session_context, load_injected_memory, SurfaceDelivery},
     streaming::{
@@ -53,22 +61,37 @@ use crate::runtime::{
 use crate::ui_notifications::reconcile_work_item_change;
 use crate::usage::{record_turn_usage, RunUsage};
 
+mod interrupt;
 mod protocol;
+mod steer;
 mod turn;
 
+pub(crate) use interrupt::interrupt_warm_antigravity_run;
+pub(crate) use steer::steerable_antigravity_turn_surface;
+
 use protocol::{
-    agy_command_text, agy_init_conversation_id, agy_model_and_effort, agy_step_usage,
-    agy_stream_key, agy_surface_boundary_marker, agy_text_delta, agy_tool_started, agy_turn_result,
-    agy_user_input, agy_write_input, AGY_STREAM_ARGS,
+    acp_config_option_state, acp_has_config_options, acp_initialize_request, acp_is_auth_error,
+    acp_is_network_error, acp_message_text_delta, acp_prompt_request, acp_prompt_result,
+    acp_response_error, acp_response_id, acp_session_id, acp_session_new_request,
+    acp_session_resume_request, acp_set_config_option_request, acp_thought_delta,
+    acp_tool_call_failed, acp_tool_call_started, acp_unattended_server_request_response,
+    acp_usage_update_context_tokens, agy_command_text, agy_model_and_effort, agy_stream_key,
+    agy_surface_boundary_marker, agy_write_json, AGY_ACP_ARGS,
 };
-use turn::finish_warm_antigravity_turn;
+use steer::{settle_antigravity_steer_request, steer_warm_antigravity_turn_if_same_surface};
+use turn::{finish_warm_antigravity_turn, store_antigravity_context_tokens};
 
 pub(crate) const ANTIGRAVITY_RUNTIME: &str = "antigravity";
 const AGY_COMMAND: &str = "agy";
 const ANTIGRAVITY_IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const ANTIGRAVITY_IDLE_REAPER_INTERVAL: Duration = Duration::from_secs(30);
+const ACP_BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(30);
+const ACP_CONFIG_RPC_TIMEOUT: Duration = Duration::from_secs(15);
 
-pub(crate) struct AntigravityCli;
+/// An `agy acp --stdio` warm process bound to its active ACP session id.
+pub(crate) struct AntigravityCli {
+    pub(super) session_id: String,
+}
 
 pub(crate) type WarmAntigravityRegistry = WarmRegistry<AntigravityCli>;
 type WarmAntigravityRuntime = WarmRuntime<AntigravityCli>;
@@ -76,11 +99,11 @@ type WarmAntigravityRuntime = WarmRuntime<AntigravityCli>;
 impl WarmProvider for AntigravityCli {
     type State = WarmAntigravityState;
     const RUNTIME: &'static str = ANTIGRAVITY_RUNTIME;
-    const PROCESS_TITLE: &'static str = "Antigravity warm stream-json";
-    const PROCESS_NAME: &'static str = "agy stream-json";
+    const PROCESS_TITLE: &'static str = "Antigravity warm ACP";
+    const PROCESS_NAME: &'static str = "agy acp";
 
     fn session_thread_id(&self) -> Option<&str> {
-        None
+        Some(&self.session_id)
     }
 
     async fn finish_turn_after_exit(
@@ -93,19 +116,19 @@ impl WarmProvider for AntigravityCli {
     }
 }
 
+type PendingRpcResult = Result<Value, (i64, String)>;
+
 pub(crate) struct WarmAntigravityState {
     alive: bool,
     active: Option<AntigravityActiveTurn>,
-    conversation_id: Option<String>,
-    /// The conversation this process was started to resume, until `init`
-    /// confirms which one it runs: `agy` starts a new one, with only a
-    /// warning on stderr, when it no longer has the old one.
-    resuming_conversation_id: Option<String>,
-    /// The standing prompt could not be written to `GEMINI.md`, so the first
-    /// turn of a new conversation carries it instead.
-    standing_prompt_in_first_turn: bool,
+    next_request_id: i64,
+    pending_rpc: HashMap<i64, oneshot::Sender<PendingRpcResult>>,
+    applied_model: String,
+    applied_effort: String,
+    supports_thought_level: bool,
     last_surface: Option<AntigravitySurface>,
     injected_memory_context: Option<String>,
+    context_tokens: i64,
     last_activity: Instant,
 }
 
@@ -131,11 +154,17 @@ impl WarmState for WarmAntigravityState {
     }
 }
 
+pub(super) struct AntigravitySteerRequest {
+    pub(super) work_item_id: Uuid,
+    pub(super) run_id: Uuid,
+    pub(super) seen_seq: i64,
+}
+
 struct AntigravityActiveTurn {
     run_id: Uuid,
     started_at: Instant,
     // Bumped on every agy stdout line while this turn is active so the reaper
-    // can recover a wedged process that never emits a `result` event.
+    // can recover a wedged process that never returns a prompt response.
     last_event_at: Instant,
     first_delta_at: Option<Instant>,
     work_item_id: Option<Uuid>,
@@ -143,18 +172,28 @@ struct AntigravityActiveTurn {
     thread_root_id: Option<Uuid>,
     stream_key: String,
     pending_memory_context: Option<Option<String>>,
-    /// Highest surface message seq this turn's prompt delivers. The
-    /// conversation holds it once the turn succeeds.
+    /// Highest surface message seq this turn's prompt delivers. The session
+    /// holds it once the turn succeeds.
     surface_delivered_seq: Option<i64>,
+    /// In-flight `session/prompt` JSON-RPC request ids (primary prompt plus
+    /// any mid-turn steers). The turn finishes when the last one responds.
+    in_flight_prompts: VecDeque<i64>,
+    steers: HashMap<i64, AntigravitySteerRequest>,
+    seen_tool_call_ids: HashSet<String>,
     /// Everything streamed into the reply so far.
     streamed_text: String,
-    /// The `agent_response` step the reply's last text came from.
-    text_step: Option<i64>,
-    /// Text of the current step, not yet followed by a tool call.
+    /// Text emitted since the most recent tool call or steer boundary.
     step_text: String,
-    /// Text was written before a tool call, so the reply holds progress notes
-    /// that the turn's final answer replaces.
+    /// Text was written before a tool call or steer boundary, so the final
+    /// post-tool text block replaces interim progress notes in the reply.
     has_interim_text: bool,
+    awaiting_new_text_block: bool,
+    thought_logged_for_step: bool,
+    interrupt_requested: bool,
+    cancelled_by_provider: bool,
+    auth_required: bool,
+    network_failure: bool,
+    last_error: Option<String>,
     usage: RunUsage,
     context_tokens: i64,
 }
@@ -174,36 +213,71 @@ struct AntigravityRuntimeConfig<'a> {
     environment_variables: &'a str,
 }
 
-async fn get_or_spawn_warm_antigravity_runtime(
-    pool: &SqlitePool,
-    registry: &WarmAntigravityRegistry,
-    agent_id: Uuid,
-    config: AntigravityRuntimeConfig<'_>,
-) -> CommandResult<Arc<WarmAntigravityRuntime>> {
-    registry
-        .get_or_spawn(pool, agent_id, config.environment_variables, || {
-            spawn_warm_antigravity_runtime(pool, registry.clone(), agent_id, config)
-        })
-        .await
+enum SpawnAntigravityError {
+    AuthRequired(String),
+    Other(String),
+}
+
+struct AcpBootstrapIo<'a> {
+    reader: &'a mut BufReader<ChildStdout>,
+    stdin: &'a mut tokio::process::ChildStdin,
+    next_request_id: &'a mut i64,
+    context_tokens: &'a mut i64,
+}
+
+struct AcpHandshakeOutcome {
+    session_id: String,
+    resumed: bool,
+    applied_model: String,
+    applied_effort: String,
+    supports_thought_level: bool,
+    lost_conversation: Option<String>,
+}
+
+fn effective_antigravity_cwd(working_directory: &str) -> CommandResult<String> {
+    let trimmed = working_directory.trim();
+    if trimmed.is_empty() {
+        Ok(env::current_dir()
+            .map_err(to_string)?
+            .to_string_lossy()
+            .into_owned())
+    } else {
+        Ok(trimmed.to_owned())
+    }
+}
+
+/// Returns only prose lines from a text chunk, omitting standalone
+/// `LANTOR_EVENT` control lines so control JSON is never echoed as a thinking
+/// activity note.
+fn non_control_prose(text: &str) -> String {
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with("LANTOR_EVENT "))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The conversation an earlier process left, unless that process never got
 /// past its `pid:` placeholder.
-async fn stored_conversation_id(
+async fn stored_conversation(
     pool: &SqlitePool,
     agent_id: Uuid,
-) -> CommandResult<Option<String>> {
-    let stored: Option<String> = sqlx::query_scalar(
-        "select provider_thread_id from runtime_sessions where agent_id = $1 and runtime = $2",
+) -> CommandResult<Option<(String, i64)>> {
+    let row = sqlx::query(
+        "select provider_thread_id, context_tokens from runtime_sessions where agent_id = $1 and runtime = $2",
     )
     .bind(agent_id)
     .bind(ANTIGRAVITY_RUNTIME)
     .fetch_optional(pool)
     .await
     .map_err(to_string)?;
-    Ok(stored
-        .map(|id| id.trim().to_owned())
-        .filter(|id| Uuid::parse_str(id).is_ok()))
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let stored = row.get::<String, _>("provider_thread_id").trim().to_owned();
+    if Uuid::parse_str(&stored).is_err() {
+        return Ok(None);
+    }
+    Ok(Some((stored, row.get::<i64, _>("context_tokens").max(0))))
 }
 
 /// The surface the agent's most recent finished run answered, so a resumed
@@ -232,52 +306,176 @@ async fn last_antigravity_surface(
     }))
 }
 
+/// Reads stdout lines during bootstrap until the JSON-RPC response matching
+/// `expected_id` arrives, ignoring notifications and answering unexpected
+/// server requests so handshake never stalls.
+async fn read_bootstrap_rpc_response(
+    reader: &mut BufReader<ChildStdout>,
+    stdin: &mut tokio::process::ChildStdin,
+    expected_id: i64,
+    context_tokens: &mut i64,
+) -> Result<Value, String> {
+    let future = async {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let read = reader.read_line(&mut line).await.map_err(to_string)?;
+            if read == 0 {
+                return Err(format!(
+                    "agy acp exited during handshake waiting for response id={expected_id}"
+                ));
+            }
+            let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
+                continue;
+            };
+            if let Some(reply) = acp_unattended_server_request_response(&value) {
+                let _ = agy_write_json(stdin, reply).await;
+                continue;
+            }
+            if let Some(used) = acp_usage_update_context_tokens(&value) {
+                *context_tokens = used;
+            }
+            if acp_response_id(&value) == Some(expected_id) {
+                return Ok(value);
+            }
+        }
+    };
+    timeout(ACP_BOOTSTRAP_TIMEOUT, future)
+        .await
+        .map_err(|_| format!("agy acp timed out waiting for handshake response id={expected_id}"))?
+}
+
+async fn apply_bootstrap_config(
+    io: &mut AcpBootstrapIo<'_>,
+    session_id: &str,
+    session_response: &Value,
+    desired_model: &str,
+    desired_effort: &str,
+) -> Result<(String, String, bool), SpawnAntigravityError> {
+    let mut latest = session_response.clone();
+    let mut applied_model = acp_config_option_state(&latest, "model")
+        .flatten()
+        .unwrap_or_default()
+        .to_owned();
+    if !desired_model.is_empty() && desired_model != applied_model {
+        let id = *io.next_request_id;
+        *io.next_request_id += 1;
+        agy_write_json(
+            io.stdin,
+            acp_set_config_option_request(id, session_id, "model", desired_model),
+        )
+        .await
+        .map_err(SpawnAntigravityError::Other)?;
+        let resp = read_bootstrap_rpc_response(io.reader, io.stdin, id, io.context_tokens)
+            .await
+            .map_err(SpawnAntigravityError::Other)?;
+        if let Some((code, msg)) = acp_response_error(&resp) {
+            if acp_is_auth_error(code, &msg) {
+                return Err(SpawnAntigravityError::AuthRequired(msg));
+            }
+            return Err(SpawnAntigravityError::Other(format!(
+                "agy acp rejected model {desired_model}: {msg}"
+            )));
+        }
+        latest = resp;
+        applied_model = desired_model.to_owned();
+    }
+
+    let has_config_options = acp_has_config_options(&latest);
+    let thought_option = acp_config_option_state(&latest, "thought_level");
+    let supports_thought_level = !has_config_options || thought_option.is_some();
+    let mut applied_effort = thought_option.flatten().unwrap_or_default().to_owned();
+    if !desired_effort.is_empty() && supports_thought_level && desired_effort != applied_effort {
+        let id = *io.next_request_id;
+        *io.next_request_id += 1;
+        agy_write_json(
+            io.stdin,
+            acp_set_config_option_request(id, session_id, "thought_level", desired_effort),
+        )
+        .await
+        .map_err(SpawnAntigravityError::Other)?;
+        let resp = read_bootstrap_rpc_response(io.reader, io.stdin, id, io.context_tokens)
+            .await
+            .map_err(SpawnAntigravityError::Other)?;
+        if let Some((code, msg)) = acp_response_error(&resp) {
+            if acp_is_auth_error(code, &msg) {
+                return Err(SpawnAntigravityError::AuthRequired(msg));
+            }
+            return Err(SpawnAntigravityError::Other(format!(
+                "agy acp rejected thought_level {desired_effort}: {msg}"
+            )));
+        }
+        applied_effort = desired_effort.to_owned();
+    }
+    Ok((applied_model, applied_effort, supports_thought_level))
+}
+
+async fn get_or_spawn_warm_antigravity_runtime(
+    pool: &SqlitePool,
+    registry: &WarmAntigravityRegistry,
+    agent_id: Uuid,
+    config: AntigravityRuntimeConfig<'_>,
+) -> Result<Arc<WarmAntigravityRuntime>, SpawnAntigravityError> {
+    let auth_error: Arc<AsyncMutex<Option<String>>> = Arc::new(AsyncMutex::new(None));
+    let auth_error_slot = auth_error.clone();
+    let result = registry
+        .get_or_spawn(
+            pool,
+            agent_id,
+            config.environment_variables,
+            || async move {
+                match spawn_warm_antigravity_runtime(pool, registry.clone(), agent_id, config).await
+                {
+                    Ok(runtime) => Ok(runtime),
+                    Err(SpawnAntigravityError::AuthRequired(detail)) => {
+                        *auth_error_slot.lock().await = Some(detail.clone());
+                        Err(detail)
+                    }
+                    Err(SpawnAntigravityError::Other(err)) => Err(err),
+                }
+            },
+        )
+        .await;
+    match result {
+        Ok(runtime) => Ok(runtime),
+        Err(err) => {
+            if let Some(auth_detail) = auth_error.lock().await.take() {
+                Err(SpawnAntigravityError::AuthRequired(auth_detail))
+            } else {
+                Err(SpawnAntigravityError::Other(err))
+            }
+        }
+    }
+}
+
 async fn spawn_warm_antigravity_runtime(
     pool: &SqlitePool,
     registry: WarmAntigravityRegistry,
     agent_id: Uuid,
     config: AntigravityRuntimeConfig<'_>,
-) -> CommandResult<Arc<WarmAntigravityRuntime>> {
-    // Read before this spawn overwrites the stored id with a pid placeholder.
-    let conversation_id = stored_conversation_id(pool, agent_id).await?;
-    let standing_prompt_in_file =
-        match write_antigravity_instructions(config.working_directory, config.handle) {
-            Ok(written) => written,
-            Err(err) => {
-                record_agent_activity(
-                    pool,
-                    Some(agent_id),
-                    None,
-                    "warning",
-                    "Could not write GEMINI.md",
-                    format!("{err}; the standing prompt goes into the first turn instead"),
-                )
-                .await?;
-                false
-            }
-        };
+) -> Result<Arc<WarmAntigravityRuntime>, SpawnAntigravityError> {
+    // Clean up any legacy Lantor-generated GEMINI.md now that ACP injects the
+    // standing prompt via `_meta.antigravity.systemPrompt.append`.
+    let _ = remove_managed_antigravity_instructions(config.working_directory);
+
+    let cwd = effective_antigravity_cwd(config.working_directory)
+        .map_err(SpawnAntigravityError::Other)?;
+    let stored = stored_conversation(pool, agent_id)
+        .await
+        .map_err(SpawnAntigravityError::Other)?;
+    let standing_prompt = antigravity_standing_prompt(config.handle);
+    let (desired_model, desired_effort) =
+        agy_model_and_effort(config.model, config.reasoning_effort);
 
     let mut command = Command::new(AGY_COMMAND);
-    command.args(AGY_STREAM_ARGS);
-    let (model, effort) = agy_model_and_effort(config.model, config.reasoning_effort);
-    if !model.is_empty() {
-        command.arg("--model").arg(&model);
-    }
-    if !effort.is_empty() {
-        command.arg("--effort").arg(&effort);
-    }
-    if let Some(conversation_id) = &conversation_id {
-        command.arg("--conversation").arg(conversation_id);
-    }
-    command.arg("-p=");
-    apply_agent_environment_variables(&mut command, config.environment_variables)?;
+    command.args(AGY_ACP_ARGS);
+    apply_agent_environment_variables(&mut command, config.environment_variables)
+        .map_err(SpawnAntigravityError::Other)?;
     configure_agent_identity_env(&mut command, agent_id, config.handle);
     configure_agent_context_tool_env(&mut command);
     #[cfg(unix)]
     command.process_group(0);
-    if !config.working_directory.is_empty() {
-        command.current_dir(config.working_directory);
-    }
+    command.current_dir(&cwd);
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -286,91 +484,279 @@ async fn spawn_warm_antigravity_runtime(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(err) => {
-            mark_agent_runtime_failed(pool, agent_id).await?;
-            record_agent_activity(
+            let _ = mark_agent_runtime_failed(pool, agent_id).await;
+            let _ = record_agent_activity(
                 pool,
                 Some(agent_id),
                 None,
                 "run_error",
-                "Antigravity warm stream-json failed to start",
+                "Antigravity warm ACP failed to start",
                 err.to_string(),
             )
-            .await?;
-            return Err(err.to_string());
+            .await;
+            return Err(SpawnAntigravityError::Other(err.to_string()));
         }
     };
     let pid = child.id().map(|id| id as i32);
-    let Some(stdin) = child.stdin.take() else {
-        return Err("agy stream-json stdin unavailable".to_owned());
+    let Some(mut stdin) = child.stdin.take() else {
+        if let Some(pid) = pid {
+            let _ = terminate_process_group(pid).await;
+        }
+        return Err(SpawnAntigravityError::Other(
+            "agy acp stdin unavailable".to_owned(),
+        ));
     };
     let Some(stdout) = child.stdout.take() else {
-        return Err("agy stream-json stdout unavailable".to_owned());
+        if let Some(pid) = pid {
+            let _ = terminate_process_group(pid).await;
+        }
+        return Err(SpawnAntigravityError::Other(
+            "agy acp stdout unavailable".to_owned(),
+        ));
     };
     let stderr = child.stderr.take();
+    let mut reader = BufReader::new(stdout);
+    let mut next_request_id = 1_i64;
+    let mut context_tokens = stored.as_ref().map_or(0, |(_, tokens)| *tokens);
 
-    // A resumed conversation still holds the memory snapshot an earlier
-    // process gave it.
-    let injected_memory_context = match &conversation_id {
-        Some(id) => load_injected_memory(pool, agent_id, ANTIGRAVITY_RUNTIME, id).await?,
-        None => None,
+    let handshake_result: Result<AcpHandshakeOutcome, SpawnAntigravityError> = async {
+        // 1. initialize
+        let init_id = next_request_id;
+        next_request_id += 1;
+        agy_write_json(&mut stdin, acp_initialize_request(init_id))
+            .await
+            .map_err(SpawnAntigravityError::Other)?;
+        let init_resp =
+            read_bootstrap_rpc_response(&mut reader, &mut stdin, init_id, &mut context_tokens)
+                .await
+                .map_err(SpawnAntigravityError::Other)?;
+        if let Some((code, msg)) = acp_response_error(&init_resp) {
+            if acp_is_auth_error(code, &msg) {
+                return Err(SpawnAntigravityError::AuthRequired(msg));
+            }
+            return Err(SpawnAntigravityError::Other(format!(
+                "agy acp initialize failed: {msg}"
+            )));
+        }
+
+        // 2. session/resume (when we have a stored conversation) or session/new
+        let mut resumed = false;
+        let mut lost_conversation: Option<String> = None;
+        let mut session_response: Option<Value> = None;
+        let mut session_id: Option<String> = None;
+
+        if let Some((stored_id, _)) = &stored {
+            let resume_id = next_request_id;
+            next_request_id += 1;
+            agy_write_json(
+                &mut stdin,
+                acp_session_resume_request(resume_id, stored_id, &cwd, &standing_prompt),
+            )
+            .await
+            .map_err(SpawnAntigravityError::Other)?;
+            let resp = read_bootstrap_rpc_response(
+                &mut reader,
+                &mut stdin,
+                resume_id,
+                &mut context_tokens,
+            )
+            .await
+            .map_err(SpawnAntigravityError::Other)?;
+            if let Some((code, msg)) = acp_response_error(&resp) {
+                if acp_is_auth_error(code, &msg) {
+                    return Err(SpawnAntigravityError::AuthRequired(msg));
+                }
+                lost_conversation = Some(stored_id.clone());
+                context_tokens = 0;
+            } else {
+                let confirmed = acp_session_id(&resp).unwrap_or(stored_id).to_owned();
+                if confirmed == *stored_id {
+                    resumed = true;
+                } else {
+                    lost_conversation = Some(stored_id.clone());
+                    context_tokens = 0;
+                }
+                session_id = Some(confirmed);
+                session_response = Some(resp);
+            }
+        }
+
+        if session_id.is_none() {
+            let new_id = next_request_id;
+            next_request_id += 1;
+            agy_write_json(
+                &mut stdin,
+                acp_session_new_request(new_id, &cwd, &standing_prompt),
+            )
+            .await
+            .map_err(SpawnAntigravityError::Other)?;
+            let resp =
+                read_bootstrap_rpc_response(&mut reader, &mut stdin, new_id, &mut context_tokens)
+                    .await
+                    .map_err(SpawnAntigravityError::Other)?;
+            if let Some((code, msg)) = acp_response_error(&resp) {
+                if acp_is_auth_error(code, &msg) {
+                    return Err(SpawnAntigravityError::AuthRequired(msg));
+                }
+                return Err(SpawnAntigravityError::Other(format!(
+                    "agy acp session/new failed: {msg}"
+                )));
+            }
+            let created_id = acp_session_id(&resp)
+                .ok_or_else(|| {
+                    SpawnAntigravityError::Other(
+                        "agy acp session/new response missing sessionId".to_owned(),
+                    )
+                })?
+                .to_owned();
+            session_id = Some(created_id);
+            session_response = Some(resp);
+        }
+
+        let session_id = session_id.expect("session_id resolved");
+        let session_response = session_response.expect("session_response resolved");
+
+        // 3. Apply model & thinking level before the first turn.
+        let mut bootstrap_io = AcpBootstrapIo {
+            reader: &mut reader,
+            stdin: &mut stdin,
+            next_request_id: &mut next_request_id,
+            context_tokens: &mut context_tokens,
+        };
+        let (applied_model, applied_effort, supports_thought_level) = apply_bootstrap_config(
+            &mut bootstrap_io,
+            &session_id,
+            &session_response,
+            &desired_model,
+            &desired_effort,
+        )
+        .await?;
+
+        Ok(AcpHandshakeOutcome {
+            session_id,
+            resumed,
+            applied_model,
+            applied_effort,
+            supports_thought_level,
+            lost_conversation,
+        })
+    }
+    .await;
+
+    let AcpHandshakeOutcome {
+        session_id,
+        resumed,
+        applied_model,
+        applied_effort,
+        supports_thought_level,
+        lost_conversation,
+    } = match handshake_result {
+        Ok(result) => result,
+        Err(err) => {
+            if let Some(pid) = pid {
+                let _ = terminate_process_group(pid).await;
+            }
+            if let SpawnAntigravityError::Other(ref detail) = err {
+                let _ = mark_agent_runtime_failed(pool, agent_id).await;
+                let _ = record_agent_activity(
+                    pool,
+                    Some(agent_id),
+                    None,
+                    "run_error",
+                    "Antigravity warm ACP failed to start",
+                    detail.clone(),
+                )
+                .await;
+            }
+            return Err(err);
+        }
     };
-    let last_surface = match &conversation_id {
-        Some(_) => last_antigravity_surface(pool, agent_id).await?,
-        None => None,
+
+    if let Some(lost) = lost_conversation {
+        forget_session_context(pool, agent_id, ANTIGRAVITY_RUNTIME)
+            .await
+            .map_err(SpawnAntigravityError::Other)?;
+        record_agent_activity(
+            pool,
+            Some(agent_id),
+            None,
+            "warning",
+            "Started a new Antigravity conversation",
+            format!("agy no longer has conversation {lost}; now {session_id}"),
+        )
+        .await
+        .map_err(SpawnAntigravityError::Other)?;
+    }
+
+    let injected_memory_context = if resumed {
+        load_injected_memory(pool, agent_id, ANTIGRAVITY_RUNTIME, &session_id)
+            .await
+            .map_err(SpawnAntigravityError::Other)?
+    } else {
+        None
     };
+    let last_surface = if resumed {
+        last_antigravity_surface(pool, agent_id)
+            .await
+            .map_err(SpawnAntigravityError::Other)?
+    } else {
+        None
+    };
+
     let runtime = Arc::new(WarmAntigravityRuntime {
         stdin: AsyncMutex::new(stdin),
         state: AsyncMutex::new(WarmAntigravityState {
             alive: true,
             active: None,
-            conversation_id: conversation_id.clone(),
-            resuming_conversation_id: conversation_id.clone(),
-            standing_prompt_in_first_turn: !standing_prompt_in_file && conversation_id.is_none(),
+            next_request_id,
+            pending_rpc: HashMap::new(),
+            applied_model,
+            applied_effort,
+            supports_thought_level,
             last_surface,
             injected_memory_context,
+            context_tokens,
             last_activity: Instant::now(),
         }),
         pid,
         environment_variables: config.environment_variables.to_owned(),
-        provider: AntigravityCli,
+        provider: AntigravityCli {
+            session_id: session_id.clone(),
+        },
     });
 
-    let provider_thread_id = conversation_id.clone().unwrap_or_else(|| {
-        pid.map(|pid| format!("pid:{pid}"))
-            .unwrap_or_else(|| "warming".to_owned())
-    });
-    upsert_runtime_thread_id(
-        pool,
-        agent_id,
-        ANTIGRAVITY_RUNTIME,
-        &provider_thread_id,
-        "idle",
-    )
-    .await?;
+    upsert_runtime_thread_id(pool, agent_id, ANTIGRAVITY_RUNTIME, &session_id, "idle")
+        .await
+        .map_err(SpawnAntigravityError::Other)?;
+    store_antigravity_context_tokens(pool, agent_id, context_tokens)
+        .await
+        .map_err(SpawnAntigravityError::Other)?;
     record_agent_activity(
         pool,
         Some(agent_id),
         None,
         "run",
-        "Antigravity warm stream-json ready",
+        "Antigravity warm ACP ready",
         format!(
             "{}, {}",
             pid.map(|pid| format!("pid={pid}"))
                 .unwrap_or_else(|| "pid unavailable".to_owned()),
-            conversation_id
-                .as_deref()
-                .map(|id| format!("resumed conversation {id}"))
-                .unwrap_or_else(|| "new conversation".to_owned())
+            if resumed {
+                format!("resumed conversation {session_id}")
+            } else {
+                format!("new conversation {session_id}")
+            }
         ),
     )
-    .await?;
+    .await
+    .map_err(SpawnAntigravityError::Other)?;
 
     tokio::spawn(antigravity_stdout_reader(
         pool.clone(),
         registry.clone(),
         agent_id,
         runtime.clone(),
-        stdout,
+        reader,
     ));
     if let Some(stderr) = stderr {
         tokio::spawn(warm_stderr_reader(
@@ -396,6 +782,123 @@ async fn spawn_warm_antigravity_runtime(
     Ok(runtime)
 }
 
+async fn send_live_acp_rpc(
+    runtime: &Arc<WarmAntigravityRuntime>,
+    build_request: impl FnOnce(i64) -> Value,
+) -> Result<Value, String> {
+    let (request_id, rx) = {
+        let mut state = runtime.state.lock().await;
+        if !state.alive {
+            return Err("Antigravity warm ACP runtime is not alive".to_owned());
+        }
+        let id = state.next_request_id;
+        state.next_request_id += 1;
+        let (tx, rx) = oneshot::channel();
+        state.pending_rpc.insert(id, tx);
+        state.last_activity = Instant::now();
+        (id, rx)
+    };
+    let request = build_request(request_id);
+    let write_res = {
+        let mut stdin = runtime.stdin.lock().await;
+        agy_write_json(&mut stdin, request).await
+    };
+    if let Err(err) = write_res {
+        runtime.state.lock().await.pending_rpc.remove(&request_id);
+        return Err(err);
+    }
+    match timeout(ACP_CONFIG_RPC_TIMEOUT, rx).await {
+        Ok(Ok(Ok(value))) => Ok(value),
+        Ok(Ok(Err((_, msg)))) => Err(msg),
+        Ok(Err(_)) => Err("agy acp exited before answering config update".to_owned()),
+        Err(_) => {
+            runtime.state.lock().await.pending_rpc.remove(&request_id);
+            Err(format!(
+                "agy acp timed out waiting for config response id={request_id}"
+            ))
+        }
+    }
+}
+
+/// Applies model and thinking level changes live on an idle warm ACP session
+/// without restarting the process.
+async fn apply_live_config_if_changed(
+    pool: &SqlitePool,
+    agent_id: Uuid,
+    runtime: &Arc<WarmAntigravityRuntime>,
+    desired_model: &str,
+    desired_effort: &str,
+) -> CommandResult<()> {
+    let (need_model, mut supports_thought_level, mut applied_effort) = {
+        let state = runtime.state.lock().await;
+        if state.active.is_some() {
+            return Ok(());
+        }
+        (
+            !desired_model.is_empty() && desired_model != state.applied_model,
+            state.supports_thought_level,
+            state.applied_effort.clone(),
+        )
+    };
+    let session_id = runtime.provider.session_id.clone();
+    if need_model {
+        match send_live_acp_rpc(runtime, |id| {
+            acp_set_config_option_request(id, &session_id, "model", desired_model)
+        })
+        .await
+        {
+            Ok(resp) => {
+                let has_options = acp_has_config_options(&resp);
+                let thought_option = acp_config_option_state(&resp, "thought_level");
+                supports_thought_level = !has_options || thought_option.is_some();
+                applied_effort = thought_option.flatten().unwrap_or_default().to_owned();
+                let mut state = runtime.state.lock().await;
+                state.applied_model = desired_model.to_owned();
+                state.supports_thought_level = supports_thought_level;
+                state.applied_effort = applied_effort.clone();
+            }
+            Err(err) => {
+                record_agent_activity(
+                    pool,
+                    Some(agent_id),
+                    None,
+                    "warning",
+                    "Could not switch Antigravity model live",
+                    err,
+                )
+                .await?;
+                return Ok(());
+            }
+        }
+    }
+    let need_effort =
+        !desired_effort.is_empty() && supports_thought_level && desired_effort != applied_effort;
+    if need_effort {
+        match send_live_acp_rpc(runtime, |id| {
+            acp_set_config_option_request(id, &session_id, "thought_level", desired_effort)
+        })
+        .await
+        {
+            Ok(_) => {
+                let mut state = runtime.state.lock().await;
+                state.applied_effort = desired_effort.to_owned();
+            }
+            Err(err) => {
+                record_agent_activity(
+                    pool,
+                    Some(agent_id),
+                    None,
+                    "warning",
+                    "Could not switch Antigravity thinking level live",
+                    err,
+                )
+                .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn supervisor_start_antigravity_streaming_agent(
     pool: &SqlitePool,
@@ -415,7 +918,30 @@ pub(crate) async fn supervisor_start_antigravity_streaming_agent(
     let prompt = build_antigravity_streaming_prompt(&work_item_prompt);
     let model = model.trim().to_owned();
     let reasoning_effort = reasoning_effort.trim().to_owned();
+    let (desired_model, desired_effort) = agy_model_and_effort(&model, &reasoning_effort);
     let command_text = agy_command_text(&model, &reasoning_effort);
+
+    let (channel_id, thread_root_id) = match work_item_id {
+        Some(work_item_id) => {
+            let row = sqlx::query(
+                "select channel_id, thread_root_id from agent_work_items where id = $1 and agent_id = $2",
+            )
+            .bind(work_item_id)
+            .bind(agent_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(to_string)?;
+            match row {
+                Some(row) => (
+                    row.get::<Option<Uuid>, _>("channel_id"),
+                    row.get::<Option<Uuid>, _>("thread_root_id"),
+                ),
+                None => (None, None),
+            }
+        }
+        None => (None, None),
+    };
+
     let runtime = match get_or_spawn_warm_antigravity_runtime(
         pool,
         registry,
@@ -431,7 +957,23 @@ pub(crate) async fn supervisor_start_antigravity_streaming_agent(
     .await
     {
         Ok(runtime) => runtime,
-        Err(err) => {
+        Err(SpawnAntigravityError::AuthRequired(detail)) => {
+            // Keep the work item queued, pause Antigravity dispatch, and raise
+            // a single system login card.
+            idle_agent_waiting_for_login(pool, agent_id).await?;
+            record_agent_activity(
+                pool,
+                Some(agent_id),
+                None,
+                "run_error",
+                "Login required",
+                detail.clone(),
+            )
+            .await?;
+            record_provider_auth_failure(pool, ANTIGRAVITY_RUNTIME, channel_id, &detail).await?;
+            return Ok(());
+        }
+        Err(SpawnAntigravityError::Other(err)) => {
             if let Some(work_item_id) = work_item_id {
                 fail_work_item_before_run(pool, work_item_id, "work_item_failed").await?;
                 reconcile_work_item_change(pool, work_item_id, "work_item_failed").await?;
@@ -443,12 +985,24 @@ pub(crate) async fn supervisor_start_antigravity_streaming_agent(
     {
         let state = runtime.state.lock().await;
         if !state.alive {
-            return Err("Antigravity warm runtime is not alive".to_owned());
+            return Err("Antigravity warm ACP runtime is not alive".to_owned());
         }
         if state.active.is_some() {
-            // agy takes a new prompt only after the turn's result; the request
-            // stays queued and starts once the agent is idle.
             drop(state);
+            if let Some(work_item_id) = work_item_id {
+                if steer_warm_antigravity_turn_if_same_surface(
+                    pool,
+                    agent_id,
+                    &runtime,
+                    work_item_id,
+                    &prompt,
+                    rendered_context_max_seq,
+                )
+                .await?
+                {
+                    return Ok(());
+                }
+            }
             record_agent_activity_throttled(
                 pool,
                 Some(agent_id),
@@ -464,44 +1018,25 @@ pub(crate) async fn supervisor_start_antigravity_streaming_agent(
         }
     }
 
-    let (channel_id, thread_root_id) = match work_item_id {
-        Some(work_item_id) => {
-            let row = sqlx::query(
-                "select channel_id, thread_root_id from agent_work_items where id = $1 and agent_id = $2",
-            )
-            .bind(work_item_id)
-            .bind(agent_id)
-            .fetch_one(pool)
-            .await
-            .map_err(to_string)?;
-            (
-                row.get::<Option<Uuid>, _>("channel_id"),
-                row.get::<Option<Uuid>, _>("thread_root_id"),
-            )
-        }
-        None => (None, None),
-    };
+    // Apply model / thinking level changes live before starting the turn.
+    apply_live_config_if_changed(pool, agent_id, &runtime, &desired_model, &desired_effort).await?;
+
     let current_surface = AntigravitySurface {
         channel_id,
         thread_root_id,
     };
-    let (surface_boundary, memory_update, conversation_id, standing_prompt) = {
-        let mut state = runtime.state.lock().await;
-        let standing_prompt = std::mem::take(&mut state.standing_prompt_in_first_turn)
-            .then(|| antigravity_standing_prompt(&handle));
+    let (surface_boundary, memory_update) = {
+        let state = runtime.state.lock().await;
         (
             agy_surface_boundary_marker(state.last_surface, current_surface).unwrap_or_default(),
             memory_context_update(
                 state.injected_memory_context.as_deref(),
                 memory_context.as_deref(),
             ),
-            state.conversation_id.clone(),
-            standing_prompt,
         )
     };
-    // The conversation this process resumed may already hold the surface's
-    // earlier messages; only that conversation gets the prompt without them.
-    let prompt = match surface_delivery.delta_prompt_for(conversation_id.as_deref()) {
+    let session_id = runtime.provider.session_id.as_str();
+    let prompt = match surface_delivery.delta_prompt_for(Some(session_id)) {
         Some(delta_prompt) => build_antigravity_streaming_prompt(delta_prompt),
         None => prompt,
     };
@@ -514,10 +1049,6 @@ pub(crate) async fn supervisor_start_antigravity_streaming_agent(
             Some(next_memory_context),
         ),
         None => (prompt.clone(), None),
-    };
-    let turn_prompt = match standing_prompt {
-        Some(standing_prompt) => format!("{standing_prompt}\n\n{turn_prompt}"),
-        None => turn_prompt,
     };
 
     let initial_log =
@@ -556,8 +1087,8 @@ pub(crate) async fn supervisor_start_antigravity_streaming_agent(
         "Started working",
         runtime
             .pid
-            .map(|pid| format!("pid={pid}"))
-            .unwrap_or_else(|| "pid unavailable".to_owned()),
+            .map(|pid| format!("pid={pid}, session_id={session_id}"))
+            .unwrap_or_else(|| format!("session_id={session_id}")),
     )
     .await?;
 
@@ -580,16 +1111,22 @@ pub(crate) async fn supervisor_start_antigravity_streaming_agent(
             return Err(err);
         }
     }
+
     const BUSY_BEFORE_TURN_START: &str = "Antigravity warm runtime became busy before turn start";
-    let occupied = {
+    let request_id_result = {
         let mut state = runtime.state.lock().await;
         if !state.alive {
             Err("Antigravity warm runtime exited before turn start".to_owned())
         } else if state.active.is_some() {
             Err(BUSY_BEFORE_TURN_START.to_owned())
         } else {
+            let request_id = state.next_request_id;
+            state.next_request_id += 1;
             let now = Instant::now();
             state.last_activity = now;
+            let initial_context_tokens = state.context_tokens;
+            let mut in_flight_prompts = VecDeque::new();
+            in_flight_prompts.push_back(request_id);
             state.active = Some(AntigravityActiveTurn {
                 run_id,
                 started_at: now,
@@ -601,37 +1138,53 @@ pub(crate) async fn supervisor_start_antigravity_streaming_agent(
                 stream_key,
                 pending_memory_context: next_injected_memory_context,
                 surface_delivered_seq,
+                in_flight_prompts,
+                steers: HashMap::new(),
+                seen_tool_call_ids: HashSet::new(),
                 streamed_text: String::new(),
-                text_step: None,
                 step_text: String::new(),
                 has_interim_text: false,
+                awaiting_new_text_block: false,
+                thought_logged_for_step: false,
+                interrupt_requested: false,
+                cancelled_by_provider: false,
+                auth_required: false,
+                network_failure: false,
+                last_error: None,
                 usage: RunUsage::default(),
-                context_tokens: 0,
+                context_tokens: initial_context_tokens,
             });
-            Ok(())
+            Ok(request_id)
         }
     };
-    if let Err(err) = occupied {
-        cleanup_failed_warm_start(
-            pool,
-            ANTIGRAVITY_RUNTIME,
-            agent_id,
-            run_id,
-            work_item_id,
-            &err,
-            if err == BUSY_BEFORE_TURN_START {
-                WarmStartFailure::RuntimeBusy
-            } else {
-                WarmStartFailure::Transient
-            },
-        )
-        .await?;
-        return Err(err);
-    }
+    let request_id = match request_id_result {
+        Ok(id) => id,
+        Err(err) => {
+            cleanup_failed_warm_start(
+                pool,
+                ANTIGRAVITY_RUNTIME,
+                agent_id,
+                run_id,
+                work_item_id,
+                &err,
+                if err == BUSY_BEFORE_TURN_START {
+                    WarmStartFailure::RuntimeBusy
+                } else {
+                    WarmStartFailure::Transient
+                },
+            )
+            .await?;
+            return Err(err);
+        }
+    };
 
     let written = {
         let mut stdin = runtime.stdin.lock().await;
-        agy_write_input(&mut stdin, agy_user_input(&turn_prompt)).await
+        agy_write_json(
+            &mut stdin,
+            acp_prompt_request(request_id, session_id, &turn_prompt),
+        )
+        .await
     };
     if let Err(err) = written {
         finish_warm_antigravity_turn(pool, agent_id, &runtime, false, Some(err.clone())).await?;
@@ -654,11 +1207,11 @@ async fn antigravity_stdout_reader<R>(
     registry: WarmAntigravityRegistry,
     agent_id: Uuid,
     runtime: Arc<WarmAntigravityRuntime>,
-    stream: R,
+    reader: BufReader<R>,
 ) where
     R: AsyncRead + Unpin,
 {
-    let mut lines = BufReader::new(stream).lines();
+    let mut lines = reader.lines();
     loop {
         match lines.next_line().await {
             Ok(Some(line)) => {
@@ -670,7 +1223,7 @@ async fn antigravity_stdout_reader<R>(
                         Some(agent_id),
                         None,
                         "run_error",
-                        "Antigravity stream event failed",
+                        "Antigravity ACP event failed",
                         err,
                     )
                     .await;
@@ -691,7 +1244,11 @@ async fn antigravity_stdout_reader<R>(
             }
         }
     }
-    runtime.state.lock().await.alive = false;
+    {
+        let mut state = runtime.state.lock().await;
+        state.alive = false;
+        state.pending_rpc.clear();
+    }
     let _ = finish_warm_antigravity_turn(
         &pool,
         agent_id,
@@ -726,75 +1283,223 @@ async fn handle_antigravity_stdout_line(
     let Ok(value) = serde_json::from_str::<Value>(line) else {
         return Ok(());
     };
-    let applied = apply_antigravity_event(pool, agent_id, runtime, active_run_id, &value).await;
-    // A `result` ends the turn even when recording its effects failed;
-    // otherwise the turn would stay active forever and block the agent.
-    let Some(result) = agy_turn_result(&value) else {
-        return applied;
+
+    // Answer any unexpected ACP server-to-client request so the turn cannot
+    // deadlock waiting for interactive client approval.
+    if let Some(reply) = acp_unattended_server_request_response(&value) {
+        let mut stdin = runtime.stdin.lock().await;
+        let _ = agy_write_json(&mut stdin, reply).await;
+        return Ok(());
+    }
+
+    // Complete pending control RPCs (such as live `session/set_config_option`).
+    if let Some(response_id) = acp_response_id(&value) {
+        let pending = runtime.state.lock().await.pending_rpc.remove(&response_id);
+        if let Some(tx) = pending {
+            let payload = match acp_response_error(&value) {
+                Some(err) => Err(err),
+                None => Ok(value),
+            };
+            let _ = tx.send(payload);
+            return Ok(());
+        }
+    }
+
+    let Some(run_id) = active_run_id else {
+        // Still keep context_tokens fresh if a usage_update arrives between turns.
+        if let Some(used) = acp_usage_update_context_tokens(&value) {
+            runtime.state.lock().await.context_tokens = used;
+        }
+        return Ok(());
     };
-    let finished = if result.success {
-        let reconciled = if applied.is_ok() {
-            settle_final_reply(pool, agent_id, runtime, &result.response).await
-        } else {
-            Ok(())
-        };
-        reconciled.and(finish_warm_antigravity_turn(pool, agent_id, runtime, true, None).await)
-    } else {
-        finish_warm_antigravity_turn(pool, agent_id, runtime, false, result.error).await
-    };
-    applied.and(finished)
+
+    // Prompt response (primary or mid-turn steer).
+    if let (Some(response_id), Some(prompt_result)) =
+        (acp_response_id(&value), acp_prompt_result(&value))
+    {
+        return handle_prompt_response(pool, agent_id, runtime, run_id, response_id, prompt_result)
+            .await;
+    }
+
+    apply_antigravity_update(pool, agent_id, runtime, run_id, &value).await
 }
 
-async fn apply_antigravity_event(
+async fn handle_prompt_response(
     pool: &SqlitePool,
     agent_id: Uuid,
     runtime: &Arc<WarmAntigravityRuntime>,
-    active_run_id: Option<Uuid>,
-    value: &Value,
+    run_id: Uuid,
+    response_id: i64,
+    prompt_result: protocol::AcpPromptResult,
 ) -> CommandResult<()> {
-    if let Some(conversation_id) = agy_init_conversation_id(value) {
-        note_conversation(pool, agent_id, runtime, active_run_id, conversation_id).await?;
+    let (matched, settled_steer, usage_snapshot, remaining_in_flight, final_outcome) = {
+        let mut state = runtime.state.lock().await;
+        let Some(active) = state
+            .active
+            .as_mut()
+            .filter(|active| active.run_id == run_id)
+        else {
+            return Ok(());
+        };
+        let Some(position) = active
+            .in_flight_prompts
+            .iter()
+            .position(|id| *id == response_id)
+        else {
+            return Ok(());
+        };
+        active.in_flight_prompts.remove(position);
+
+        if let Some(turn_usage) = prompt_result.usage {
+            active.usage.add(&turn_usage);
+        }
+        if prompt_result.cancelled {
+            active.cancelled_by_provider = true;
+        }
+        let prompt_err = prompt_result.error.map(|(code, msg)| {
+            if acp_is_auth_error(code, &msg) {
+                active.auth_required = true;
+            } else if acp_is_network_error(&msg) {
+                active.network_failure = true;
+            }
+            active.last_error = Some(msg.clone());
+            msg
+        });
+
+        let settled_steer = active.steers.remove(&response_id).map(|steer| {
+            let steer_cancelled = prompt_result.cancelled || active.interrupt_requested;
+            let steer_ok = !steer_cancelled && prompt_err.is_none();
+            (steer, steer_ok, steer_cancelled, prompt_err)
+        });
+        let remaining = active.in_flight_prompts.len();
+        if remaining > 0 {
+            // An earlier prompt finished while a steered follow-up is still in
+            // flight: mark any pre-steer prose as interim so the final steered
+            // response stands cleanly in the reply.
+            if !non_control_prose(&active.step_text).trim().is_empty() {
+                active.has_interim_text = true;
+                active.step_text.clear();
+                active.awaiting_new_text_block = true;
+            }
+            active.thought_logged_for_step = false;
+        }
+        let usage_snapshot = (active.usage, active.context_tokens);
+        let final_outcome = if remaining == 0 {
+            let cancelled = active.interrupt_requested || active.cancelled_by_provider;
+            let error = active.last_error.clone();
+            let success = !cancelled && error.is_none();
+            Some((success, error))
+        } else {
+            None
+        };
+        (
+            true,
+            settled_steer,
+            usage_snapshot,
+            remaining,
+            final_outcome,
+        )
+    };
+
+    if !matched {
         return Ok(());
     }
-    let Some(run_id) = active_run_id else {
-        return Ok(());
-    };
-    if let Some((request, context_tokens)) = agy_step_usage(value) {
-        record_usage(
+
+    let (usage, context_tokens) = usage_snapshot;
+    let _ = record_turn_usage(pool, agent_id, run_id, &usage, context_tokens, Some(0)).await;
+
+    if let Some((steer, steer_ok, steer_cancelled, steer_err)) = settled_steer {
+        settle_antigravity_steer_request(
             pool,
             agent_id,
-            runtime,
-            run_id,
-            request,
-            Some(context_tokens),
-            false,
+            steer,
+            steer_ok,
+            steer_cancelled,
+            steer_err,
         )
-        .await;
+        .await?;
     }
-    if let Some(result) = agy_turn_result(value) {
-        if let Some(totals) = result.usage {
-            record_usage(pool, agent_id, runtime, run_id, totals, None, true).await;
+
+    if remaining_in_flight > 0 {
+        return Ok(());
+    }
+
+    let Some((success, error)) = final_outcome else {
+        return Ok(());
+    };
+    if success {
+        let reconciled = settle_final_reply(pool, agent_id, runtime).await;
+        return reconciled
+            .and(finish_warm_antigravity_turn(pool, agent_id, runtime, true, None).await);
+    }
+    finish_warm_antigravity_turn(pool, agent_id, runtime, false, error).await
+}
+
+async fn apply_antigravity_update(
+    pool: &SqlitePool,
+    agent_id: Uuid,
+    runtime: &Arc<WarmAntigravityRuntime>,
+    run_id: Uuid,
+    value: &Value,
+) -> CommandResult<()> {
+    if let Some(used) = acp_usage_update_context_tokens(value) {
+        let usage = {
+            let mut state = runtime.state.lock().await;
+            state.context_tokens = used;
+            if let Some(active) = state
+                .active
+                .as_mut()
+                .filter(|active| active.run_id == run_id)
+            {
+                active.context_tokens = used;
+                Some(active.usage)
+            } else {
+                None
+            }
+        };
+        if let Some(usage) = usage {
+            let _ = record_turn_usage(pool, agent_id, run_id, &usage, used, Some(0)).await;
         }
         return Ok(());
     }
-    if let Some((kind, title, detail)) = agy_tool_started(value) {
-        let note = runtime
-            .state
-            .lock()
-            .await
-            .active
-            .as_mut()
-            .and_then(|active| {
-                let note = std::mem::take(&mut active.step_text);
-                (!note.trim().is_empty()).then(|| {
+
+    if let Some(tool) = acp_tool_call_started(value) {
+        let (is_duplicate, interim_note) = {
+            let mut state = runtime.state.lock().await;
+            let Some(active) = state
+                .active
+                .as_mut()
+                .filter(|active| active.run_id == run_id)
+            else {
+                return Ok(());
+            };
+            let duplicate = tool
+                .tool_call_id
+                .as_ref()
+                .is_some_and(|id| !active.seen_tool_call_ids.insert(id.clone()));
+            if duplicate {
+                (true, None)
+            } else {
+                active.thought_logged_for_step = false;
+                let taken = std::mem::take(&mut active.step_text);
+                let prose = non_control_prose(&taken);
+                let note = (!prose.trim().is_empty()).then(|| {
                     active.has_interim_text = true;
-                    note
-                })
-            });
-        if let Some(note) = note {
+                    prose
+                });
+                if !taken.trim().is_empty() {
+                    active.awaiting_new_text_block = true;
+                }
+                (false, note)
+            }
+        };
+        if is_duplicate {
+            return Ok(());
+        }
+        if let Some(note) = interim_note {
             let title: String = note
                 .lines()
-                .next()
+                .find(|line| !line.trim().is_empty())
                 .unwrap_or("")
                 .chars()
                 .take(120)
@@ -809,16 +1514,18 @@ async fn apply_antigravity_event(
             )
             .await?;
         }
-        let detail = truncate_activity_detail(&detail);
-        match RunToolCall::from_activity_kind(kind) {
-            Some(call) => record_run_tool_call(pool, agent_id, run_id, call, title, detail).await?,
+        let detail = truncate_activity_detail(&tool.detail);
+        match RunToolCall::from_activity_kind(tool.kind) {
+            Some(call) => {
+                record_run_tool_call(pool, agent_id, run_id, call, tool.title, detail).await?
+            }
             None => {
                 record_agent_activity_throttled(
                     pool,
                     Some(agent_id),
                     Some(run_id),
-                    kind,
-                    title,
+                    tool.kind,
+                    tool.title,
                     detail,
                 )
                 .await?
@@ -826,101 +1533,60 @@ async fn apply_antigravity_event(
         }
         return Ok(());
     }
-    if let Some((step_index, delta)) = agy_text_delta(value) {
-        append_reply_text(pool, agent_id, runtime, step_index, delta).await?;
-    }
-    Ok(())
-}
 
-/// Records the conversation `init` names. When it is not the one this
-/// process was started to resume, agy no longer had that one: the new
-/// conversation holds nothing Lantor gave the old one.
-async fn note_conversation(
-    pool: &SqlitePool,
-    agent_id: Uuid,
-    runtime: &Arc<WarmAntigravityRuntime>,
-    active_run_id: Option<Uuid>,
-    conversation_id: &str,
-) -> CommandResult<()> {
-    let lost = {
-        let mut state = runtime.state.lock().await;
-        let resumed = state.resuming_conversation_id.take();
-        let lost = resumed.filter(|resumed| resumed != conversation_id);
-        if lost.is_some() {
-            state.injected_memory_context = None;
-            state.last_surface = None;
-            if let Some(active) = state.active.as_mut() {
-                active.pending_memory_context = None;
-                active.surface_delivered_seq = None;
-            }
-        }
-        state.conversation_id = Some(conversation_id.to_owned());
-        state.last_activity = Instant::now();
-        lost
-    };
-    if let Some(lost) = lost {
-        forget_session_context(pool, agent_id, ANTIGRAVITY_RUNTIME).await?;
+    if let Some((title, detail)) = acp_tool_call_failed(value) {
         record_agent_activity(
             pool,
             Some(agent_id),
-            active_run_id,
+            Some(run_id),
             "warning",
-            "Started a new Antigravity conversation",
-            format!("agy no longer has conversation {lost}; now {conversation_id}"),
+            title,
+            truncate_activity_detail(&detail),
         )
         .await?;
+        return Ok(());
     }
-    let status = if active_run_id.is_some() {
-        "running"
-    } else {
-        "idle"
-    };
-    upsert_runtime_thread_id(pool, agent_id, ANTIGRAVITY_RUNTIME, conversation_id, status).await
-}
 
-/// Keeps a run's token counts current. Each finished step adds its request;
-/// the turn's `result` brings the turn's totals, which stand when they count
-/// at least as much. agy reports no cost, so the run's cost stays zero rather
-/// than a guess at a price.
-async fn record_usage(
-    pool: &SqlitePool,
-    agent_id: Uuid,
-    runtime: &Arc<WarmAntigravityRuntime>,
-    run_id: Uuid,
-    usage: RunUsage,
-    context_tokens: Option<i64>,
-    totals: bool,
-) {
-    let (usage, context_tokens) = {
-        let mut state = runtime.state.lock().await;
-        let Some(active) = state
-            .active
-            .as_mut()
-            .filter(|active| active.run_id == run_id)
-        else {
-            return;
+    if let Some(thought) = acp_thought_delta(value) {
+        let should_record = {
+            let mut state = runtime.state.lock().await;
+            state
+                .active
+                .as_mut()
+                .filter(|active| active.run_id == run_id)
+                .is_some_and(|active| {
+                    if active.thought_logged_for_step {
+                        false
+                    } else {
+                        active.thought_logged_for_step = true;
+                        true
+                    }
+                })
         };
-        let counted = |usage: &RunUsage| usage.total_input_tokens() + usage.output_tokens;
-        if totals {
-            if counted(&usage) >= counted(&active.usage) {
-                active.usage = usage;
-            }
-        } else {
-            active.usage.add(&usage);
+        if should_record {
+            record_agent_activity_throttled(
+                pool,
+                Some(agent_id),
+                Some(run_id),
+                "thinking",
+                "Thinking",
+                truncate_activity_detail(thought),
+            )
+            .await?;
         }
-        if let Some(context_tokens) = context_tokens {
-            active.context_tokens = context_tokens;
-        }
-        (active.usage, active.context_tokens)
-    };
-    let _ = record_turn_usage(pool, agent_id, run_id, &usage, context_tokens, Some(0)).await;
+        return Ok(());
+    }
+
+    if let Some(delta) = acp_message_text_delta(value) {
+        append_reply_text(pool, agent_id, runtime, delta).await?;
+    }
+    Ok(())
 }
 
 async fn append_reply_text(
     pool: &SqlitePool,
     agent_id: Uuid,
     runtime: &Arc<WarmAntigravityRuntime>,
-    step_index: i64,
     delta: &str,
 ) -> CommandResult<()> {
     let (run_id, channel_id, thread_root_id, stream_key, new_block, first_delta_ms) = {
@@ -929,11 +1595,7 @@ async fn append_reply_text(
         let Some(active) = state.active.as_mut() else {
             return Ok(());
         };
-        let new_block = active.text_step.is_some_and(|step| step != step_index);
-        if active.text_step != Some(step_index) {
-            active.text_step = Some(step_index);
-            active.step_text.clear();
-        }
+        let new_block = std::mem::take(&mut active.awaiting_new_text_block);
         let first_delta_ms = active.first_delta_at.is_none().then(|| {
             active.first_delta_at = Some(Instant::now());
             active.started_at.elapsed().as_millis()
@@ -979,31 +1641,27 @@ async fn append_reply_text(
     Ok(())
 }
 
-/// The turn's `result` carries the final answer alone. When the streamed
-/// reply also holds notes written between tool calls, or misses part of the
-/// answer, the reply becomes that answer. Controls in the notes were already
-/// delivered live and replay idempotently.
+/// When notes were written before tool calls or a mid-turn steer, replaces the
+/// streamed reply with only the final answer block while preserving any
+/// already-delivered control events.
 async fn settle_final_reply(
     pool: &SqlitePool,
     agent_id: Uuid,
     runtime: &Arc<WarmAntigravityRuntime>,
-    response: &str,
 ) -> CommandResult<()> {
-    if response.trim().is_empty() {
-        return Ok(());
-    }
-    let (channel_id, thread_root_id, stream_key) = {
+    let (channel_id, thread_root_id, stream_key, final_block) = {
         let state = runtime.state.lock().await;
         let Some(active) = state.active.as_ref() else {
             return Ok(());
         };
-        if !active.has_interim_text && active.streamed_text.trim() == response.trim() {
+        if !active.has_interim_text || active.step_text.trim().is_empty() {
             return Ok(());
         }
         (
             active.channel_id,
             active.thread_root_id,
             active.stream_key.clone(),
+            active.step_text.trim().to_owned(),
         )
     };
     let Some(channel_id) = channel_id else {
@@ -1015,7 +1673,7 @@ async fn settle_final_reply(
         channel_id,
         thread_root_id,
         &stream_key,
-        &[response.trim_end().to_owned()],
+        &[final_block],
     )
     .await
 }
@@ -1101,6 +1759,7 @@ async fn antigravity_idle_reaper(
 #[cfg(test)]
 mod tests {
     use std::{
+        collections::{HashMap, HashSet, VecDeque},
         process::Stdio,
         sync::Arc,
         time::{Duration, Instant},
@@ -1186,23 +1845,37 @@ mod tests {
                         stream_key: agy_stream_key(run_id),
                         pending_memory_context: None,
                         surface_delivered_seq: None,
+                        in_flight_prompts: VecDeque::from([1]),
+                        steers: HashMap::new(),
+                        seen_tool_call_ids: HashSet::new(),
                         streamed_text: String::new(),
-                        text_step: None,
                         step_text: String::new(),
                         has_interim_text: false,
+                        awaiting_new_text_block: false,
+                        thought_logged_for_step: false,
+                        interrupt_requested: false,
+                        cancelled_by_provider: false,
+                        auth_required: false,
+                        network_failure: false,
+                        last_error: None,
                         usage: RunUsage::default(),
                         context_tokens: 0,
                     }),
-                    conversation_id: None,
-                    resuming_conversation_id: None,
+                    next_request_id: 2,
+                    pending_rpc: HashMap::new(),
+                    applied_model: String::new(),
+                    applied_effort: String::new(),
+                    supports_thought_level: true,
                     last_surface: None,
                     injected_memory_context: None,
-                    standing_prompt_in_first_turn: false,
+                    context_tokens: 0,
                     last_activity: stale,
                 }),
                 pid,
                 environment_variables: String::new(),
-                provider: AntigravityCli,
+                provider: AntigravityCli {
+                    session_id: "aaaaaaaa-1111-4111-8111-111111111111".to_owned(),
+                },
             });
             let registry = WarmAntigravityRegistry::default();
             registry.insert(agent_id, runtime.clone()).await;
@@ -1245,5 +1918,185 @@ mod tests {
         .await;
         drop_test_schema(pool, schema).await;
         result.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "requires live local agy CLI login"]
+    async fn live_agy_acp_smoke_test_roundtrip_and_resume() {
+        let Some((pool, schema)) = test_pool().await else {
+            return;
+        };
+        let workdir = std::env::temp_dir().join(format!("lantor-live-acp-{}", Uuid::new_v4()));
+        let result: Result<(), String> = async {
+            std::fs::create_dir_all(&workdir).map_err(|err| err.to_string())?;
+            let agent_id = insert_test_agent(&pool, "agy-live-smoke").await?;
+            sqlx::query(
+                "update agents set runtime = 'antigravity', model = 'gemini-3.8-flash', reasoning_effort = 'low', working_directory = $2 where id = $1",
+            )
+            .bind(agent_id)
+            .bind(workdir.to_string_lossy().into_owned())
+            .execute(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+            let channel_id = insert_test_channel(&pool, "agy-live-smoke").await?;
+            let registry = WarmAntigravityRegistry::default();
+
+            let create_work = |title: &str, prompt: &str| {
+                let pool = pool.clone();
+                let title = title.to_owned();
+                let prompt = prompt.to_owned();
+                async move {
+                    sqlx::query_scalar::<_, Uuid>(
+                        "insert into agent_work_items (agent_id, channel_id, title, context, status) values ($1, $2, $3, $4, 'queued') returning id",
+                    )
+                    .bind(agent_id)
+                    .bind(channel_id)
+                    .bind(title)
+                    .bind(prompt)
+                    .fetch_one(&pool)
+                    .await
+                    .map_err(|err| err.to_string())
+                }
+            };
+            let wait_done = |work_id: Uuid| {
+                let pool = pool.clone();
+                async move {
+                    for _ in 0..400 {
+                        let status: String =
+                            sqlx::query_scalar("select status from agent_work_items where id = $1")
+                                .bind(work_id)
+                                .fetch_one(&pool)
+                                .await
+                                .map_err(|err| err.to_string())?;
+                        if status == "done" {
+                            return Ok(());
+                        }
+                        if status == "failed" || status == "cancelled" {
+                            return Err(format!("work item ended with {status}"));
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    Err("live agy acp turn timed out".to_owned())
+                }
+            };
+
+            let w1 = create_work("live turn 1", "Reply with ONLY the word: PONG_1").await?;
+            super::supervisor_start_antigravity_streaming_agent(
+                &pool,
+                &registry,
+                agent_id,
+                Some(w1),
+                "agy-live-smoke".to_owned(),
+                "gemini-3.8-flash".to_owned(),
+                "low".to_owned(),
+                workdir.to_string_lossy().into_owned(),
+                String::new(),
+                "Reply with ONLY the word: PONG_1".to_owned(),
+                0,
+                crate::runtime::session_context::SurfaceDelivery::default(),
+                None,
+            )
+            .await?;
+            wait_done(w1).await?;
+
+            let (in1, out1, ctx1): (i64, i64, i64) = sqlx::query_as(
+                "select input_tokens, output_tokens, current_input_tokens from agent_runs where work_item_id = $1",
+            )
+            .bind(w1)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+            let reply1: String = sqlx::query_scalar(
+                "select body from messages where sender_agent_id = $1 order by seq desc limit 1",
+            )
+            .bind(agent_id)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+            let sid1: String = sqlx::query_scalar(
+                "select provider_thread_id from runtime_sessions where agent_id = $1 and runtime = 'antigravity'",
+            )
+            .bind(agent_id)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+            assert!(reply1.contains("PONG_1"), "unexpected reply1: {reply1}");
+            assert!(
+                in1 > 0 && out1 > 0 && ctx1 > 0,
+                "usage missing: {in1}/{out1}/{ctx1}"
+            );
+
+            // Stop idle process and verify session/resume works on process #2!
+            registry.stop_idle_processes(&pool, "live test resume").await;
+            for _ in 0..100 {
+                if registry.get(agent_id).await.is_none() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let w2 = create_work(
+                "live turn 2",
+                "What exact word did you reply in the previous turn? Output ONLY that word.",
+            )
+            .await?;
+            super::supervisor_start_antigravity_streaming_agent(
+                &pool,
+                &registry,
+                agent_id,
+                Some(w2),
+                "agy-live-smoke".to_owned(),
+                "gemini-3.8-flash".to_owned(),
+                "low".to_owned(),
+                workdir.to_string_lossy().into_owned(),
+                String::new(),
+                "What exact word did you reply in the previous turn? Output ONLY that word."
+                    .to_owned(),
+                0,
+                crate::runtime::session_context::SurfaceDelivery::default(),
+                None,
+            )
+            .await?;
+            wait_done(w2).await?;
+
+            let reply2: String = sqlx::query_scalar(
+                "select body from messages where sender_agent_id = $1 order by seq desc limit 1",
+            )
+            .bind(agent_id)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+            let sid2: String = sqlx::query_scalar(
+                "select provider_thread_id from runtime_sessions where agent_id = $1 and runtime = 'antigravity'",
+            )
+            .bind(agent_id)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+            let (in2, out2, ctx2): (i64, i64, i64) = sqlx::query_as(
+                "select input_tokens, output_tokens, current_input_tokens from agent_runs where work_item_id = $1",
+            )
+            .bind(w2)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+            eprintln!("LIVE ACP SMOKE OK: sid={sid1}->{sid2}, T1=({in1},{out1},ctx={ctx1}) reply1={reply1:?}, T2=({in2},{out2},ctx={ctx2}) reply2={reply2:?}");
+            assert_eq!(sid1, sid2, "session/resume must preserve conversation id");
+            assert!(
+                reply2.contains("PONG_1"),
+                "resumed session lost memory: {reply2}"
+            );
+            assert!(
+                in2 < in1 * 2,
+                "turn 2 usage must be per-turn, not runaway cumulative"
+            );
+
+            registry.stop_idle_processes(&pool, "live test done").await;
+            Ok(())
+        }
+        .await;
+        let _ = std::fs::remove_dir_all(&workdir);
+        drop_test_schema(pool, schema).await;
+        assert!(result.is_ok(), "{:?}", result.err());
     }
 }

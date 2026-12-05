@@ -978,13 +978,17 @@ pub(crate) async fn enqueue_agent_work_if_available(
     let is_claude = runtime
         .as_deref()
         .is_some_and(|runtime| runtime.eq_ignore_ascii_case("claude"));
+    let is_antigravity = runtime
+        .as_deref()
+        .is_some_and(|runtime| runtime.eq_ignore_ascii_case("antigravity"));
     let has_active_run = agent_has_active_run(&mut transaction, agent_id).await?;
-    // Codex decides per start whether to steer; Claude only takes follow-ups
-    // for the surface its running turn is answering. When idle, no runtime may
-    // enqueue a second start command while one is already pending or running.
+    // Codex decides per start whether to steer; Claude and Antigravity ACP take
+    // follow-ups for the surface their running turn is answering. When idle, no
+    // runtime may enqueue a second start command while one is already pending
+    // or running.
     let joins_active_turn = has_active_run
         && (is_codex
-            || (is_claude
+            || ((is_claude || is_antigravity)
                 && active_run_shares_surface(&mut transaction, agent_id, work_item_id).await?));
     if !joins_active_turn
         && agent_has_active_or_pending_start_on_conn(&mut transaction, agent_id).await?

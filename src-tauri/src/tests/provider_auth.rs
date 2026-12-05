@@ -283,3 +283,45 @@ async fn transient_lock_errors_are_retried_and_others_are_not() {
     assert!(value.is_err());
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn antigravity_login_failure_pauses_dispatch_and_recovers_after_probe() {
+    let Some((pool, schema)) = test_pool().await else {
+        return;
+    };
+    let result: Result<(), String> = async {
+        let all = insert_test_channel(&pool, "all").await?;
+        let neon = insert_test_agent(&pool, "neon").await?;
+        sqlx::query("update agents set runtime = 'antigravity' where id = $1")
+            .bind(neon)
+            .execute(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+
+        record_provider_auth_failure(&pool, "antigravity", Some(all), "Authentication required")
+            .await?;
+        assert!(!provider_allows_start(&pool, Some("antigravity")).await?);
+        assert!(provider_needs_login(&pool, Some("antigravity")).await?);
+        assert!(provider_allows_start(&pool, Some("claude")).await?);
+
+        let decisions = load_decisions(&pool).await?;
+        assert_eq!(decisions.len(), 1);
+        let card = &decisions[0];
+        assert!(card.title.contains("Antigravity login"));
+        assert!(card.context.contains("agy acp --login"));
+
+        answer_decision_in_pool(&pool, card.id, Some("a"), None).await?;
+        assert!(provider_allows_start(&pool, Some("antigravity")).await?);
+
+        let run = insert_run(&pool, neon, "exited", "2999-01-01T00:00:00.000+00:00").await?;
+        record_provider_turn_success(&pool, "antigravity", run).await?;
+        assert_eq!(
+            auth_status(&pool, "antigravity").await?.as_deref(),
+            Some("ok")
+        );
+        Ok(())
+    }
+    .await;
+    drop_test_schema(pool, schema).await;
+    assert!(result.is_ok(), "{:?}", result.err());
+}

@@ -16,7 +16,11 @@ function compactReplyProgressText(value: string, limit: number) {
 function userFacingReplyProgressTitle(value: string) {
   const title = value.trim() || "Working";
   const lowered = title.toLowerCase();
-  if (lowered.includes("warm app-server ready") || lowered.includes("warm stream-json ready")) return "Ready";
+  if (
+    lowered.includes("warm app-server ready")
+    || lowered.includes("warm stream-json ready")
+    || lowered.includes("warm acp ready")
+  ) return "Ready";
   if (lowered === "started working" || lowered === "run started" || lowered === "run created") return "Working";
   return title;
 }

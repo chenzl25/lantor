@@ -109,7 +109,11 @@ function statusForActivity(activity: AgentActivity) {
 function userFacingActivityTitle(activity: AgentActivity) {
   const title = activity.summary || activity.title;
   const lowered = title.toLowerCase();
-  if (lowered.includes("warm app-server ready") || lowered.includes("warm stream-json ready")) return "Ready";
+  if (
+    lowered.includes("warm app-server ready")
+    || lowered.includes("warm stream-json ready")
+    || lowered.includes("warm acp ready")
+  ) return "Ready";
   if (
     (lowered.includes("warm turn") && lowered.includes("started")) ||
     lowered === "started working" ||
@@ -221,6 +225,7 @@ function userFacingActivityDetail(activity: AgentActivity) {
   return detail
     .replace(/^codex warm turn failed:/i, "Failed:")
     .replace(/^claude warm turn failed:/i, "Failed:")
+    .replace(/^agy warm turn failed:/i, "Failed:")
     .replace(/^duration=/i, "duration ");
 }
 
