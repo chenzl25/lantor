@@ -577,3 +577,21 @@ async fn control_only_block_applies_from_the_assistant_line_without_deltas() {
     );
     f.close().await;
 }
+
+#[tokio::test]
+async fn silent_reply_after_stray_placeholder_retracts_message() {
+    let f = Fixture::new().await;
+    let combined = "LANTOR_EVENT_SILENT_PLACEHOLDER\nLANTOR_SILENT_REPLY: already handled";
+    f.stream("LANTOR_EVENT_SILENT_PLACEHOLDER\n").await;
+    f.stream("LANTOR_SILENT_REPLY: already handled").await;
+    f.assistant("m1", combined).await;
+    f.result(combined).await;
+    let remaining: i64 =
+        sqlx::query_scalar("select count(*) from messages where sender_agent_id=$1")
+            .bind(f.agent)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(remaining, 0);
+    f.close().await;
+}

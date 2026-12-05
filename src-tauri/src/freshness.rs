@@ -839,7 +839,7 @@ fn freshness_retry_context(
     let mut lines = vec![
         "Freshness retry for held agent output.".to_owned(),
         "Lantor held your previous visible output because newer complete messages arrived on the same target after your prompt context was rendered.".to_owned(),
-        "Do not repost the held draft blindly. Use the recent thread context below and produce a new response only if it is still appropriate; otherwise reply silently.".to_owned(),
+        "Do not repost the held draft blindly. Use the recent thread context below and produce a new response only if it is still appropriate; otherwise output exactly `LANTOR_SILENT_REPLY: <short reason>` and nothing else.".to_owned(),
         format!("Default reply target for normal assistant text: {target}"),
         format!("source_work_item_id: {source_work_item_id}"),
         format!("previous_work_item_id: {previous_work_item_id}"),
@@ -1331,6 +1331,7 @@ mod tests {
                     .count(),
                 1
             );
+            assert!(gen2_context.contains("LANTOR_SILENT_REPLY: <short reason>"));
             assert!(gen2_context.contains(&format!("source_work_item_id: {work_item_id}")));
             assert!(gen2_context.contains(&format!("previous_work_item_id: {retry_work_item_id}")));
             assert!(gen2_context.contains("original context"));
