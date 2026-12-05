@@ -103,6 +103,7 @@ export type Agent = {
   model: string;
   reasoning_effort: string;
   service_tier: string;
+  execution_mode?: string;
   avatar: string;
   description: string;
   launch_command: string;
@@ -828,6 +829,29 @@ export type ActivityFeedItem = {
   newCount: number;
 };
 
+export type AntigravityModelOption = {
+  id: string;
+  label: string;
+  efforts: string[];
+};
+
+export type AntigravityModeOption = {
+  id: string;
+  label: string;
+  description: string;
+};
+
+export type AntigravitySlashCommand = {
+  name: string;
+  description: string;
+};
+
+export type AntigravityCapabilities = {
+  models: AntigravityModelOption[];
+  modes: AntigravityModeOption[];
+  commands: AntigravitySlashCommand[];
+};
+
 export type AgentForm = {
   handle: string;
   displayName: string;
@@ -837,6 +861,7 @@ export type AgentForm = {
   model: string;
   reasoningEffort: string;
   serviceTier: string;
+  executionMode: string;
   description: string;
   launchCommand: string;
   environmentVariables: string;
@@ -854,6 +879,7 @@ export const EMPTY_AGENT_FORM: AgentForm = {
   model: "gpt-6-sol",
   reasoningEffort: "medium",
   serviceTier: "",
+  executionMode: "",
   description: "",
   launchCommand: "",
   environmentVariables: "",
@@ -898,6 +924,7 @@ export const RUNTIME_PRESETS: Record<string, { label: string; defaultModel: stri
       "gemini-4-argon",
       "gemini-3.8-flash",
       "gemini-3.1-pro",
+      "gemini-pro-orchestrator",
     ],
   },
 };
@@ -916,6 +943,7 @@ const MODEL_LABELS: Record<string, string> = {
   "gpt-6.1-terra": "GPT-6.1 Terra",
   "gpt-6-sol": "GPT-6 Sol",
   "gpt-6-luna": "GPT-6 Luna",
+  "gemini-pro-orchestrator": "Orchestrator",
 };
 
 export const CODEX_REASONING_EFFORTS = [
@@ -1005,7 +1033,41 @@ export const ANTIGRAVITY_REASONING_EFFORTS = [
   { value: "medium", label: "Medium" },
   { value: "high", label: "High" },
   { value: "xhigh", label: "Extra High" },
+  { value: "max", label: "Max" },
 ] as const;
+
+export const ANTIGRAVITY_EXECUTION_MODES = [
+  { value: "", label: "Runtime default" },
+  { value: "auto", label: "Auto" },
+  { value: "accept-edits", label: "Accept edits" },
+  { value: "plan", label: "Plan" },
+  { value: "default", label: "Default" },
+] as const;
+
+export function antigravityModeOptions(capabilities?: AntigravityCapabilities | null) {
+  if (!capabilities || capabilities.modes.length === 0) {
+    return [...ANTIGRAVITY_EXECUTION_MODES];
+  }
+  return [
+    { value: "", label: "Runtime default" },
+    ...capabilities.modes.map((mode) => ({ value: mode.id, label: mode.label || mode.id })),
+  ];
+}
+
+export function antigravityModelOptions(
+  currentModel = "",
+  capabilities?: AntigravityCapabilities | null,
+): Array<{ id: string; label: string }> {
+  const normalizedCurrent = splitAntigravityLegacyModel(currentModel).model;
+  const source: Array<{ id: string; label: string }> =
+    capabilities && capabilities.models.length > 0
+      ? capabilities.models.map((item) => ({ id: item.id, label: item.label || modelLabel(item.id) }))
+      : RUNTIME_PRESETS.antigravity.models.map((id) => ({ id, label: modelLabel(id) }));
+  if (!normalizedCurrent || source.some((item) => item.id === normalizedCurrent)) {
+    return source;
+  }
+  return [{ id: normalizedCurrent, label: modelLabel(normalizedCurrent) }, ...source];
+}
 
 const ANTIGRAVITY_EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"] as const;
 
@@ -1017,8 +1079,19 @@ export function splitAntigravityLegacyModel(model: string): { model: string; eff
   return { model: match[1], effort: match[2].toLowerCase() };
 }
 
-export function antigravityReasoningEffortsForModel(model: string) {
+export function antigravityReasoningEffortsForModel(
+  model: string,
+  capabilities?: AntigravityCapabilities | null,
+) {
   const normalizedModel = splitAntigravityLegacyModel(model).model.toLowerCase();
+  const dynamicModel = capabilities?.models.find((item) => item.id.toLowerCase() === normalizedModel);
+  if (dynamicModel) {
+    return dynamicModel.efforts
+      .map((value) => ({
+        value: value as (typeof ANTIGRAVITY_EFFORT_ORDER)[number],
+        label: GEMINI_THINKING_LABELS[value] ?? value,
+      }));
+  }
   if (normalizedModel === "gemini-pro-orchestrator") {
     return [];
   }
@@ -1035,13 +1108,19 @@ export function antigravityReasoningEffortsForModel(model: string) {
     normalizedModel === "gemini-3.7-flash" ||
     normalizedModel === "gemini-3.6-flash"
   ) {
-    return ANTIGRAVITY_REASONING_EFFORTS.filter((effort) => effort.value !== "xhigh");
+    return ANTIGRAVITY_REASONING_EFFORTS.filter(
+      (effort) => effort.value === "low" || effort.value === "medium" || effort.value === "high",
+    );
   }
-  return [...ANTIGRAVITY_REASONING_EFFORTS];
+  return ANTIGRAVITY_REASONING_EFFORTS.filter((effort) => effort.value !== "max");
 }
 
-export function normalizeAntigravityReasoningEffortForModel(model: string, reasoningEffort: string) {
-  const supported = antigravityReasoningEffortsForModel(model);
+export function normalizeAntigravityReasoningEffortForModel(
+  model: string,
+  reasoningEffort: string,
+  capabilities?: AntigravityCapabilities | null,
+) {
+  const supported = antigravityReasoningEffortsForModel(model, capabilities);
   if (supported.length === 0) return "";
   const normalizedEffort = reasoningEffort.trim().toLowerCase();
   if (supported.some((effort) => effort.value === normalizedEffort)) {

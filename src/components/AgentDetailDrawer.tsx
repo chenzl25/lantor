@@ -10,6 +10,8 @@ import {
   AgentWorkspaceEntry,
   AgentWorkspaceFile,
   AgentWorkspaceListing,
+  AntigravityCapabilities,
+  ANTIGRAVITY_EXECUTION_MODES,
   ANTIGRAVITY_REASONING_EFFORTS,
   Channel,
   CLAUDE_REASONING_EFFORTS,
@@ -18,7 +20,11 @@ import {
   Message,
   Reminder,
   RUNTIME_PRESETS,
+  antigravityModeOptions,
+  antigravityModelOptions,
+  antigravityReasoningEffortsForModel,
   modelLabel,
+  normalizeAntigravityReasoningEffortForModel,
   splitAntigravityLegacyModel,
 } from "../types";
 import { AgentAvatar } from "./AgentAvatar";
@@ -71,6 +77,11 @@ type AgentDetailDrawerProps = {
   onEdit: (agent: Agent) => void;
   onRestart: (agent: Agent) => void;
   onResetSession: (agent: Agent) => void;
+  antigravityCapabilities?: AntigravityCapabilities | null;
+  onQuickUpdateAntigravity?: (
+    agent: Agent,
+    patch: { model?: string; reasoningEffort?: string; executionMode?: string },
+  ) => Promise<void>;
   watchedApps: string[];
   onSaveWatchedApps: (apps: string[]) => Promise<void>;
   onStopReminder: (reminder: Reminder) => void;
@@ -255,10 +266,24 @@ function metadataEntries(activity: AgentActivity) {
 }
 
 function visibleMetadataEntries(activity: AgentActivity) {
-  const priority = ["command", "file", "operation", "tool", "duration_ms", "exit_code", "status", "type", "reason"];
+  const priority = ["command", "file", "diff_summary", "exit_code", "operation", "tool", "duration_ms", "status", "type", "reason"];
   const entries = metadataEntries(activity)
-    // Run totals are on every activity of a run; the raw view still shows them.
-    .filter(([key]) => !["rate_limit_info", "uuid", "pid", "session_id", "request_id", "run_command_count", "run_file_edit_count"].includes(key));
+    // Run totals are on every activity of a run; rich steps/diff/output render natively below.
+    .filter(([key]) => ![
+      "rate_limit_info",
+      "uuid",
+      "pid",
+      "session_id",
+      "request_id",
+      "run_command_count",
+      "run_file_edit_count",
+      "steps",
+      "steps_done",
+      "steps_total",
+      "current_step",
+      "diff",
+      "output",
+    ].includes(key));
 
   return entries
     .sort(([left], [right]) => {
@@ -270,6 +295,28 @@ function visibleMetadataEntries(activity: AgentActivity) {
       return leftIndex - rightIndex;
     })
     .slice(0, 3);
+}
+
+type PlanStepItem = { title: string; status: string };
+
+function activityPlanSteps(activity: AgentActivity): PlanStepItem[] {
+  const raw = activity.metadata?.steps;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (item): item is PlanStepItem =>
+      Boolean(item) &&
+      typeof item === "object" &&
+      typeof (item as PlanStepItem).title === "string" &&
+      typeof (item as PlanStepItem).status === "string",
+  );
+}
+
+function planStepIcon(status: string) {
+  if (status === "done") return "✓";
+  if (status === "in_progress") return "●";
+  if (status === "failed") return "✕";
+  if (status === "skipped") return "–";
+  return "○";
 }
 
 function formatActivityTime(value: string) {
@@ -430,17 +477,27 @@ function antigravityEffortLabel(value: string) {
   return ANTIGRAVITY_REASONING_EFFORTS.find((effort) => effort.value === value)?.label ?? value;
 }
 
+function antigravityModeLabel(value: string | undefined, capabilities?: AntigravityCapabilities | null) {
+  const normalized = (value ?? "").trim();
+  if (!normalized) return "Runtime default";
+  const fromCaps = capabilities?.modes.find((mode) => mode.id === normalized);
+  if (fromCaps?.label) return fromCaps.label;
+  return ANTIGRAVITY_EXECUTION_MODES.find((mode) => mode.value === normalized)?.label ?? normalized;
+}
+
 function effectiveAntigravityModelAndEffort(agent: Pick<Agent, "model" | "reasoning_effort">) {
   const legacy = splitAntigravityLegacyModel(agent.model);
   const effort = agent.reasoning_effort.trim() || legacy.effort;
   return { model: legacy.model, effort };
 }
 
-function agentModelSummary(agent: Agent) {
+function agentModelSummary(agent: Agent, capabilities?: AntigravityCapabilities | null) {
   if (agent.runtime === "antigravity") {
     const { model, effort } = effectiveAntigravityModelAndEffort(agent);
-    const base = `${runtimeLabel(agent.runtime)} · ${modelLabel(model)}`;
-    return effort ? `${base} · ${antigravityEffortLabel(effort)} thinking` : base;
+    const parts = [runtimeLabel(agent.runtime), modelLabel(model)];
+    if (effort) parts.push(`${antigravityEffortLabel(effort)} thinking`);
+    if (agent.execution_mode?.trim()) parts.push(`${antigravityModeLabel(agent.execution_mode, capabilities)} mode`);
+    return parts.join(" · ");
   }
   const base = `${runtimeLabel(agent.runtime)} · ${modelLabel(agent.model)}`;
   if (agent.runtime === "codex") {
@@ -471,6 +528,8 @@ export function AgentDetailDrawer({
   onEdit,
   onRestart,
   onResetSession,
+  antigravityCapabilities,
+  onQuickUpdateAntigravity,
   watchedApps,
   onSaveWatchedApps,
   onStopReminder,
@@ -485,6 +544,7 @@ export function AgentDetailDrawer({
   const [workspaceLoadingPath, setWorkspaceLoadingPath] = useState<string | null>(null);
   const [workspacePreview, setWorkspacePreview] = useState<AgentWorkspaceFile | null>(null);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
+  const [quickSaving, setQuickSaving] = useState(false);
   const [activeDetailTab, setActiveDetailTab] = useState<AgentDetailTab>("activity");
   const activityRunRefs = useRef(new Map<string, HTMLElement>());
   const contextTokens = useAgentContextTokens(agent.id);
@@ -650,12 +710,28 @@ export function AgentDetailDrawer({
     const isClaude = agent.runtime === "claude";
     const isAntigravity = agent.runtime === "antigravity";
     const antigravity = isAntigravity ? effectiveAntigravityModelAndEffort(agent) : null;
+    const agyModels = isAntigravity && antigravity
+      ? antigravityModelOptions(antigravity.model, antigravityCapabilities)
+      : [];
+    const agyEfforts = isAntigravity && antigravity
+      ? antigravityReasoningEffortsForModel(antigravity.model, antigravityCapabilities)
+      : [];
+    const agyModes = isAntigravity ? antigravityModeOptions(antigravityCapabilities) : [];
+    const applyQuickAntigravity = async (patch: { model?: string; reasoningEffort?: string; executionMode?: string }) => {
+      if (!onQuickUpdateAntigravity || quickSaving) return;
+      setQuickSaving(true);
+      try {
+        await onQuickUpdateAntigravity(agent, patch);
+      } finally {
+        setQuickSaving(false);
+      }
+    };
     return (
       <>
         <section className="detail-section model-section">
           <div className="detail-section-head">
             <h4>Model</h4>
-            <span>{runtimeLabel(agent.runtime)}</span>
+            <span>{isAntigravity && onQuickUpdateAntigravity ? "Live · no restart" : runtimeLabel(agent.runtime)}</span>
           </div>
           <div className="detail-grid">
             <div>
@@ -664,7 +740,29 @@ export function AgentDetailDrawer({
             </div>
             <div>
               <span>Model</span>
-              <code>{modelLabel(antigravity ? antigravity.model : agent.model)}</code>
+              {isAntigravity && antigravity && onQuickUpdateAntigravity ? (
+                <select
+                  className="detail-inline-select"
+                  aria-label="Antigravity model"
+                  disabled={quickSaving}
+                  value={antigravity.model}
+                  onChange={(event) => {
+                    const nextModel = event.target.value;
+                    const nextEffort = normalizeAntigravityReasoningEffortForModel(
+                      nextModel,
+                      antigravity.effort,
+                      antigravityCapabilities,
+                    );
+                    void applyQuickAntigravity({ model: nextModel, reasoningEffort: nextEffort });
+                  }}
+                >
+                  {agyModels.map((item) => (
+                    <option key={item.id} value={item.id}>{item.label}</option>
+                  ))}
+                </select>
+              ) : (
+                <code>{modelLabel(antigravity ? antigravity.model : agent.model)}</code>
+              )}
             </div>
             {isCodex && (
               <>
@@ -684,10 +782,48 @@ export function AgentDetailDrawer({
                 <code>{claudeEffortLabel(agent.reasoning_effort)}</code>
               </div>
             )}
-            {antigravity?.effort && (
+            {isAntigravity && antigravity && agyEfforts.length > 0 && (
               <div>
                 <span>Thinking</span>
-                <code>{antigravityEffortLabel(antigravity.effort)}</code>
+                {onQuickUpdateAntigravity ? (
+                  <select
+                    className="detail-inline-select"
+                    aria-label="Antigravity thinking level"
+                    disabled={quickSaving}
+                    value={antigravity.effort || agyEfforts[0].value}
+                    onChange={(event) => {
+                      void applyQuickAntigravity({ reasoningEffort: event.target.value });
+                    }}
+                  >
+                    {agyEfforts.map((effort) => (
+                      <option key={effort.value} value={effort.value}>{effort.label}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <code>{antigravityEffortLabel(antigravity.effort)}</code>
+                )}
+              </div>
+            )}
+            {isAntigravity && (
+              <div>
+                <span>Mode</span>
+                {onQuickUpdateAntigravity ? (
+                  <select
+                    className="detail-inline-select"
+                    aria-label="Antigravity execution mode"
+                    disabled={quickSaving}
+                    value={agent.execution_mode ?? ""}
+                    onChange={(event) => {
+                      void applyQuickAntigravity({ executionMode: event.target.value });
+                    }}
+                  >
+                    {agyModes.map((mode) => (
+                      <option key={mode.value || "default"} value={mode.value}>{mode.label}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <code>{antigravityModeLabel(agent.execution_mode, antigravityCapabilities)}</code>
+                )}
               </div>
             )}
           </div>
@@ -1099,10 +1235,14 @@ export function AgentDetailDrawer({
                       const category = userFacingActivityCategory(activity);
                       const visibleMetadata = visibleMetadataEntries(activity);
                       const allMetadata = metadataEntries(activity);
+                      const planSteps = activityPlanSteps(activity);
+                      const diffText = typeof activity.metadata?.diff === "string" ? activity.metadata.diff : "";
+                      const outputText = typeof activity.metadata?.output === "string" ? activity.metadata.output : "";
+                      const isExpanded = expandedActivityId === activity.id;
                       return (
                         <li
                           key={activity.id}
-                          className={`activity-run-step ${expandedActivityId === activity.id ? "expanded" : ""}`}
+                          className={`activity-run-step ${isExpanded ? "expanded" : ""}`}
                           data-kind={activity.kind}
                           data-phase={activity.phase}
                           data-status={activity.status}
@@ -1128,6 +1268,8 @@ export function AgentDetailDrawer({
                             <div className="activity-structure-line">
                               <span>{category}</span>
                               {activity.status === "active" && <span>In progress</span>}
+                              {!isExpanded && diffText && <span className="activity-expand-hint">View diff</span>}
+                              {!isExpanded && !diffText && outputText && <span className="activity-expand-hint">View output</span>}
                             </div>
                             {visibleMetadata.length > 0 && (
                               <div className="activity-metadata">
@@ -1139,10 +1281,42 @@ export function AgentDetailDrawer({
                                 ))}
                               </div>
                             )}
+                            {planSteps.length > 0 && (
+                              <ul className="activity-plan-checklist" aria-label="Plan steps">
+                                {planSteps.map((step, stepIndex) => (
+                                  <li key={`${stepIndex}:${step.title}`} className={`plan-step status-${step.status}`}>
+                                    <span className="plan-step-mark" aria-hidden="true">{planStepIcon(step.status)}</span>
+                                    <span>{step.title}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
                             {detail && (
                               <p title="Show details">{compactValue(detail, 120)}</p>
                             )}
-                            {expandedActivityId === activity.id && allMetadata.length > 0 && (
+                            {isExpanded && diffText && (
+                              <pre className="activity-diff" aria-label="File diff">
+                                {diffText.split("\n").map((line, lineIndex) => {
+                                  const cls = line.startsWith("+")
+                                    ? "diff-add"
+                                    : line.startsWith("-")
+                                      ? "diff-del"
+                                      : line.startsWith("@@")
+                                        ? "diff-hunk"
+                                        : "diff-ctx";
+                                  return (
+                                    <span key={lineIndex} className={cls}>
+                                      {line}
+                                      {"\n"}
+                                    </span>
+                                  );
+                                })}
+                              </pre>
+                            )}
+                            {isExpanded && outputText && (
+                              <pre className="activity-output" aria-label="Command output">{outputText}</pre>
+                            )}
+                            {isExpanded && !diffText && !outputText && planSteps.length === 0 && allMetadata.length > 0 && (
                               <pre className="activity-raw">{JSON.stringify(activity.metadata, null, 2)}</pre>
                             )}
                           </div>
@@ -1255,7 +1429,7 @@ export function AgentDetailDrawer({
             <AgentAvatar agent={agent} size="lg" />
             <div>
               <h3>{agent.display_name}</h3>
-              <p>@{agent.handle} · {agentModelSummary(agent)}</p>
+              <p>@{agent.handle} · {agentModelSummary(agent, antigravityCapabilities)}</p>
               {phase && (
                 <div className="agent-phase-line">
                   <span className={`phase-badge ${phaseClass(phase.kind)}`}>{phase.label}</span>

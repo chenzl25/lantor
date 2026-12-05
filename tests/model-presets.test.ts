@@ -4,6 +4,8 @@ import test from "node:test";
 import {
   EMPTY_AGENT_FORM,
   RUNTIME_PRESETS,
+  antigravityModeOptions,
+  antigravityModelOptions,
   antigravityReasoningEffortsForModel,
   codexReasoningEffortsForModel,
   isRetiredCodexModel,
@@ -109,6 +111,7 @@ test("Antigravity separates base models from per-model thinking effort and handl
     "gemini-4-argon",
     "gemini-3.8-flash",
     "gemini-3.1-pro",
+    "gemini-pro-orchestrator",
   ]);
   assert.equal(modelLabel("gemini-4-carbon"), "Gemini 4 Carbon");
   assert.equal(modelLabel("gemini-4-neon"), "Gemini 4 Neon");
@@ -116,7 +119,7 @@ test("Antigravity separates base models from per-model thinking effort and handl
   assert.equal(modelLabel("gemini-3.1-pro"), "Gemini 3.1 Pro");
   assert.equal(modelLabel("gemini-4-carbon-medium"), "Gemini 4 Carbon (Medium)");
   assert.equal(modelLabel("gemini-4-neon-xhigh"), "Gemini 4 Neon (Extra High)");
-  assert.equal(modelLabel("gemini-pro-orchestrator"), "gemini-pro-orchestrator");
+  assert.equal(modelLabel("gemini-pro-orchestrator"), "Orchestrator");
 
   assert.deepEqual(
     antigravityReasoningEffortsForModel("gemini-4-neon").map((effort) => effort.value),
@@ -148,4 +151,28 @@ test("Antigravity separates base models from per-model thinking effort and handl
     model: "gemini-4-neon",
     effort: "",
   });
+
+  const liveCaps = {
+    models: [
+      { id: "gemini-5-preview", label: "Gemini 5 Preview", efforts: ["low", "max"] },
+      { id: "gemini-pro-orchestrator", label: "Orchestrator", efforts: [] },
+    ],
+    modes: [
+      { id: "auto", label: "Auto", description: "Auto" },
+      { id: "plan", label: "Plan", description: "Plan" },
+    ],
+    commands: [],
+  };
+  assert.deepEqual(
+    antigravityModelOptions("", liveCaps).map((item) => item.id),
+    ["gemini-5-preview", "gemini-pro-orchestrator"],
+  );
+  assert.deepEqual(
+    antigravityReasoningEffortsForModel("gemini-5-preview", liveCaps).map((item) => item.value),
+    ["low", "max"],
+  );
+  assert.deepEqual(
+    antigravityModeOptions(liveCaps).map((item) => item.value),
+    ["", "auto", "plan"],
+  );
 });

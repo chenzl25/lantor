@@ -61,6 +61,7 @@ use crate::runtime::{
 use crate::ui_notifications::reconcile_work_item_change;
 use crate::usage::{record_turn_usage, RunUsage};
 
+mod attachments;
 mod interrupt;
 mod protocol;
 mod steer;
@@ -69,14 +70,17 @@ mod turn;
 pub(crate) use interrupt::interrupt_warm_antigravity_run;
 pub(crate) use steer::steerable_antigravity_turn_surface;
 
+use attachments::{build_acp_prompt_blocks, load_turn_trigger_context};
 use protocol::{
-    acp_config_option_state, acp_has_config_options, acp_initialize_request, acp_is_auth_error,
-    acp_is_network_error, acp_message_text_delta, acp_prompt_request, acp_prompt_result,
-    acp_response_error, acp_response_id, acp_session_id, acp_session_new_request,
-    acp_session_resume_request, acp_set_config_option_request, acp_thought_delta,
-    acp_tool_call_failed, acp_tool_call_started, acp_unattended_server_request_response,
-    acp_usage_update_context_tokens, agy_command_text, agy_model_and_effort, agy_stream_key,
-    agy_surface_boundary_marker, agy_write_json, AGY_ACP_ARGS,
+    acp_available_commands, acp_config_option_state, acp_has_config_options,
+    acp_initialize_request, acp_is_auth_error, acp_is_network_error, acp_message_text_delta,
+    acp_prompt_request_blocks, acp_prompt_result, acp_response_error, acp_response_id,
+    acp_session_id, acp_session_new_request, acp_session_resume_request,
+    acp_set_config_option_request, acp_thought_delta, acp_tool_call_completed,
+    acp_tool_call_failed, acp_tool_call_started, acp_tool_call_update_id,
+    acp_unattended_server_request_response, acp_update_steps, acp_usage_update_context_tokens,
+    agy_command_text, agy_model_and_effort, agy_stream_key, agy_surface_boundary_marker,
+    agy_write_json, AcpToolCallMeta, AGY_ACP_ARGS,
 };
 use steer::{settle_antigravity_steer_request, steer_warm_antigravity_turn_if_same_surface};
 use turn::{finish_warm_antigravity_turn, store_antigravity_context_tokens};
@@ -125,7 +129,9 @@ pub(crate) struct WarmAntigravityState {
     pending_rpc: HashMap<i64, oneshot::Sender<PendingRpcResult>>,
     applied_model: String,
     applied_effort: String,
+    applied_mode: String,
     supports_thought_level: bool,
+    supports_mode: bool,
     last_surface: Option<AntigravitySurface>,
     injected_memory_context: Option<String>,
     context_tokens: i64,
@@ -180,6 +186,7 @@ struct AntigravityActiveTurn {
     in_flight_prompts: VecDeque<i64>,
     steers: HashMap<i64, AntigravitySteerRequest>,
     seen_tool_call_ids: HashSet<String>,
+    tool_calls_meta: HashMap<String, AcpToolCallMeta>,
     /// Everything streamed into the reply so far.
     streamed_text: String,
     /// Text emitted since the most recent tool call or steer boundary.
@@ -209,8 +216,24 @@ struct AntigravityRuntimeConfig<'a> {
     handle: &'a str,
     model: &'a str,
     reasoning_effort: &'a str,
+    execution_mode: &'a str,
     working_directory: &'a str,
     environment_variables: &'a str,
+}
+
+#[derive(Clone, Copy)]
+struct DesiredAcpConfig<'a> {
+    model: &'a str,
+    effort: &'a str,
+    mode: &'a str,
+}
+
+struct AppliedAcpConfig {
+    model: String,
+    effort: String,
+    mode: String,
+    supports_thought_level: bool,
+    supports_mode: bool,
 }
 
 enum SpawnAntigravityError {
@@ -223,14 +246,16 @@ struct AcpBootstrapIo<'a> {
     stdin: &'a mut tokio::process::ChildStdin,
     next_request_id: &'a mut i64,
     context_tokens: &'a mut i64,
+    discovered_commands:
+        &'a mut Option<Vec<crate::application::antigravity::AntigravitySlashCommand>>,
 }
 
 struct AcpHandshakeOutcome {
     session_id: String,
     resumed: bool,
-    applied_model: String,
-    applied_effort: String,
-    supports_thought_level: bool,
+    session_response: Value,
+    discovered_commands: Option<Vec<crate::application::antigravity::AntigravitySlashCommand>>,
+    applied: AppliedAcpConfig,
     lost_conversation: Option<String>,
 }
 
@@ -307,13 +332,15 @@ async fn last_antigravity_surface(
 }
 
 /// Reads stdout lines during bootstrap until the JSON-RPC response matching
-/// `expected_id` arrives, ignoring notifications and answering unexpected
-/// server requests so handshake never stalls.
+/// `expected_id` arrives, collecting any `usage_update` or
+/// `available_commands_update` notifications and answering unexpected server
+/// requests so handshake never stalls.
 async fn read_bootstrap_rpc_response(
     reader: &mut BufReader<ChildStdout>,
     stdin: &mut tokio::process::ChildStdin,
     expected_id: i64,
     context_tokens: &mut i64,
+    discovered_commands: &mut Option<Vec<crate::application::antigravity::AntigravitySlashCommand>>,
 ) -> Result<Value, String> {
     let future = async {
         let mut line = String::new();
@@ -335,6 +362,9 @@ async fn read_bootstrap_rpc_response(
             if let Some(used) = acp_usage_update_context_tokens(&value) {
                 *context_tokens = used;
             }
+            if let Some(commands) = acp_available_commands(&value) {
+                *discovered_commands = Some(commands);
+            }
             if acp_response_id(&value) == Some(expected_id) {
                 return Ok(value);
             }
@@ -349,65 +379,120 @@ async fn apply_bootstrap_config(
     io: &mut AcpBootstrapIo<'_>,
     session_id: &str,
     session_response: &Value,
-    desired_model: &str,
-    desired_effort: &str,
-) -> Result<(String, String, bool), SpawnAntigravityError> {
+    desired: DesiredAcpConfig<'_>,
+) -> Result<AppliedAcpConfig, SpawnAntigravityError> {
     let mut latest = session_response.clone();
     let mut applied_model = acp_config_option_state(&latest, "model")
         .flatten()
         .unwrap_or_default()
         .to_owned();
-    if !desired_model.is_empty() && desired_model != applied_model {
+    if !desired.model.is_empty() && desired.model != applied_model {
         let id = *io.next_request_id;
         *io.next_request_id += 1;
         agy_write_json(
             io.stdin,
-            acp_set_config_option_request(id, session_id, "model", desired_model),
+            acp_set_config_option_request(id, session_id, "model", desired.model),
         )
         .await
         .map_err(SpawnAntigravityError::Other)?;
-        let resp = read_bootstrap_rpc_response(io.reader, io.stdin, id, io.context_tokens)
-            .await
-            .map_err(SpawnAntigravityError::Other)?;
+        let resp = read_bootstrap_rpc_response(
+            io.reader,
+            io.stdin,
+            id,
+            io.context_tokens,
+            io.discovered_commands,
+        )
+        .await
+        .map_err(SpawnAntigravityError::Other)?;
         if let Some((code, msg)) = acp_response_error(&resp) {
             if acp_is_auth_error(code, &msg) {
                 return Err(SpawnAntigravityError::AuthRequired(msg));
             }
             return Err(SpawnAntigravityError::Other(format!(
-                "agy acp rejected model {desired_model}: {msg}"
+                "agy acp rejected model {}: {msg}",
+                desired.model
             )));
         }
         latest = resp;
-        applied_model = desired_model.to_owned();
+        applied_model = desired.model.to_owned();
     }
 
     let has_config_options = acp_has_config_options(&latest);
     let thought_option = acp_config_option_state(&latest, "thought_level");
     let supports_thought_level = !has_config_options || thought_option.is_some();
     let mut applied_effort = thought_option.flatten().unwrap_or_default().to_owned();
-    if !desired_effort.is_empty() && supports_thought_level && desired_effort != applied_effort {
+    if !desired.effort.is_empty() && supports_thought_level && desired.effort != applied_effort {
         let id = *io.next_request_id;
         *io.next_request_id += 1;
         agy_write_json(
             io.stdin,
-            acp_set_config_option_request(id, session_id, "thought_level", desired_effort),
+            acp_set_config_option_request(id, session_id, "thought_level", desired.effort),
         )
         .await
         .map_err(SpawnAntigravityError::Other)?;
-        let resp = read_bootstrap_rpc_response(io.reader, io.stdin, id, io.context_tokens)
-            .await
-            .map_err(SpawnAntigravityError::Other)?;
+        let resp = read_bootstrap_rpc_response(
+            io.reader,
+            io.stdin,
+            id,
+            io.context_tokens,
+            io.discovered_commands,
+        )
+        .await
+        .map_err(SpawnAntigravityError::Other)?;
         if let Some((code, msg)) = acp_response_error(&resp) {
             if acp_is_auth_error(code, &msg) {
                 return Err(SpawnAntigravityError::AuthRequired(msg));
             }
             return Err(SpawnAntigravityError::Other(format!(
-                "agy acp rejected thought_level {desired_effort}: {msg}"
+                "agy acp rejected thought_level {}: {msg}",
+                desired.effort
             )));
         }
-        applied_effort = desired_effort.to_owned();
+        latest = resp;
+        applied_effort = desired.effort.to_owned();
     }
-    Ok((applied_model, applied_effort, supports_thought_level))
+
+    let has_config_options = acp_has_config_options(&latest);
+    let mode_option = acp_config_option_state(&latest, "mode");
+    let supports_mode = !has_config_options || mode_option.is_some();
+    let mut applied_mode = mode_option.flatten().unwrap_or_default().to_owned();
+    if !desired.mode.is_empty() && supports_mode && desired.mode != applied_mode {
+        let id = *io.next_request_id;
+        *io.next_request_id += 1;
+        agy_write_json(
+            io.stdin,
+            acp_set_config_option_request(id, session_id, "mode", desired.mode),
+        )
+        .await
+        .map_err(SpawnAntigravityError::Other)?;
+        let resp = read_bootstrap_rpc_response(
+            io.reader,
+            io.stdin,
+            id,
+            io.context_tokens,
+            io.discovered_commands,
+        )
+        .await
+        .map_err(SpawnAntigravityError::Other)?;
+        if let Some((code, msg)) = acp_response_error(&resp) {
+            if acp_is_auth_error(code, &msg) {
+                return Err(SpawnAntigravityError::AuthRequired(msg));
+            }
+            return Err(SpawnAntigravityError::Other(format!(
+                "agy acp rejected mode {}: {msg}",
+                desired.mode
+            )));
+        }
+        applied_mode = desired.mode.to_owned();
+    }
+
+    Ok(AppliedAcpConfig {
+        model: applied_model,
+        effort: applied_effort,
+        mode: applied_mode,
+        supports_thought_level,
+        supports_mode,
+    })
 }
 
 async fn get_or_spawn_warm_antigravity_runtime(
@@ -466,6 +551,7 @@ async fn spawn_warm_antigravity_runtime(
     let standing_prompt = antigravity_standing_prompt(config.handle);
     let (desired_model, desired_effort) =
         agy_model_and_effort(config.model, config.reasoning_effort);
+    let desired_mode = config.execution_mode.trim().to_owned();
 
     let mut command = Command::new(AGY_COMMAND);
     command.args(AGY_ACP_ARGS);
@@ -518,6 +604,7 @@ async fn spawn_warm_antigravity_runtime(
     let mut reader = BufReader::new(stdout);
     let mut next_request_id = 1_i64;
     let mut context_tokens = stored.as_ref().map_or(0, |(_, tokens)| *tokens);
+    let mut discovered_commands = None;
 
     let handshake_result: Result<AcpHandshakeOutcome, SpawnAntigravityError> = async {
         // 1. initialize
@@ -526,10 +613,15 @@ async fn spawn_warm_antigravity_runtime(
         agy_write_json(&mut stdin, acp_initialize_request(init_id))
             .await
             .map_err(SpawnAntigravityError::Other)?;
-        let init_resp =
-            read_bootstrap_rpc_response(&mut reader, &mut stdin, init_id, &mut context_tokens)
-                .await
-                .map_err(SpawnAntigravityError::Other)?;
+        let init_resp = read_bootstrap_rpc_response(
+            &mut reader,
+            &mut stdin,
+            init_id,
+            &mut context_tokens,
+            &mut discovered_commands,
+        )
+        .await
+        .map_err(SpawnAntigravityError::Other)?;
         if let Some((code, msg)) = acp_response_error(&init_resp) {
             if acp_is_auth_error(code, &msg) {
                 return Err(SpawnAntigravityError::AuthRequired(msg));
@@ -559,6 +651,7 @@ async fn spawn_warm_antigravity_runtime(
                 &mut stdin,
                 resume_id,
                 &mut context_tokens,
+                &mut discovered_commands,
             )
             .await
             .map_err(SpawnAntigravityError::Other)?;
@@ -590,10 +683,15 @@ async fn spawn_warm_antigravity_runtime(
             )
             .await
             .map_err(SpawnAntigravityError::Other)?;
-            let resp =
-                read_bootstrap_rpc_response(&mut reader, &mut stdin, new_id, &mut context_tokens)
-                    .await
-                    .map_err(SpawnAntigravityError::Other)?;
+            let resp = read_bootstrap_rpc_response(
+                &mut reader,
+                &mut stdin,
+                new_id,
+                &mut context_tokens,
+                &mut discovered_commands,
+            )
+            .await
+            .map_err(SpawnAntigravityError::Other)?;
             if let Some((code, msg)) = acp_response_error(&resp) {
                 if acp_is_auth_error(code, &msg) {
                     return Err(SpawnAntigravityError::AuthRequired(msg));
@@ -616,28 +714,32 @@ async fn spawn_warm_antigravity_runtime(
         let session_id = session_id.expect("session_id resolved");
         let session_response = session_response.expect("session_response resolved");
 
-        // 3. Apply model & thinking level before the first turn.
+        // 3. Apply model, thinking level, and execution mode before the first turn.
         let mut bootstrap_io = AcpBootstrapIo {
             reader: &mut reader,
             stdin: &mut stdin,
             next_request_id: &mut next_request_id,
             context_tokens: &mut context_tokens,
+            discovered_commands: &mut discovered_commands,
         };
-        let (applied_model, applied_effort, supports_thought_level) = apply_bootstrap_config(
+        let applied = apply_bootstrap_config(
             &mut bootstrap_io,
             &session_id,
             &session_response,
-            &desired_model,
-            &desired_effort,
+            DesiredAcpConfig {
+                model: &desired_model,
+                effort: &desired_effort,
+                mode: &desired_mode,
+            },
         )
         .await?;
 
         Ok(AcpHandshakeOutcome {
             session_id,
             resumed,
-            applied_model,
-            applied_effort,
-            supports_thought_level,
+            session_response,
+            discovered_commands,
+            applied,
             lost_conversation,
         })
     }
@@ -646,9 +748,9 @@ async fn spawn_warm_antigravity_runtime(
     let AcpHandshakeOutcome {
         session_id,
         resumed,
-        applied_model,
-        applied_effort,
-        supports_thought_level,
+        session_response,
+        discovered_commands,
+        applied,
         lost_conversation,
     } = match handshake_result {
         Ok(result) => result,
@@ -671,6 +773,12 @@ async fn spawn_warm_antigravity_runtime(
             return Err(err);
         }
     };
+
+    crate::application::antigravity::record_live_session_capabilities(pool, &session_response)
+        .await;
+    if let Some(commands) = discovered_commands {
+        crate::application::antigravity::record_live_slash_commands(pool, commands).await;
+    }
 
     if let Some(lost) = lost_conversation {
         forget_session_context(pool, agent_id, ANTIGRAVITY_RUNTIME)
@@ -710,9 +818,11 @@ async fn spawn_warm_antigravity_runtime(
             active: None,
             next_request_id,
             pending_rpc: HashMap::new(),
-            applied_model,
-            applied_effort,
-            supports_thought_level,
+            applied_model: applied.model,
+            applied_effort: applied.effort,
+            applied_mode: applied.mode,
+            supports_thought_level: applied.supports_thought_level,
+            supports_mode: applied.supports_mode,
             last_surface,
             injected_memory_context,
             context_tokens,
@@ -820,30 +930,37 @@ async fn send_live_acp_rpc(
     }
 }
 
-/// Applies model and thinking level changes live on an idle warm ACP session
-/// without restarting the process.
+/// Applies model, thinking level, and execution mode changes live on an idle
+/// warm ACP session without restarting the process.
 async fn apply_live_config_if_changed(
     pool: &SqlitePool,
     agent_id: Uuid,
     runtime: &Arc<WarmAntigravityRuntime>,
-    desired_model: &str,
-    desired_effort: &str,
+    desired: DesiredAcpConfig<'_>,
 ) -> CommandResult<()> {
-    let (need_model, mut supports_thought_level, mut applied_effort) = {
+    let (
+        need_model,
+        mut supports_thought_level,
+        mut applied_effort,
+        mut supports_mode,
+        mut applied_mode,
+    ) = {
         let state = runtime.state.lock().await;
         if state.active.is_some() {
             return Ok(());
         }
         (
-            !desired_model.is_empty() && desired_model != state.applied_model,
+            !desired.model.is_empty() && desired.model != state.applied_model,
             state.supports_thought_level,
             state.applied_effort.clone(),
+            state.supports_mode,
+            state.applied_mode.clone(),
         )
     };
     let session_id = runtime.provider.session_id.clone();
     if need_model {
         match send_live_acp_rpc(runtime, |id| {
-            acp_set_config_option_request(id, &session_id, "model", desired_model)
+            acp_set_config_option_request(id, &session_id, "model", desired.model)
         })
         .await
         {
@@ -852,10 +969,19 @@ async fn apply_live_config_if_changed(
                 let thought_option = acp_config_option_state(&resp, "thought_level");
                 supports_thought_level = !has_options || thought_option.is_some();
                 applied_effort = thought_option.flatten().unwrap_or_default().to_owned();
+                let mode_option = acp_config_option_state(&resp, "mode");
+                if has_options {
+                    supports_mode = mode_option.is_some();
+                    if let Some(current_mode) = mode_option.flatten() {
+                        applied_mode = current_mode.to_owned();
+                    }
+                }
                 let mut state = runtime.state.lock().await;
-                state.applied_model = desired_model.to_owned();
+                state.applied_model = desired.model.to_owned();
                 state.supports_thought_level = supports_thought_level;
                 state.applied_effort = applied_effort.clone();
+                state.supports_mode = supports_mode;
+                state.applied_mode = applied_mode.clone();
             }
             Err(err) => {
                 record_agent_activity(
@@ -872,16 +998,16 @@ async fn apply_live_config_if_changed(
         }
     }
     let need_effort =
-        !desired_effort.is_empty() && supports_thought_level && desired_effort != applied_effort;
+        !desired.effort.is_empty() && supports_thought_level && desired.effort != applied_effort;
     if need_effort {
         match send_live_acp_rpc(runtime, |id| {
-            acp_set_config_option_request(id, &session_id, "thought_level", desired_effort)
+            acp_set_config_option_request(id, &session_id, "thought_level", desired.effort)
         })
         .await
         {
             Ok(_) => {
                 let mut state = runtime.state.lock().await;
-                state.applied_effort = desired_effort.to_owned();
+                state.applied_effort = desired.effort.to_owned();
             }
             Err(err) => {
                 record_agent_activity(
@@ -890,6 +1016,30 @@ async fn apply_live_config_if_changed(
                     None,
                     "warning",
                     "Could not switch Antigravity thinking level live",
+                    err,
+                )
+                .await?;
+            }
+        }
+    }
+    let need_mode = !desired.mode.is_empty() && supports_mode && desired.mode != applied_mode;
+    if need_mode {
+        match send_live_acp_rpc(runtime, |id| {
+            acp_set_config_option_request(id, &session_id, "mode", desired.mode)
+        })
+        .await
+        {
+            Ok(_) => {
+                let mut state = runtime.state.lock().await;
+                state.applied_mode = desired.mode.to_owned();
+            }
+            Err(err) => {
+                record_agent_activity(
+                    pool,
+                    Some(agent_id),
+                    None,
+                    "warning",
+                    "Could not switch Antigravity execution mode live",
                     err,
                 )
                 .await?;
@@ -908,6 +1058,7 @@ pub(crate) async fn supervisor_start_antigravity_streaming_agent(
     handle: String,
     model: String,
     reasoning_effort: String,
+    execution_mode: String,
     working_directory: String,
     environment_variables: String,
     work_item_prompt: String,
@@ -918,8 +1069,9 @@ pub(crate) async fn supervisor_start_antigravity_streaming_agent(
     let prompt = build_antigravity_streaming_prompt(&work_item_prompt);
     let model = model.trim().to_owned();
     let reasoning_effort = reasoning_effort.trim().to_owned();
+    let execution_mode = execution_mode.trim().to_owned();
     let (desired_model, desired_effort) = agy_model_and_effort(&model, &reasoning_effort);
-    let command_text = agy_command_text(&model, &reasoning_effort);
+    let command_text = agy_command_text(&model, &reasoning_effort, &execution_mode);
 
     let (channel_id, thread_root_id) = match work_item_id {
         Some(work_item_id) => {
@@ -950,6 +1102,7 @@ pub(crate) async fn supervisor_start_antigravity_streaming_agent(
             handle: &handle,
             model: &model,
             reasoning_effort: &reasoning_effort,
+            execution_mode: &execution_mode,
             working_directory: &working_directory,
             environment_variables: &environment_variables,
         },
@@ -1018,8 +1171,18 @@ pub(crate) async fn supervisor_start_antigravity_streaming_agent(
         }
     }
 
-    // Apply model / thinking level changes live before starting the turn.
-    apply_live_config_if_changed(pool, agent_id, &runtime, &desired_model, &desired_effort).await?;
+    // Apply model / thinking level / execution mode changes live before starting the turn.
+    apply_live_config_if_changed(
+        pool,
+        agent_id,
+        &runtime,
+        DesiredAcpConfig {
+            model: &desired_model,
+            effort: &desired_effort,
+            mode: &execution_mode,
+        },
+    )
+    .await?;
 
     let current_surface = AntigravitySurface {
         channel_id,
@@ -1050,9 +1213,26 @@ pub(crate) async fn supervisor_start_antigravity_streaming_agent(
         ),
         None => (prompt.clone(), None),
     };
+    let known_commands = crate::application::antigravity::known_slash_command_names(pool).await;
+    let trigger = load_turn_trigger_context(pool, work_item_id, &known_commands).await?;
+    let prompt_blocks = build_acp_prompt_blocks(&trigger, &turn_prompt);
+    let mut extra_log = String::new();
+    if let Some(ref slash_command) = trigger.slash_command {
+        extra_log.push_str(&format!(
+            "[agy] native slash command block: {slash_command}\n"
+        ));
+    }
+    if !trigger.attached_names.is_empty() {
+        extra_log.push_str(&format!(
+            "[agy] attached {} native multimodal block(s): {}\n",
+            trigger.attached_names.len(),
+            trigger.attached_names.join(", ")
+        ));
+    }
 
-    let initial_log =
-        format!("$ {command_text}\n[warm process reused]\n\n[streaming agent request]\n{prompt}\n");
+    let initial_log = format!(
+        "$ {command_text}\n[warm process reused]\n{extra_log}\n[streaming agent request]\n{prompt}\n"
+    );
     let mut transaction = pool.begin().await.map_err(to_string)?;
     let run_id = create_run_in_tx(
         &mut transaction,
@@ -1141,6 +1321,7 @@ pub(crate) async fn supervisor_start_antigravity_streaming_agent(
                 in_flight_prompts,
                 steers: HashMap::new(),
                 seen_tool_call_ids: HashSet::new(),
+                tool_calls_meta: HashMap::new(),
                 streamed_text: String::new(),
                 step_text: String::new(),
                 has_interim_text: false,
@@ -1182,7 +1363,7 @@ pub(crate) async fn supervisor_start_antigravity_streaming_agent(
         let mut stdin = runtime.stdin.lock().await;
         agy_write_json(
             &mut stdin,
-            acp_prompt_request(request_id, session_id, &turn_prompt),
+            acp_prompt_request_blocks(request_id, session_id, prompt_blocks),
         )
         .await
     };
@@ -1303,6 +1484,11 @@ async fn handle_antigravity_stdout_line(
             let _ = tx.send(payload);
             return Ok(());
         }
+    }
+
+    if let Some(commands) = acp_available_commands(&value) {
+        crate::application::antigravity::record_live_slash_commands(pool, commands).await;
+        return Ok(());
     }
 
     let Some(run_id) = active_run_id else {
@@ -1463,6 +1649,34 @@ async fn apply_antigravity_update(
         return Ok(());
     }
 
+    if let Some(plan) = acp_update_steps(value) {
+        let is_duplicate = {
+            let mut state = runtime.state.lock().await;
+            let Some(active) = state
+                .active
+                .as_mut()
+                .filter(|active| active.run_id == run_id)
+            else {
+                return Ok(());
+            };
+            plan.tool_call_id
+                .as_ref()
+                .is_some_and(|id| !active.seen_tool_call_ids.insert(id.clone()))
+        };
+        if !is_duplicate {
+            record_agent_activity(
+                pool,
+                Some(agent_id),
+                Some(run_id),
+                "thinking",
+                plan.title,
+                plan.detail,
+            )
+            .await?;
+        }
+        return Ok(());
+    }
+
     if let Some(tool) = acp_tool_call_started(value) {
         let (is_duplicate, interim_note) = {
             let mut state = runtime.state.lock().await;
@@ -1480,6 +1694,16 @@ async fn apply_antigravity_update(
             if duplicate {
                 (true, None)
             } else {
+                if let Some(ref tool_call_id) = tool.tool_call_id {
+                    active.tool_calls_meta.insert(
+                        tool_call_id.clone(),
+                        AcpToolCallMeta {
+                            name: tool.name.clone(),
+                            kind: tool.kind,
+                            target: tool.detail.clone(),
+                        },
+                    );
+                }
                 active.thought_logged_for_step = false;
                 let taken = std::mem::take(&mut active.step_text);
                 let prose = non_control_prose(&taken);
@@ -1531,6 +1755,41 @@ async fn apply_antigravity_update(
                 .await?
             }
         }
+        return Ok(());
+    }
+
+    if let Some(tool_call_id) = acp_tool_call_update_id(value) {
+        let meta = {
+            let state = runtime.state.lock().await;
+            state
+                .active
+                .as_ref()
+                .filter(|active| active.run_id == run_id)
+                .and_then(|active| active.tool_calls_meta.get(tool_call_id))
+                .cloned()
+        };
+        if let Some(completion) = acp_tool_call_completed(value, meta.as_ref()) {
+            record_agent_activity(
+                pool,
+                Some(agent_id),
+                Some(run_id),
+                completion.kind,
+                completion.title,
+                completion.detail,
+            )
+            .await?;
+            return Ok(());
+        }
+    } else if let Some(completion) = acp_tool_call_completed(value, None) {
+        record_agent_activity(
+            pool,
+            Some(agent_id),
+            Some(run_id),
+            completion.kind,
+            completion.title,
+            completion.detail,
+        )
+        .await?;
         return Ok(());
     }
 
@@ -1848,6 +2107,7 @@ mod tests {
                         in_flight_prompts: VecDeque::from([1]),
                         steers: HashMap::new(),
                         seen_tool_call_ids: HashSet::new(),
+                        tool_calls_meta: HashMap::new(),
                         streamed_text: String::new(),
                         step_text: String::new(),
                         has_interim_text: false,
@@ -1865,7 +2125,9 @@ mod tests {
                     pending_rpc: HashMap::new(),
                     applied_model: String::new(),
                     applied_effort: String::new(),
+                    applied_mode: String::new(),
                     supports_thought_level: true,
+                    supports_mode: true,
                     last_surface: None,
                     injected_memory_context: None,
                     context_tokens: 0,
@@ -1990,6 +2252,7 @@ mod tests {
                 "agy-live-smoke".to_owned(),
                 "gemini-3.8-flash".to_owned(),
                 "low".to_owned(),
+                "auto".to_owned(),
                 workdir.to_string_lossy().into_owned(),
                 String::new(),
                 "Reply with ONLY the word: PONG_1".to_owned(),
@@ -2048,6 +2311,7 @@ mod tests {
                 "agy-live-smoke".to_owned(),
                 "gemini-3.8-flash".to_owned(),
                 "low".to_owned(),
+                "auto".to_owned(),
                 workdir.to_string_lossy().into_owned(),
                 String::new(),
                 "What exact word did you reply in the previous turn? Output ONLY that word."

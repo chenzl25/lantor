@@ -312,6 +312,25 @@ fn normalize_service_tier(runtime: &str, value: Option<&str>) -> CommandResult<S
     }
 }
 
+pub(crate) fn normalize_execution_mode(
+    runtime: &str,
+    value: Option<&str>,
+) -> CommandResult<String> {
+    if !runtime.eq_ignore_ascii_case("antigravity") {
+        return Ok(String::new());
+    }
+    let mode = value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match mode.as_str() {
+        "" => Ok(String::new()),
+        "default" | "accept-edits" | "auto" | "plan" => Ok(mode),
+        _ => Err(format!("invalid Antigravity execution mode: {mode}")),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn create_agent_in_pool(
     pool: &SqlitePool,
@@ -322,6 +341,7 @@ pub(crate) async fn create_agent_in_pool(
     model: String,
     reasoning_effort: Option<String>,
     service_tier: Option<String>,
+    execution_mode: Option<String>,
     avatar: Option<String>,
     description: Option<String>,
     launch_command: String,
@@ -376,6 +396,7 @@ pub(crate) async fn create_agent_in_pool(
     };
     let model = model.as_str();
     let service_tier = normalize_service_tier(runtime, service_tier.as_deref())?;
+    let execution_mode = normalize_execution_mode(runtime, execution_mode.as_deref())?;
     let environment_variables =
         normalize_agent_environment_variables(environment_variables.as_deref())?;
     let stored = sqlx::query(
@@ -401,9 +422,9 @@ pub(crate) async fn create_agent_in_pool(
         insert into agents (
             handle, display_name, role, status, runtime, model, avatar, description,
             launch_command, environment_variables, working_directory, daily_budget_micros,
-            context_limit_tokens, reasoning_effort, service_tier
+            context_limit_tokens, reasoning_effort, service_tier, execution_mode
         )
-        values ($1, $2, $3, 'idle', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+        values ($1, $2, $3, 'idle', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
         on conflict (handle) do update set
             display_name = excluded.display_name,
             role = excluded.role,
@@ -417,7 +438,8 @@ pub(crate) async fn create_agent_in_pool(
             daily_budget_micros = excluded.daily_budget_micros,
             context_limit_tokens = excluded.context_limit_tokens,
             reasoning_effort = excluded.reasoning_effort,
-            service_tier = excluded.service_tier
+            service_tier = excluded.service_tier,
+            execution_mode = excluded.execution_mode
         returning id
         "#,
     )
@@ -435,6 +457,7 @@ pub(crate) async fn create_agent_in_pool(
     .bind(context_limit_tokens)
     .bind(&reasoning_effort)
     .bind(&service_tier)
+    .bind(&execution_mode)
     .fetch_one(&mut *transaction)
     .await
     .map_err(to_string)?;
@@ -463,8 +486,8 @@ pub(crate) async fn create_agent_in_pool(
         "profile",
         "Agent profile saved",
         format!(
-            "runtime={} model={} reasoning_effort={} service_tier={}",
-            runtime, model, reasoning_effort, service_tier
+            "runtime={} model={} reasoning_effort={} service_tier={} execution_mode={}",
+            runtime, model, reasoning_effort, service_tier, execution_mode
         ),
     )
     .await?;
@@ -482,6 +505,7 @@ pub(crate) async fn update_agent_in_pool(
     model: String,
     reasoning_effort: Option<String>,
     service_tier: Option<String>,
+    execution_mode: Option<String>,
     avatar: Option<String>,
     description: String,
     launch_command: String,
@@ -533,6 +557,7 @@ pub(crate) async fn update_agent_in_pool(
     };
     let model = model.as_str();
     let service_tier = normalize_service_tier(runtime, service_tier.as_deref())?;
+    let execution_mode = normalize_execution_mode(runtime, execution_mode.as_deref())?;
     let environment_variables =
         normalize_agent_environment_variables(environment_variables.as_deref())?;
     let stored = sqlx::query(
@@ -569,7 +594,8 @@ pub(crate) async fn update_agent_in_pool(
             daily_budget_micros = $12,
             context_limit_tokens = $13,
             reasoning_effort = $14,
-            service_tier = $15
+            service_tier = $15,
+            execution_mode = $16
         where id = $1
         "#,
     )
@@ -588,6 +614,7 @@ pub(crate) async fn update_agent_in_pool(
     .bind(context_limit_tokens)
     .bind(&reasoning_effort)
     .bind(&service_tier)
+    .bind(&execution_mode)
     .execute(&mut *transaction)
     .await
     .map_err(to_string)?;
@@ -616,8 +643,8 @@ pub(crate) async fn update_agent_in_pool(
         "profile",
         "Agent profile updated",
         format!(
-            "runtime={} model={} reasoning_effort={} service_tier={}",
-            runtime, model, reasoning_effort, service_tier
+            "runtime={} model={} reasoning_effort={} service_tier={} execution_mode={}",
+            runtime, model, reasoning_effort, service_tier, execution_mode
         ),
     )
     .await?;
@@ -766,6 +793,7 @@ async fn load_agents_with_details(
             model,
             reasoning_effort,
             service_tier,
+            execution_mode,
             avatar,
             description,
             case when $2 then launch_command else '' end as launch_command,
@@ -852,6 +880,7 @@ async fn load_agents_with_details(
                 model: row.get("model"),
                 reasoning_effort: row.get("reasoning_effort"),
                 service_tier: row.get("service_tier"),
+                execution_mode: row.get("execution_mode"),
                 avatar: row.get("avatar"),
                 description: row.get("description"),
                 launch_command: row.get("launch_command"),
@@ -880,8 +909,8 @@ async fn load_agents_with_details(
 #[cfg(test)]
 mod tests {
     use super::{
-        delete_agent_in_pool, normalize_antigravity_model_and_effort, normalize_reasoning_effort,
-        split_antigravity_legacy_model, update_agent_in_pool,
+        delete_agent_in_pool, normalize_antigravity_model_and_effort, normalize_execution_mode,
+        normalize_reasoning_effort, split_antigravity_legacy_model, update_agent_in_pool,
     };
     use crate::attachments::write_attachment_file;
     use crate::db::{db_connect_with_url, migrate};
@@ -1137,6 +1166,7 @@ mod tests {
             Some(reasoning_effort.to_owned()),
             None,
             None,
+            None,
             description.to_owned(),
             String::new(),
             None,
@@ -1296,5 +1326,21 @@ mod tests {
                 "{model} should reject {effort}"
             );
         }
+
+        for mode in ["default", "accept-edits", "auto", "plan"] {
+            assert_eq!(
+                normalize_execution_mode("antigravity", Some(mode)),
+                Ok(mode.to_owned())
+            );
+        }
+        assert_eq!(
+            normalize_execution_mode("antigravity", None),
+            Ok(String::new())
+        );
+        assert!(normalize_execution_mode("antigravity", Some("yolo")).is_err());
+        assert_eq!(
+            normalize_execution_mode("codex", Some("plan")),
+            Ok(String::new())
+        );
     }
 }

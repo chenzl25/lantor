@@ -60,9 +60,22 @@ keyring credentials.
 - **Turns.** After `initialize` and `session/new` (or `session/resume`), each
   turn sends a `session/prompt` JSON-RPC request. `agy` streams
   `session/update` notifications (`agent_message_chunk`, `agent_thought_chunk`,
-  `tool_call`, `tool_call_update`, `usage_update`) and finishes with the
-  prompt's JSON-RPC response. Shell commands, file edits, file reads, searches,
-  subagent calls, and tool failures show as structured activities.
+  `tool_call`, `tool_call_update`, `usage_update`, `available_commands_update`)
+  and finishes with the prompt's JSON-RPC response. Shell commands (with exit
+  code and output snippets), file edits (with compact unified diffs and `+N -M`
+  summaries), `update_steps` plan checklists, file reads, searches, subagent
+  calls, and tool failures show as structured activities.
+- **Native multimodal attachments & slash commands.** Image attachments
+  (`image/png`, `jpeg`, `webp`, `gif`, up to 10 MiB, max 4 per turn) and small
+  UTF-8 text/code attachments (up to 64 KiB, max 4 per turn) on the triggering
+  owner message(s) are embedded directly as ACP `image` and `resource` prompt
+  blocks (both on primary turns and mid-turn steers). When an owner message
+  starts with a known Antigravity slash command or skill (e.g. `/plan`,
+  `/compact`, `/boost`, `/grill-me`, or custom skills discovered from
+  `available_commands_update`), Lantor sends that command as the first text
+  block so `agy acp` expands it natively, followed by Lantor's turn context block
+  and any attachments. The channel and thread composers offer `/` autocomplete
+  for Antigravity DMs and channels.
 - **Reply.** Text streams into the reply as it arrives. When notes were written
   before tool calls or a mid-turn steer, the finished reply keeps only the
   final post-tool answer while earlier notes remain in activity progress.
@@ -80,14 +93,17 @@ keyring credentials.
   `session/resume`, without touching `GEMINI.md` or `AGENTS.md`. Any legacy
   Lantor-generated `GEMINI.md` (identified by Lantor's marker comment) is
   automatically cleaned up on spawn so instructions are never duplicated.
-- **Model and effort.** Profiles pick a base model (`gemini-4-carbon`,
-  `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-4-argon`, `gemini-3.8-flash`,
-  `gemini-3.1-pro`) and a separate thinking effort (`thought_level`), limited
-  to each model's supported range (`low` through `xhigh` for Neon, `low` and
-  `high` for 3.1 Pro, `low` through `high` for the rest). Legacy profiles
+- **Dynamic models, effort, and execution mode.** Live warm ACP sessions
+  publish available models (including `gemini-pro-orchestrator`), execution
+  modes (`default`, `accept-edits`, `auto`, `plan`), and slash commands into
+  `antigravity_capabilities_cache` (`POST /api/load_antigravity_capabilities`,
+  with `agy models` CLI fallback). Profiles store a base model, thinking effort
+  (`thought_level`), and execution mode (`execution_mode`). Legacy profiles
   saved with a suffixed id such as `gemini-4-neon-xhigh` are split into base
-  model and effort automatically. Changing model or thinking effort applies
-  live via `session/set_config_option` without restarting the warm process.
+  model and effort automatically. Changing model, thinking effort, or execution
+  mode—including via the inline live quick-switchers in the agent Profile
+  drawer—applies live via `session/set_config_option` without restarting the
+  warm process.
 - **Usage, retries, and auth.** Per-turn token counts (`inputTokens`,
   `cachedReadTokens`, `cachedWriteTokens`, `outputTokens`, where `outputTokens`
   already includes `thoughtTokens`) come from each `session/prompt` response,

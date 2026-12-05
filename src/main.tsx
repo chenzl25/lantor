@@ -156,6 +156,7 @@ import {
   AgentForm,
   AgentRun,
   AgentWorkItem,
+  AntigravityCapabilities,
   Artifact,
   Bootstrap,
   Channel,
@@ -946,6 +947,8 @@ function App() {
   const [artifactViewer, setArtifactViewer] = useState<Artifact | null>(null);
   const referenceNavigationRequestRef = useRef(0);
   const [runtimeChecks, setRuntimeChecks] = useState<Record<string, RuntimeCheck>>({});
+  const [antigravityCapabilities, setAntigravityCapabilities] = useState<AntigravityCapabilities | null>(null);
+  const antigravityCapsLoadedRef = useRef(false);
   const [threadPanelWidth, setThreadPanelWidth] = useState(() => {
     const value = getStoredNumber(
       THREAD_PANEL_WIDTH_STORAGE_KEY,
@@ -1210,6 +1213,16 @@ function App() {
       }),
     );
     setRuntimeChecks(Object.fromEntries(entries));
+  }
+
+  async function refreshAntigravityCapabilities(refresh = false) {
+    try {
+      const caps = await apiInvoke("load_antigravity_capabilities", { refresh });
+      antigravityCapsLoadedRef.current = true;
+      setAntigravityCapabilities(caps);
+    } catch {
+      // Static Antigravity presets remain available when the probe is unreachable.
+    }
   }
 
   function initializeChannelMessageHistory(next: Bootstrap) {
@@ -3674,6 +3687,21 @@ function App() {
     return data.agents.find((agent) => agent.id === selectedAgentId) ?? null;
   }, [data, selectedAgentId]);
 
+  const hasAntigravityAgent = Boolean(data?.agents.some((agent) => agent.runtime === "antigravity"));
+  const wantsAntigravityCaps =
+    hasAntigravityAgent ||
+    showCreateAgentModal ||
+    Boolean(editingAgentId) ||
+    selectedAgent?.runtime === "antigravity";
+
+  useEffect(() => {
+    if (!wantsAntigravityCaps) return;
+    if (antigravityCapsLoadedRef.current && !showCreateAgentModal && !editingAgentId && selectedAgent?.runtime !== "antigravity") {
+      return;
+    }
+    void refreshAntigravityCapabilities(false);
+  }, [wantsAntigravityCaps, showCreateAgentModal, editingAgentId, selectedAgent?.id, selectedAgent?.runtime]);
+
   const visibleThreadId = showThread && !selectedAgent ? activeThreadId : null;
   const visibleThreadActivity = visibleThreadId ? threadActivitiesByRoot.get(visibleThreadId) : undefined;
   useVisibleThreadRead({
@@ -4849,6 +4877,7 @@ function App() {
       model: nextForm.model,
       reasoningEffort: nextForm.reasoningEffort,
       serviceTier: nextForm.serviceTier,
+      executionMode: nextForm.executionMode,
       avatar: nextForm.avatar,
       description: nextForm.description,
       launchCommand: nextForm.launchCommand,
@@ -4886,9 +4915,14 @@ function App() {
       reasoningEffort: runtime === "codex"
         ? normalizeCodexReasoningEffortForModel(model, agentDraft.reasoningEffort || "medium")
         : runtime === "antigravity"
-          ? normalizeAntigravityReasoningEffortForModel(model, agentDraft.reasoningEffort || "medium")
+          ? normalizeAntigravityReasoningEffortForModel(
+              model,
+              agentDraft.reasoningEffort || "medium",
+              antigravityCapabilities,
+            )
           : "",
       serviceTier: runtime === "codex" ? agentDraft.serviceTier : "",
+      executionMode: runtime === "antigravity" ? agentDraft.executionMode : "",
     });
   }
 
@@ -4907,9 +4941,14 @@ function App() {
       reasoningEffort: runtime === "codex"
         ? normalizeCodexReasoningEffortForModel(model, agentEdit.reasoningEffort || "medium")
         : runtime === "antigravity"
-          ? normalizeAntigravityReasoningEffortForModel(model, agentEdit.reasoningEffort || "medium")
+          ? normalizeAntigravityReasoningEffortForModel(
+              model,
+              agentEdit.reasoningEffort || "medium",
+              antigravityCapabilities,
+            )
           : "",
       serviceTier: runtime === "codex" ? agentEdit.serviceTier : "",
+      executionMode: runtime === "antigravity" ? agentEdit.executionMode : "",
     });
   }
 
@@ -4936,9 +4975,11 @@ function App() {
           ? normalizeAntigravityReasoningEffortForModel(
               model,
               agent.reasoning_effort || legacyAntigravity?.effort || "",
+              antigravityCapabilities,
             )
           : agent.reasoning_effort || "",
       serviceTier: agent.service_tier || "",
+      executionMode: agent.runtime === "antigravity" ? (agent.execution_mode || "") : "",
       description: agent.description,
       launchCommand: agent.launch_command,
       environmentVariables: agent.environment_variables,
@@ -4971,6 +5012,7 @@ function App() {
       model: nextForm.model,
       reasoningEffort: nextForm.reasoningEffort,
       serviceTier: nextForm.serviceTier,
+      executionMode: nextForm.executionMode,
       avatar: nextForm.avatar,
       description: nextForm.description,
       launchCommand: nextForm.launchCommand,
@@ -4986,6 +5028,46 @@ function App() {
   function cancelEditAgent() {
     setEditingAgentId(null);
     setAgentEdit(EMPTY_AGENT_FORM);
+  }
+
+  async function quickUpdateAntigravityAgent(
+    agent: Agent,
+    patch: { model?: string; reasoningEffort?: string; executionMode?: string },
+  ) {
+    let full = agent;
+    if (full.details_loaded === false) {
+      full = (await hydrateAgentDetail(full.id)).agent;
+    }
+    const legacy = splitAntigravityLegacyModel(full.model);
+    const model = patch.model ?? legacy.model;
+    const reasoningEffort = patch.reasoningEffort !== undefined
+      ? patch.reasoningEffort
+      : normalizeAntigravityReasoningEffortForModel(
+          model,
+          full.reasoning_effort || legacy.effort || "",
+          antigravityCapabilities,
+        );
+    const executionMode = patch.executionMode !== undefined
+      ? patch.executionMode
+      : (full.execution_mode ?? "");
+    await mutate("update_agent", {
+      agentId: full.id,
+      handle: full.handle,
+      displayName: full.display_name || full.handle,
+      role: full.role || "agent",
+      runtime: full.runtime,
+      model,
+      reasoningEffort,
+      serviceTier: full.service_tier || "",
+      executionMode,
+      avatar: full.avatar,
+      description: full.description,
+      launchCommand: full.launch_command,
+      environmentVariables: full.environment_variables,
+      workingDirectory: full.working_directory,
+      dailyBudgetMicros: full.daily_budget_micros,
+      contextLimitTokens: full.context_limit_tokens ?? 0,
+    });
   }
 
   async function deleteAgent(agent: Agent) {
@@ -5949,6 +6031,7 @@ function App() {
         isLoadingOlderRootMessages={isLoadingOlderRootMessages}
         onLoadOlderRootMessages={() => channel ? loadOlderRootMessages(channel.id) : Promise.resolve()}
         onToggleMessageSaved={setMessageSaved}
+        antigravitySlashCommands={antigravityCapabilities?.commands ?? []}
       />
 
       {selectedAgent ? (
@@ -5961,6 +6044,8 @@ function App() {
             performance={selectedAgentPerformance}
             workItems={selectedAgentWorkItems}
             reminders={data.reminders}
+            antigravityCapabilities={antigravityCapabilities}
+            onQuickUpdateAntigravity={quickUpdateAntigravityAgent}
             onClose={() => slidePanelOut(closeSelectedAgent)}
             onDelete={deleteAgent}
             onEdit={(agent) => {
@@ -6036,6 +6121,7 @@ function App() {
           showImageThumbnails={showImageThumbnails}
           onToggleMessageSaved={setMessageSaved}
           onResizeStart={startThreadResize}
+          antigravitySlashCommands={antigravityCapabilities?.commands ?? []}
         />
       )}
 
@@ -6124,6 +6210,7 @@ function App() {
           title="New agent"
           form={agentDraft}
           runtimeChecks={runtimeChecks}
+          antigravityCapabilities={antigravityCapabilities}
           submitLabel="Add agent"
           createMode
           onChange={setAgentDraft}
@@ -6148,6 +6235,7 @@ function App() {
           title="Edit agent"
           form={agentEdit}
           runtimeChecks={runtimeChecks}
+          antigravityCapabilities={antigravityCapabilities}
           submitLabel="Save"
           showNotes
           onChange={setAgentEdit}

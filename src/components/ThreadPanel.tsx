@@ -8,6 +8,7 @@ import { useRetainedValue } from "../hooks/useRetainedValue";
 import { useAutoGrowTextarea } from "../hooks/useAutoGrowTextarea";
 import { useCoarsePointer } from "../hooks/useCoarsePointer";
 import { useMentionPicker } from "../hooks/useMentionPicker";
+import { useSlashCommandPicker } from "../hooks/useSlashCommandPicker";
 import { useMobileViewport } from "../hooks/useMobileViewport";
 import { useThreadFind } from "../hooks/useThreadFind";
 import { APP_DISPLAY_NAME } from "../branding";
@@ -22,7 +23,7 @@ import { appendMessageReferenceToken, messageReferenceToken, parseMessageReferen
 import { openGeneratedFileSheet } from "../attachment-sheet";
 import { pruneTimedLruInPlace, touchTimedLruInPlace } from "../timed-lru";
 import { renderThreadPanelSvg } from "../thread-svg-export";
-import { Agent, AgentActivity, AgentRun, AgentWorkItem, Artifact, Channel, DraftAttachment, Message, OwnerProfile, TASK_STATUSES, Task, type ThreadFindHit } from "../types";
+import { Agent, AgentActivity, AgentRun, AgentWorkItem, AntigravitySlashCommand, Artifact, Channel, DraftAttachment, Message, OwnerProfile, TASK_STATUSES, Task, type ThreadFindHit } from "../types";
 import { formatClockTime, formatTime, isSameCalendarDay, visibleAgentDescription, visibleChannelDescription } from "../ui-utils";
 import { ActivityProgressDock, activeProgressByAgent, indexProgress } from "./ActivityProgressDock";
 import { AgentAvatar } from "./AgentAvatar";
@@ -133,6 +134,7 @@ type ThreadPanelProps = {
   showImageThumbnails: boolean;
   onToggleMessageSaved: (message: Message, saved: boolean) => void;
   onResizeStart: (event: ReactPointerEvent<HTMLButtonElement>) => void;
+  antigravitySlashCommands?: AntigravitySlashCommand[];
 };
 
 type MessageMenuState = {
@@ -228,6 +230,7 @@ export function ThreadPanel({
   showImageThumbnails,
   onToggleMessageSaved,
   onResizeStart,
+  antigravitySlashCommands = [],
 }: ThreadPanelProps) {
   const [showBackToBottom, setShowBackToBottom] = useState(false);
   const [showMobileThreadActions, setShowMobileThreadActions] = useState(false);
@@ -1219,6 +1222,7 @@ export function ThreadPanel({
           isDm={isDm}
           dmAgent={dmAgent}
           mentionAgents={mentionAgents}
+          antigravitySlashCommands={antigravitySlashCommands}
           channels={channels}
           replyDraft={replyDraft}
           replyAttachments={replyAttachments}
@@ -1239,6 +1243,7 @@ type ThreadReplyComposerProps = {
   isDm: boolean;
   dmAgent: Agent | null;
   mentionAgents: Agent[];
+  antigravitySlashCommands: AntigravitySlashCommand[];
   channels: Channel[];
   replyDraft: string;
   replyAttachments: DraftAttachment[];
@@ -1306,6 +1311,7 @@ function ThreadReplyComposer({
   isDm,
   dmAgent,
   mentionAgents,
+  antigravitySlashCommands,
   channels,
   replyDraft,
   replyAttachments,
@@ -1335,6 +1341,24 @@ function ThreadReplyComposer({
     closeMentionPicker,
     focusComposer,
   } = useMentionPicker({ agents: mentionAgents, channels, value: text, setValue: updateText, textareaRef });
+  const {
+    slashState,
+    slashIndex,
+    slashCandidates,
+    slashPickerRef,
+    refreshSlashState,
+    chooseSlashCommand,
+    handleSlashKeyDown,
+    closeSlashPicker,
+  } = useSlashCommandPicker({
+    commands: antigravitySlashCommands,
+    isDm,
+    dmAgent,
+    mentionAgents,
+    value: text,
+    setValue: updateText,
+    textareaRef,
+  });
   useAutoGrowTextarea(textareaRef, text);
   const referencePreviewItems = useMemo(() => resolveReferencePreviewItems(text), [resolveReferencePreviewItems, text]);
 
@@ -1342,6 +1366,7 @@ function ThreadReplyComposer({
     replyDragDepthRef.current = 0;
     setIsReplyDragOver(false);
     closeMentionPicker();
+    closeSlashPicker();
   }, [activeRoot?.id]);
 
   function submitReply() {
@@ -1353,12 +1378,14 @@ function ThreadReplyComposer({
     if (textareaRef.current) textareaRef.current.value = "";
     sendReply(body, replyAttachments);
     closeMentionPicker();
+    closeSlashPicker();
     focusComposer();
   }
 
   function handleReplyKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (isImeComposing(event)) return;
     if (handleMentionKeyDown(event)) return;
+    if (handleSlashKeyDown(event)) return;
     if (!usesSoftKeyboard && event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       submitReply();
@@ -1411,8 +1438,10 @@ function ThreadReplyComposer({
   }
 
   function applyReplyText(value: string, cursor: number | null) {
+    const nextCursor = cursor ?? value.length;
     updateText(value);
-    refreshMentionState(value, cursor ?? value.length);
+    refreshMentionState(value, nextCursor);
+    refreshSlashState(value, nextCursor);
   }
 
   const fullReplyPlaceholder = activeRoot
@@ -1462,6 +1491,26 @@ function ThreadReplyComposer({
                   </span>
                 </>
               )}
+            </button>
+          ))}
+        </div>
+      )}
+      {!mentionState && slashState && slashCandidates.length > 0 && (
+        <div ref={slashPickerRef} className="mention-picker slash-command-picker">
+          {slashCandidates.map((command, index) => (
+            <button
+              key={command.name}
+              className={index === slashIndex ? "active" : ""}
+              onMouseDown={(event) => {
+                event.preventDefault();
+                chooseSlashCommand(command);
+              }}
+            >
+              <span className="mention-picker-slash-icon" aria-hidden="true">/</span>
+              <span className="mention-picker-copy">
+                <strong>/{command.name}</strong>
+                {command.description && <em>{command.description}</em>}
+              </span>
             </button>
           ))}
         </div>
@@ -1519,7 +1568,11 @@ function ThreadReplyComposer({
           applyReplyText(event.currentTarget.value, event.currentTarget.selectionStart);
           commitText(event.currentTarget.value);
         }}
-        onSelect={(event) => refreshMentionState(text, event.currentTarget.selectionStart)}
+        onSelect={(event) => {
+          const cursor = event.currentTarget.selectionStart;
+          refreshMentionState(text, cursor);
+          refreshSlashState(text, cursor);
+        }}
         onKeyDown={handleReplyKeyDown}
         onPaste={handleReplyPaste}
         disabled={!activeRoot}

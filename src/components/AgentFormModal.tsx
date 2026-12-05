@@ -3,9 +3,12 @@ import { useEffect, useRef } from "react";
 import { Modal } from "./Modal";
 import {
   AgentForm,
+  AntigravityCapabilities,
   CLAUDE_REASONING_EFFORTS,
   CODEX_SERVICE_TIERS,
   RuntimeCheck,
+  antigravityModeOptions,
+  antigravityModelOptions,
   antigravityReasoningEffortsForModel,
   codexReasoningEffortsForModel,
   isRetiredCodexModel,
@@ -24,6 +27,7 @@ type AgentFormModalProps = {
   title: string;
   form: AgentForm;
   runtimeChecks: Record<string, RuntimeCheck>;
+  antigravityCapabilities?: AntigravityCapabilities | null;
   submitLabel: string;
   createMode?: boolean;
   showNotes?: boolean;
@@ -62,6 +66,7 @@ export function AgentFormModal({
   title,
   form,
   runtimeChecks,
+  antigravityCapabilities,
   submitLabel,
   createMode = false,
   showNotes = false,
@@ -74,7 +79,13 @@ export function AgentFormModal({
   const isCodex = form.runtime === "codex";
   const isClaude = form.runtime === "claude";
   const isAntigravity = form.runtime === "antigravity";
-  const antigravityEfforts = isAntigravity ? antigravityReasoningEffortsForModel(form.model) : [];
+  const antigravityEfforts = isAntigravity
+    ? antigravityReasoningEffortsForModel(form.model, antigravityCapabilities)
+    : [];
+  const antigravityModels = isAntigravity
+    ? antigravityModelOptions(form.model, antigravityCapabilities)
+    : [];
+  const antigravityModes = isAntigravity ? antigravityModeOptions(antigravityCapabilities) : [];
   const previewHandle = (form.handle || form.displayName || "agent").trim().replace(/^@/, "") || "agent";
   const previewName = form.displayName.trim() || form.handle.trim().replace(/^@/, "") || "New agent";
   const previewAgent = {
@@ -123,19 +134,29 @@ export function AgentFormModal({
               reasoningEffort: isCodex
                 ? normalizeCodexReasoningEffortForModel(model, form.reasoningEffort)
                 : isAntigravity
-                  ? normalizeAntigravityReasoningEffortForModel(model, form.reasoningEffort)
+                  ? normalizeAntigravityReasoningEffortForModel(
+                      model,
+                      form.reasoningEffort,
+                      antigravityCapabilities,
+                    )
                   : form.reasoningEffort,
             });
           }}
         >
-          {modelOptionsForRuntime(form.runtime, form.model).map((model) => {
-            const retired = isCodex && isRetiredCodexModel(model);
-            return (
-              <option key={model} value={model} disabled={retired}>
-                {modelLabel(model)}{retired ? " (retired)" : ""}
-              </option>
-            );
-          })}
+          {isAntigravity
+            ? antigravityModels.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.label}
+                </option>
+              ))
+            : modelOptionsForRuntime(form.runtime, form.model).map((model) => {
+                const retired = isCodex && isRetiredCodexModel(model);
+                return (
+                  <option key={model} value={model} disabled={retired}>
+                    {modelLabel(model)}{retired ? " (retired)" : ""}
+                  </option>
+                );
+              })}
         </select>
         <ChevronDown size={16} aria-hidden="true" />
       </div>
@@ -190,21 +211,39 @@ export function AgentFormModal({
       </div>
     </label>
   );
-  const antigravityControls = isAntigravity && antigravityEfforts.length > 0 && (
-    <label className="agent-select-field">
-      <span>Thinking</span>
-      <div className="agent-select-control">
-        <select
-          value={form.reasoningEffort}
-          onChange={(event) => onChange({ ...form, reasoningEffort: event.target.value })}
-        >
-          {antigravityEfforts.map((effort) => (
-            <option key={effort.value} value={effort.value}>{effort.label}</option>
-          ))}
-        </select>
-        <ChevronDown size={16} aria-hidden="true" />
-      </div>
-    </label>
+  const antigravityControls = isAntigravity && (
+    <>
+      {antigravityEfforts.length > 0 && (
+        <label className="agent-select-field">
+          <span>Thinking</span>
+          <div className="agent-select-control">
+            <select
+              value={form.reasoningEffort}
+              onChange={(event) => onChange({ ...form, reasoningEffort: event.target.value })}
+            >
+              {antigravityEfforts.map((effort) => (
+                <option key={effort.value} value={effort.value}>{effort.label}</option>
+              ))}
+            </select>
+            <ChevronDown size={16} aria-hidden="true" />
+          </div>
+        </label>
+      )}
+      <label className="agent-select-field">
+        <span>Mode</span>
+        <div className="agent-select-control">
+          <select
+            value={form.executionMode}
+            onChange={(event) => onChange({ ...form, executionMode: event.target.value })}
+          >
+            {antigravityModes.map((mode) => (
+              <option key={mode.value || "default"} value={mode.value}>{mode.label}</option>
+            ))}
+          </select>
+          <ChevronDown size={16} aria-hidden="true" />
+        </div>
+      </label>
+    </>
   );
   const agentPreview = (
     <div className="agent-form-preview">
@@ -277,7 +316,7 @@ export function AgentFormModal({
               </label>
               {runtimeSelect}
             </div>
-            <div className={isCodex ? "three-col" : "two-col"}>
+            <div className={isCodex || (isAntigravity && antigravityEfforts.length > 0) ? "three-col" : "two-col"}>
               {modelSelect}
               {codexControls}
               {claudeControls}
@@ -319,7 +358,7 @@ export function AgentFormModal({
             </div>
             {isCodex && <div className="two-col">{codexControls}</div>}
             {isClaude && <div className="two-col">{claudeControls}</div>}
-            {isAntigravity && antigravityEfforts.length > 0 && (
+            {isAntigravity && (
               <div className="two-col">{antigravityControls}</div>
             )}
             <RuntimePreflight check={runtimeChecks[form.runtime]} />
