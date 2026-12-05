@@ -125,7 +125,6 @@ type ThreadPanelProps = {
   openArtifact: (artifact: Artifact) => void;
   openWorkItem?: (item: AgentWorkItem, focusedMessageIdOverride?: string | null) => void;
   loadActivityHistory?: (agentIds: string[]) => Promise<unknown>;
-  onCancelWork?: (workItemId: string) => Promise<void>;
   onReferenceMessageJump: (originMessageId: string, targetMessageId: string) => void;
   onReferenceThreadJump: (originMessageId: string, threadId: string) => void;
   messages: Message[];
@@ -223,7 +222,6 @@ export function ThreadPanel({
   openArtifact,
   openWorkItem,
   loadActivityHistory,
-  onCancelWork,
   onReferenceMessageJump,
   onReferenceThreadJump,
   messages,
@@ -1061,7 +1059,6 @@ export function ThreadPanel({
               progress={progress}
               onOpenWorkItem={openWorkItem}
               onLoadActivityHistory={loadActivityHistory}
-              onCancelWork={onCancelWork}
             />
           </div>
           {threadFind.open && activeRoot && <ThreadFindBar find={threadFind} />}

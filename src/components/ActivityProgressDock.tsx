@@ -3,7 +3,6 @@ import {
   ArrowRightLeft,
   AtSign,
   Bell,
-  Check,
   ChevronDown,
   CircleDashed,
   Cpu,
@@ -15,7 +14,6 @@ import {
   Pencil,
   RotateCw,
   Sparkles,
-  Square,
   Terminal,
   Wrench,
 } from "lucide-react";
@@ -38,8 +36,6 @@ type ActivityProgressDockProps = {
   onOpenWorkItem?: (item: AgentWorkItem, focusedMessageIdOverride?: string | null) => void;
   /** Loads the given agents' recent activity when this client has none for a live run. */
   onLoadActivityHistory?: (agentIds: string[]) => Promise<unknown>;
-  /** Gracefully cancels an active running work item. */
-  onCancelWork?: (workItemId: string) => Promise<void>;
 };
 
 export type SourceKindMeta = {
@@ -660,13 +656,9 @@ function ActivityProgressDockContent({
   progress,
   onOpenWorkItem,
   onLoadActivityHistory,
-  onCancelWork,
 }: ActivityProgressDockProps) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyLoad, setHistoryLoad] = useState<"idle" | "loading" | "done">("idle");
-  const [stopFeedback, setStopFeedback] = useState<string | null>(null);
-  const [confirmStopId, setConfirmStopId] = useState<string | null>(null);
-  const [stopBusy, setStopBusy] = useState(false);
   // One recovery attempt per set of live runs; the live stream fills in the rest.
   const recoveredRunsRef = useRef("");
   const missingHistoryRuns = progress
@@ -695,12 +687,6 @@ function ActivityProgressDockContent({
     return () => window.clearTimeout(timer);
   }, [missingHistoryRuns, missingHistoryAgentKey, loadMissingHistory]);
 
-  useEffect(() => {
-    if (!stopFeedback) return;
-    const timer = window.setTimeout(() => setStopFeedback(null), 2_400);
-    return () => window.clearTimeout(timer);
-  }, [stopFeedback]);
-
   if (progress.length === 0) return null;
 
   const workingItems = progress.filter((item) => item.state === "working");
@@ -715,21 +701,6 @@ function ActivityProgressDockContent({
   const latestKindMeta = sourceKindMeta(latestSourceWorkItem);
   const KindIcon = latestKindMeta.icon;
   const jumpable = Boolean(latestSourceWorkItem) && latestKindMeta.jumpable && Boolean(onOpenWorkItem);
-
-  const stopWorkItem = latest.workItem?.status === "running" ? latest.workItem : null;
-  const canStop = Boolean(latestWorking && onCancelWork && stopWorkItem);
-
-  const handleConfirmStop = async () => {
-    if (!stopWorkItem || !onCancelWork || stopBusy) return;
-    setStopBusy(true);
-    try {
-      await onCancelWork(stopWorkItem.id);
-      setConfirmStopId(null);
-      setStopFeedback(`Stopping @${latest.agent.handle}…`);
-    } finally {
-      setStopBusy(false);
-    }
-  };
   const title = progress.length === 1
     ? providerRetrying
       ? `${latest.agent.display_name} is waiting on provider`
@@ -818,21 +789,6 @@ function ActivityProgressDockContent({
             <span className="activity-progress-jump-arrow" aria-hidden="true">→</span>
           )}
         </button>
-        {canStop && stopWorkItem && (
-          <div className="activity-progress-controls">
-            <button
-              type="button"
-              className={`activity-progress-stop-btn ${confirmStopId === stopWorkItem.id ? "active" : ""}`}
-              aria-label={`Stop @${latest.agent.handle}`}
-              title="Stop current run"
-              onClick={() => {
-                setConfirmStopId((current) => (current === stopWorkItem.id ? null : stopWorkItem.id));
-              }}
-            >
-              <Square size={11} aria-hidden="true" />
-            </button>
-          </div>
-        )}
         {(history.length > 0 || latestWorking) && (
           <button
             type="button"
@@ -852,37 +808,6 @@ function ActivityProgressDockContent({
           </button>
         )}
       </div>
-
-      {stopFeedback && (
-        <div className="activity-stop-feedback" role="status">
-          <Check size={13} aria-hidden="true" />
-          <span>{stopFeedback}</span>
-        </div>
-      )}
-
-      {confirmStopId && stopWorkItem && confirmStopId === stopWorkItem.id && (
-        <div className="activity-stop-confirm" role="alertdialog" aria-label="Confirm stopping agent run">
-          <span>Stop <strong>@{latest.agent.handle}</strong>&rsquo;s current turn?</span>
-          <div className="activity-stop-confirm-actions">
-            <button
-              type="button"
-              className="activity-stop-confirm-btn"
-              disabled={stopBusy}
-              onClick={() => void handleConfirmStop()}
-            >
-              {stopBusy ? "Stopping…" : "Stop run"}
-            </button>
-            <button
-              type="button"
-              className="activity-stop-cancel-btn"
-              disabled={stopBusy}
-              onClick={() => setConfirmStopId(null)}
-            >
-              Keep running
-            </button>
-          </div>
-        </div>
-      )}
       {historyOpen && history.length === 0 && (
         <p className="activity-progress-history-empty" role="status">
           {historyLoad === "loading" ? "Loading…" : "No steps yet."}
