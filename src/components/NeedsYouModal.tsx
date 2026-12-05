@@ -1,23 +1,30 @@
 import {
   CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
+  ChevronDown,
   ClipboardCheck,
   Clock3,
   FileText,
   Hand,
   Hourglass,
-  Layers,
-  List,
   MessageSquare,
   RotateCcw,
   Sparkles,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode, type TouchEvent as ReactTouchEvent } from "react";
-import { formatIdle, type NeedsYou, type NeedsYouTask } from "../decisions";
+import { formatIdle, type NeedsYou } from "../decisions";
 import type { FleetEntry, FleetSnapshot } from "../fleet-status";
+import { useMobileViewport } from "../hooks/useMobileViewport";
 import { isDomImeComposing, isEditableTarget } from "../input-utils";
-import { clampDeckIndex, deriveTriageItems, orderTriageItems, type TriageItem } from "../triage-deck";
+import {
+  clampDeckIndex,
+  deriveTriageItems,
+  filterTriageItems,
+  groupTriageItems,
+  orderTriageItems,
+  type TriageFilter,
+  type TriageGroupKind,
+  type TriageItem,
+} from "../triage-deck";
 import type { Agent, Artifact, Decision, Message, Task, ThreadActivity } from "../types";
 import { formatTime } from "../ui-utils";
 import { AgentAvatar } from "./AgentAvatar";
@@ -25,18 +32,6 @@ import { DecisionCard } from "./DecisionCard";
 import { DialogHeader } from "./DialogHeader";
 import { DialogSurface } from "./DialogSurface";
 import { PushNotificationsRow } from "./PushNotificationsRow";
-
-const NEEDS_YOU_VIEW_STORAGE_KEY = "lantor.needsYouViewMode";
-
-type NeedsYouViewMode = "deck" | "list";
-
-function loadViewMode(): NeedsYouViewMode {
-  try {
-    return window.localStorage.getItem(NEEDS_YOU_VIEW_STORAGE_KEY) === "list" ? "list" : "deck";
-  } catch {
-    return "deck";
-  }
-}
 
 type NeedsYouModalProps = {
   open: boolean;
@@ -55,66 +50,17 @@ type NeedsYouModalProps = {
   onClose: () => void;
 };
 
-function Section({ icon, title, hint, count, children }: {
-  icon: ReactNode;
-  title: string;
-  hint: string;
-  count: number;
-  children: ReactNode;
-}) {
-  if (count === 0) return null;
-  return (
-    <section className="needs-you-section" aria-label={title}>
-      <header className="needs-you-section-head">
-        {icon}
-        <h3>{title}</h3>
-        <span className="needs-you-count">{count}</span>
-        <small>{hint}</small>
-      </header>
-      {children}
-    </section>
-  );
-}
-
-function TaskRow({ item, agents, onOpen, onDone }: {
-  item: NeedsYouTask;
-  agents: Agent[];
-  onOpen: (task: Task) => void;
-  onDone?: (task: Task) => void;
-}) {
-  const { task } = item;
-  const assignee = agents.find((agent) => agent.id === task.assignee_id) ?? null;
-  return (
-    <article className="needs-you-task">
-      <button type="button" className="needs-you-task-main" onClick={() => onOpen(task)}
-        aria-label={`Open task #${task.number}: ${task.title}`}>
-        <span className="needs-you-task-avatar" aria-hidden="true">
-          {assignee ? <AgentAvatar agent={assignee} size="sm" showStatus={false} /> : <ClipboardCheck size={16} />}
-        </span>
-        <span className="needs-you-task-text">
-          <strong>#{task.number} {task.title}</strong>
-          <small>
-            #{task.channel_name}
-            {" · "}{assignee ? `@${assignee.handle}` : task.assignee_name ?? "unassigned"}
-            {" · "}{task.status.replace("_", " ")}
-            {" · "}{formatIdle(item.idleMs)}
-          </small>
-        </span>
-      </button>
-      {onDone && (
-        <button type="button" className="needs-you-task-done" onClick={() => onDone(task)}
-          title="Mark done" aria-label={`Mark task #${task.number} done`}>
-          <CheckCircle2 size={16} /> Done
-        </button>
-      )}
-    </article>
-  );
-}
-
 function triageKindLabel(kind: TriageItem["kind"]) {
   if (kind === "decision") return "Decision";
   if (kind === "review") return "To review";
   return "Stuck";
+}
+
+function triageGroupLabel(kind: TriageGroupKind) {
+  if (kind === "decision") return "Decisions";
+  if (kind === "review") return "To review";
+  if (kind === "stalled") return "Stuck";
+  return "Deferred";
 }
 
 function triageItemTitle(item: TriageItem) {
@@ -130,6 +76,16 @@ function triageItemActor(item: TriageItem) {
     return item.decision.requester_handle ? `@${item.decision.requester_handle}` : item.requester ? `@${item.requester.handle}` : "Lantor";
   }
   return item.assignee ? `@${item.assignee.handle}` : item.item.task.assignee_name ?? "unassigned";
+}
+
+function triageItemTiming(item: TriageItem) {
+  return item.kind === "decision" ? formatTime(item.createdAt) : formatIdle(item.item.idleMs);
+}
+
+function TriageKindIcon({ kind, size = 14 }: { kind: TriageItem["kind"]; size?: number }) {
+  if (kind === "decision") return <Hand size={size} aria-hidden="true" />;
+  if (kind === "review") return <ClipboardCheck size={size} aria-hidden="true" />;
+  return <Hourglass size={size} aria-hidden="true" />;
 }
 
 export function NeedsYouModal({
@@ -150,10 +106,11 @@ export function NeedsYouModal({
 }: NeedsYouModalProps) {
   // Hide a row as soon as Done / Send back is clicked; it returns if the update fails.
   const [completing, setCompleting] = useState<ReadonlySet<string>>(() => new Set());
-  const [viewMode, setViewMode] = useState<NeedsYouViewMode>(loadViewMode);
+  const [filter, setFilter] = useState<TriageFilter>("all");
   const [activeIndex, setActiveIndex] = useState(0);
   const [deferredIds, setDeferredIds] = useState<string[]>([]);
   const [clearedCount, setClearedCount] = useState(0);
+  const mobileViewport = useMobileViewport();
   const cardRef = useRef<HTMLDivElement | null>(null);
   const swipeRef = useRef<{
     startX: number;
@@ -165,20 +122,12 @@ export function NeedsYouModal({
 
   useEffect(() => {
     if (!open) {
+      setFilter("all");
       setDeferredIds([]);
       setClearedCount(0);
       setActiveIndex(0);
     }
   }, [open]);
-
-  function selectViewMode(next: NeedsYouViewMode) {
-    setViewMode(next);
-    try {
-      window.localStorage.setItem(NEEDS_YOU_VIEW_STORAGE_KEY, next);
-    } catch {
-      // Ignore storage quota / privacy mode failures.
-    }
-  }
 
   const rawDeckItems = useMemo(
     () => deriveTriageItems({
@@ -192,17 +141,38 @@ export function NeedsYouModal({
     [needsYou, agents, messages, threadActivities, artifacts, completing],
   );
 
-  const deckItems = useMemo(
+  const orderedItems = useMemo(
     () => orderTriageItems(rawDeckItems, deferredIds),
     [rawDeckItems, deferredIds],
   );
 
-  const safeIndex = clampDeckIndex(activeIndex, deckItems.length);
-  const activeItem = deckItems[safeIndex] ?? null;
+  const filteredItems = useMemo(
+    () => filterTriageItems(orderedItems, filter),
+    [orderedItems, filter],
+  );
+
+  // If the active filter bucket is cleared while other items still wait, return to All automatically.
+  const visibleItems = filteredItems.length > 0 ? filteredItems : orderedItems;
+  const effectiveFilter: TriageFilter = filteredItems.length > 0 ? filter : "all";
+
+  useEffect(() => {
+    if (filter !== "all" && filteredItems.length === 0 && orderedItems.length > 0) {
+      setFilter("all");
+      setActiveIndex(0);
+    }
+  }, [filter, filteredItems.length, orderedItems.length]);
+
+  const safeIndex = clampDeckIndex(activeIndex, visibleItems.length);
+  const activeItem = visibleItems[safeIndex] ?? null;
 
   useEffect(() => {
     if (safeIndex !== activeIndex) setActiveIndex(safeIndex);
   }, [safeIndex, activeIndex]);
+
+  const groupedRail = useMemo(
+    () => groupTriageItems(visibleItems, deferredIds),
+    [visibleItems, deferredIds],
+  );
 
   const markDone = (task: Task) => {
     setCompleting((current) => new Set(current).add(task.id));
@@ -234,14 +204,14 @@ export function NeedsYouModal({
   };
 
   const deferActive = () => {
-    if (!activeItem || deckItems.length <= 1) return;
+    if (!activeItem || visibleItems.length <= 1) return;
     setDeferredIds((current) => [...current.filter((id) => id !== activeItem.id), activeItem.id]);
-    if (safeIndex >= deckItems.length - 1) setActiveIndex(0);
+    if (safeIndex >= visibleItems.length - 1) setActiveIndex(0);
   };
 
   const stepDeck = (delta: number) => {
-    if (deckItems.length <= 1) return;
-    setActiveIndex((current) => (clampDeckIndex(current, deckItems.length) + delta + deckItems.length) % deckItems.length);
+    if (visibleItems.length <= 1) return;
+    setActiveIndex((current) => (clampDeckIndex(current, visibleItems.length) + delta + visibleItems.length) % visibleItems.length);
   };
 
   const openItemThread = (item: TriageItem) => {
@@ -249,26 +219,31 @@ export function NeedsYouModal({
     else onOpenTask(item.item.task);
   };
 
+  const selectFilter = (next: TriageFilter) => {
+    setFilter(next);
+    setActiveIndex(0);
+  };
+
   useEffect(() => {
-    if (!open || viewMode !== "deck" || !activeItem) return;
+    if (!open || !activeItem) return;
     function onKeyDown(event: KeyboardEvent) {
       if (event.defaultPrevented || isDomImeComposing(event)) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (isEditableTarget(event.target)) return;
       const key = event.key.toLowerCase();
-      if (key === "j" || event.key === "ArrowRight") {
-        if (deckItems.length <= 1) return;
+      if (key === "j" || event.key === "ArrowDown" || event.key === "ArrowRight") {
+        if (visibleItems.length <= 1) return;
         event.preventDefault();
         stepDeck(1);
         return;
       }
-      if (key === "k" || event.key === "ArrowLeft") {
-        if (deckItems.length <= 1) return;
+      if (key === "k" || event.key === "ArrowUp" || event.key === "ArrowLeft") {
+        if (visibleItems.length <= 1) return;
         event.preventDefault();
         stepDeck(-1);
         return;
       }
-      if (key === "s" && deckItems.length > 1) {
+      if (key === "s" && visibleItems.length > 1) {
         event.preventDefault();
         deferActive();
         return;
@@ -285,15 +260,23 @@ export function NeedsYouModal({
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, viewMode, activeItem, deckItems.length, safeIndex]);
+  }, [open, activeItem, visibleItems.length, safeIndex]);
 
   if (!open) return null;
 
   const { decisions } = needsYou;
   const reviews = needsYou.reviews.filter((item) => !completing.has(item.task.id));
   const stalled = needsYou.stalled.filter((item) => !completing.has(item.task.id));
-  const empty = deckItems.length === 0;
+  const empty = orderedItems.length === 0;
   const workingCount = fleet?.working.length ?? 0;
+
+  const filterBuckets: Array<{ id: TriageFilter; label: string; count: number }> = [
+    { id: "all", label: "All", count: orderedItems.length },
+    ...(decisions.length > 0 ? [{ id: "decision" as const, label: "Decisions", count: decisions.length }] : []),
+    ...(reviews.length > 0 ? [{ id: "review" as const, label: "Review", count: reviews.length }] : []),
+    ...(stalled.length > 0 ? [{ id: "stalled" as const, label: "Stuck", count: stalled.length }] : []),
+  ];
+  const hasMultipleKinds = filterBuckets.length >= 3;
 
   const summary = [
     decisions.length ? `${decisions.length} ${decisions.length === 1 ? "decision" : "decisions"}` : null,
@@ -306,10 +289,10 @@ export function NeedsYouModal({
     ? `${workingCount} ${workingCount === 1 ? "agent" : "agents"} running smoothly`
     : "Nothing is waiting on you";
 
-  // Direct inline transform swipe gesture for mobile deck triage (no React
-  // re-render per touchmove frame, keeping 60/120fps on WebKit).
+  // Direct inline transform swipe gesture for mobile accordion focus card (no
+  // React re-render per touchmove frame, keeping 60/120fps on WebKit).
   const onCardTouchStart = (event: ReactTouchEvent<HTMLDivElement>) => {
-    if (deckItems.length <= 1 || event.touches.length !== 1) return;
+    if (visibleItems.length <= 1 || event.touches.length !== 1) return;
     const touch = event.touches[0];
     // Reserve the left 28px edge for the app's back swipe.
     if (touch.clientX <= 28) return;
@@ -359,42 +342,192 @@ export function NeedsYouModal({
     }
   };
 
-  const headerActions = !empty ? (
-    <div className="needs-you-view-switch" role="group" aria-label="Triage view mode">
-      <button
-        type="button"
-        className={viewMode === "deck" ? "active" : ""}
-        aria-pressed={viewMode === "deck"}
-        onClick={() => selectViewMode("deck")}
-        title="Focused Triage Deck"
-      >
-        <Layers size={14} aria-hidden="true" />
-        <span>Deck</span>
-      </button>
-      <button
-        type="button"
-        className={viewMode === "list" ? "active" : ""}
-        aria-pressed={viewMode === "list"}
-        onClick={() => selectViewMode("list")}
-        title="All items list"
-      >
-        <List size={14} aria-hidden="true" />
-        <span>List</span>
-      </button>
+  const renderFilterPills = (className: string) => (
+    <div className={className} role="group" aria-label="Filter items">
+      {filterBuckets.map((bucket) => (
+        <button
+          key={bucket.id}
+          type="button"
+          className={effectiveFilter === bucket.id ? "active" : ""}
+          aria-pressed={effectiveFilter === bucket.id}
+          onClick={() => selectFilter(bucket.id)}
+        >
+          <span>{bucket.label}</span>
+          <span className="triage-filter-count">{bucket.count}</span>
+        </button>
+      ))}
     </div>
-  ) : undefined;
+  );
+
+  const renderFocusCard = (item: TriageItem, enableSwipe: boolean) => (
+    <div
+      ref={enableSwipe ? cardRef : undefined}
+      className={`triage-card is-${item.kind}`}
+      onTouchStart={enableSwipe ? onCardTouchStart : undefined}
+      onTouchMove={enableSwipe ? onCardTouchMove : undefined}
+      onTouchEnd={enableSwipe ? onCardTouchEnd : undefined}
+      onTouchCancel={enableSwipe ? onCardTouchEnd : undefined}
+    >
+      {item.kind === "decision" ? (
+        <>
+          <div className="triage-card-meta">
+            <span className="triage-card-actor">
+              {item.requester && <AgentAvatar agent={item.requester} size="sm" showStatus={false} />}
+              <strong>{triageItemActor(item)}</strong>
+            </span>
+            <span className="triage-meta-chip">#{item.channelName}</span>
+            <span className={`triage-kind-pill is-${item.kind}`}>
+              <TriageKindIcon kind={item.kind} size={11} />
+              {triageKindLabel(item.kind)}
+            </span>
+            <time dateTime={item.createdAt}>{formatTime(item.createdAt)}</time>
+            <button
+              type="button"
+              className="triage-open-thread"
+              onClick={() => onOpenDecision(item.decision)}
+              title="Open conversation (O)"
+              aria-label={`Open the conversation for ${item.decision.title}`}
+            >
+              <MessageSquare size={14} aria-hidden="true" />
+              <span>Open</span>
+            </button>
+          </div>
+          <DecisionCard
+            key={item.decision.id}
+            decision={item.decision}
+            compact
+            keyboardActive
+            onResolved={() => setClearedCount((count) => count + 1)}
+          />
+          {visibleItems.length > 1 && (
+            <div className="triage-card-footer">
+              <button
+                type="button"
+                className="triage-defer-btn"
+                onClick={deferActive}
+                title="Move to back of queue (S)"
+              >
+                <Clock3 size={14} aria-hidden="true" />
+                <span>Defer to back</span>
+              </button>
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="triage-card-meta">
+            <span className="triage-card-actor">
+              {item.assignee
+                ? <AgentAvatar agent={item.assignee} size="sm" showStatus={false} />
+                : <ClipboardCheck size={16} aria-hidden="true" />}
+              <strong>{triageItemActor(item)}</strong>
+            </span>
+            <span className="triage-meta-chip">#{item.item.task.channel_name}</span>
+            <span className="triage-meta-chip">#{item.item.task.number}</span>
+            <span className={`triage-kind-pill is-${item.kind}`}>
+              <TriageKindIcon kind={item.kind} size={11} />
+              {triageKindLabel(item.kind)}
+            </span>
+            <time>{formatIdle(item.item.idleMs)}</time>
+          </div>
+
+          <h3 className="triage-task-title">{item.item.task.title}</h3>
+
+          {item.latestSummary && (
+            <blockquote className="triage-context-slice">
+              {item.latestAuthor && <span className="triage-context-author">{item.latestAuthor}</span>}
+              <p>{item.latestSummary}</p>
+            </blockquote>
+          )}
+
+          {(item.replyCount > 0 || item.artifactCount > 0) && (
+            <div className="triage-context-stats">
+              {item.replyCount > 0 && (
+                <span>
+                  <MessageSquare size={13} aria-hidden="true" />
+                  {item.replyCount} {item.replyCount === 1 ? "reply" : "replies"}
+                </span>
+              )}
+              {item.artifactCount > 0 && (
+                <span>
+                  <FileText size={13} aria-hidden="true" />
+                  {item.artifactCount} {item.artifactCount === 1 ? "report" : "reports"}
+                </span>
+              )}
+            </div>
+          )}
+
+          <div className="triage-task-actions">
+            <button
+              type="button"
+              className="needs-you-task-done triage-primary-action"
+              onClick={() => markDone(item.item.task)}
+              title="Mark done (D)"
+              aria-label={`Mark task #${item.item.task.number} done`}
+            >
+              <CheckCircle2 size={16} aria-hidden="true" />
+              <span>Approve &amp; Done</span>
+              <kbd aria-hidden="true">D</kbd>
+            </button>
+            {item.kind === "review" && onReopenTask && (
+              <button
+                type="button"
+                className="triage-secondary-action"
+                onClick={() => reopenTask(item.item.task)}
+                title="Move back to In progress"
+              >
+                <RotateCcw size={14} aria-hidden="true" />
+                <span>Send back</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="triage-secondary-action"
+              onClick={() => onOpenTask(item.item.task)}
+              title="Open thread (O)"
+              aria-label={`Open task #${item.item.task.number}: ${item.item.task.title}`}
+            >
+              <MessageSquare size={14} aria-hidden="true" />
+              <span>Open thread</span>
+              <kbd aria-hidden="true">O</kbd>
+            </button>
+            {visibleItems.length > 1 && (
+              <button
+                type="button"
+                className="triage-defer-btn"
+                onClick={deferActive}
+                title="Move to back of queue (S)"
+              >
+                <Clock3 size={14} aria-hidden="true" />
+                <span>Defer</span>
+              </button>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+
+  const desktopHeaderActions = !empty && !mobileViewport && hasMultipleKinds
+    ? renderFilterPills("triage-filters")
+    : undefined;
 
   return (
-    <DialogSurface label="Needs you" backdropClassName="search-backdrop" className="activity-feed-panel needs-you-panel" onClose={onClose}>
+    <DialogSurface
+      label="Needs you"
+      backdropClassName="search-backdrop"
+      className={`activity-feed-panel needs-you-panel ${empty ? "is-empty" : ""}`}
+      onClose={onClose}
+    >
       <DialogHeader
         title="Needs you"
         subtitle={empty ? emptySubtitle : summary}
-        actions={headerActions}
+        actions={desktopHeaderActions}
         closeLabel="Close Needs you"
         onClose={onClose}
       />
 
-      <div className="activity-feed-body needs-you-body">
+      <div className={`activity-feed-body needs-you-body ${!empty && !mobileViewport ? "is-split" : ""}`}>
         <PushNotificationsRow />
 
         {empty && (
@@ -436,242 +569,117 @@ export function NeedsYouModal({
           </div>
         )}
 
-        {!empty && viewMode === "deck" && activeItem && (
-          <div className="triage-deck">
-            <div className="triage-deck-bar">
-              <div className="triage-deck-progress">
-                <span className="triage-deck-counter" aria-live="polite">
-                  {safeIndex + 1} / {deckItems.length}
-                </span>
-                <span className={`triage-kind-pill is-${activeItem.kind}`}>
-                  {activeItem.kind === "decision" && <Hand size={12} aria-hidden="true" />}
-                  {activeItem.kind === "review" && <ClipboardCheck size={12} aria-hidden="true" />}
-                  {activeItem.kind === "stalled" && <Hourglass size={12} aria-hidden="true" />}
-                  {triageKindLabel(activeItem.kind)}
-                </span>
-                <div className="triage-deck-dots" aria-hidden="true">
-                  {deckItems.slice(0, 12).map((entry, index) => (
-                    <span
-                      key={entry.id}
-                      className={`triage-deck-dot is-${entry.kind} ${index === safeIndex ? "is-active" : ""}`}
-                    />
-                  ))}
-                </div>
-              </div>
-              {deckItems.length > 1 && (
-                <div className="triage-deck-nav" role="group" aria-label="Card navigation">
-                  <button
-                    type="button"
-                    className="triage-deck-nav-btn"
-                    aria-label="Previous card"
-                    title="Previous card (K)"
-                    onClick={() => stepDeck(-1)}
-                  >
-                    <ChevronLeft size={16} />
-                  </button>
-                  <button
-                    type="button"
-                    className="triage-deck-nav-btn"
-                    aria-label="Next card"
-                    title="Next card (J)"
-                    onClick={() => stepDeck(1)}
-                  >
-                    <ChevronRight size={16} />
-                  </button>
-                </div>
-              )}
-            </div>
+        {!empty && !mobileViewport && activeItem && (
+          <div className="triage-split">
+            <aside className="triage-rail" aria-label="Triage queue">
+              {groupedRail.map((group) => (
+                <section key={group.kind} className="triage-rail-group" aria-label={triageGroupLabel(group.kind)}>
+                  <header className="triage-rail-group-head">
+                    <h3>{triageGroupLabel(group.kind)}</h3>
+                    <span>{group.entries.length}</span>
+                  </header>
+                  <div className="triage-rail-group-list">
+                    {group.entries.map(({ item: entry, index }) => {
+                      const isActive = index === safeIndex;
+                      return (
+                        <div
+                          key={entry.id}
+                          className={`triage-queue-row is-${entry.kind} ${isActive ? "is-active" : ""}`}
+                        >
+                          <button
+                            type="button"
+                            className="triage-queue-select"
+                            aria-current={isActive ? "true" : undefined}
+                            onClick={() => setActiveIndex(index)}
+                          >
+                            <span className={`triage-queue-icon is-${entry.kind}`} aria-hidden="true">
+                              <TriageKindIcon kind={entry.kind} size={14} />
+                            </span>
+                            <span className="triage-queue-text">
+                              <strong>{triageItemTitle(entry)}</strong>
+                              <small>
+                                #{triageItemChannel(entry)} · {triageItemActor(entry)} · {triageItemTiming(entry)}
+                              </small>
+                            </span>
+                            {isActive && <span className="triage-rail-active-dot" aria-hidden="true" />}
+                          </button>
+                          {!isActive && entry.kind === "review" && (
+                            <button
+                              type="button"
+                              className="needs-you-task-done triage-queue-done"
+                              onClick={() => markDone(entry.item.task)}
+                              title="Mark done"
+                              aria-label={`Mark task #${entry.item.task.number} done`}
+                            >
+                              <CheckCircle2 size={14} aria-hidden="true" /> Done
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              ))}
+            </aside>
 
-            <div className={`triage-deck-stack ${deckItems.length > 1 ? "has-more" : ""}`}>
-              <div
-                ref={cardRef}
-                className={`triage-card is-${activeItem.kind}`}
-                onTouchStart={onCardTouchStart}
-                onTouchMove={onCardTouchMove}
-                onTouchEnd={onCardTouchEnd}
-                onTouchCancel={onCardTouchEnd}
-              >
+            <section className="triage-detail" aria-label="Focused item">
+              <div className="triage-detail-scroll">
+                {renderFocusCard(activeItem, false)}
+              </div>
+              <div className="triage-shortcuts-hint" aria-hidden="true">
+                {visibleItems.length > 1 && <span><kbd>J</kbd><kbd>K</kbd> Navigate</span>}
                 {activeItem.kind === "decision" ? (
                   <>
-                    <div className="triage-card-meta">
-                      <span className="triage-card-actor">
-                        {activeItem.requester && <AgentAvatar agent={activeItem.requester} size="sm" showStatus={false} />}
-                        <strong>{triageItemActor(activeItem)}</strong>
-                      </span>
-                      <span className="triage-meta-chip">#{activeItem.channelName}</span>
-                      <time dateTime={activeItem.createdAt}>{formatTime(activeItem.createdAt)}</time>
-                      <button
-                        type="button"
-                        className="triage-open-thread"
-                        onClick={() => onOpenDecision(activeItem.decision)}
-                        title="Open conversation (O)"
-                        aria-label={`Open the conversation for ${activeItem.decision.title}`}
-                      >
-                        <MessageSquare size={14} aria-hidden="true" />
-                        <span>Open</span>
-                      </button>
-                    </div>
-                    <DecisionCard
-                      key={activeItem.decision.id}
-                      decision={activeItem.decision}
-                      compact
-                      keyboardActive
-                      onResolved={() => setClearedCount((count) => count + 1)}
-                    />
-                    {deckItems.length > 1 && (
-                      <div className="triage-card-footer">
-                        <button
-                          type="button"
-                          className="triage-defer-btn"
-                          onClick={deferActive}
-                          title="Move to back of deck (S)"
-                        >
-                          <Clock3 size={14} aria-hidden="true" />
-                          <span>Defer to back</span>
-                        </button>
-                      </div>
-                    )}
+                    <span><kbd>1</kbd>–<kbd>{Math.max(2, activeItem.decision.options.length)}</kbd> Pick</span>
+                    <span><kbd>↵</kbd> Send</span>
+                    <span><kbd>N</kbd> Note</span>
                   </>
                 ) : (
-                  <>
-                    <div className="triage-card-meta">
-                      <span className="triage-card-actor">
-                        {activeItem.assignee
-                          ? <AgentAvatar agent={activeItem.assignee} size="sm" showStatus={false} />
-                          : <ClipboardCheck size={16} aria-hidden="true" />}
-                        <strong>{triageItemActor(activeItem)}</strong>
-                      </span>
-                      <span className="triage-meta-chip">#{activeItem.item.task.channel_name}</span>
-                      <span className="triage-meta-chip">#{activeItem.item.task.number}</span>
-                      <time>{formatIdle(activeItem.item.idleMs)}</time>
-                    </div>
-
-                    <h3 className="triage-task-title">{activeItem.item.task.title}</h3>
-
-                    {activeItem.latestSummary && (
-                      <blockquote className="triage-context-slice">
-                        {activeItem.latestAuthor && <span className="triage-context-author">{activeItem.latestAuthor}</span>}
-                        <p>{activeItem.latestSummary}</p>
-                      </blockquote>
-                    )}
-
-                    {(activeItem.replyCount > 0 || activeItem.artifactCount > 0) && (
-                      <div className="triage-context-stats">
-                        {activeItem.replyCount > 0 && (
-                          <span>
-                            <MessageSquare size={13} aria-hidden="true" />
-                            {activeItem.replyCount} {activeItem.replyCount === 1 ? "reply" : "replies"}
-                          </span>
-                        )}
-                        {activeItem.artifactCount > 0 && (
-                          <span>
-                            <FileText size={13} aria-hidden="true" />
-                            {activeItem.artifactCount} {activeItem.artifactCount === 1 ? "report" : "reports"}
-                          </span>
-                        )}
-                      </div>
-                    )}
-
-                    <div className="triage-task-actions">
-                      <button
-                        type="button"
-                        className="needs-you-task-done triage-primary-action"
-                        onClick={() => markDone(activeItem.item.task)}
-                        title="Mark done (D)"
-                        aria-label={`Mark task #${activeItem.item.task.number} done`}
-                      >
-                        <CheckCircle2 size={16} aria-hidden="true" />
-                        <span>Approve &amp; Done</span>
-                        <kbd aria-hidden="true">D</kbd>
-                      </button>
-                      {activeItem.kind === "review" && onReopenTask && (
-                        <button
-                          type="button"
-                          className="triage-secondary-action"
-                          onClick={() => reopenTask(activeItem.item.task)}
-                          title="Move back to In progress"
-                        >
-                          <RotateCcw size={14} aria-hidden="true" />
-                          <span>Send back</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="triage-secondary-action"
-                        onClick={() => onOpenTask(activeItem.item.task)}
-                        title="Open thread (O)"
-                        aria-label={`Open task #${activeItem.item.task.number}: ${activeItem.item.task.title}`}
-                      >
-                        <MessageSquare size={14} aria-hidden="true" />
-                        <span>Open thread</span>
-                        <kbd aria-hidden="true">O</kbd>
-                      </button>
-                      {deckItems.length > 1 && (
-                        <button
-                          type="button"
-                          className="triage-defer-btn"
-                          onClick={deferActive}
-                          title="Move to back of deck (S)"
-                        >
-                          <Clock3 size={14} aria-hidden="true" />
-                          <span>Defer</span>
-                        </button>
-                      )}
-                    </div>
-                  </>
+                  <span><kbd>D</kbd> Done</span>
                 )}
+                <span><kbd>O</kbd> Thread</span>
+                {visibleItems.length > 1 && <span><kbd>S</kbd> Defer</span>}
               </div>
-            </div>
+            </section>
+          </div>
+        )}
 
-            <div className="triage-shortcuts-hint" aria-hidden="true">
-              {deckItems.length > 1 && <span><kbd>J</kbd><kbd>K</kbd> Navigate</span>}
-              {activeItem.kind === "decision" ? (
-                <>
-                  <span><kbd>1</kbd>–<kbd>{Math.max(2, activeItem.decision.options.length)}</kbd> Pick</span>
-                  <span><kbd>↵</kbd> Send</span>
-                  <span><kbd>N</kbd> Note</span>
-                </>
-              ) : (
-                <span><kbd>D</kbd> Done</span>
-              )}
-              <span><kbd>O</kbd> Thread</span>
-              {deckItems.length > 1 && <span><kbd>S</kbd> Defer</span>}
-            </div>
-
-            {deckItems.length > 1 && (
-              <section className="triage-queue" aria-label="Triage queue">
-                <header className="triage-queue-head">
-                  <h3>Queue</h3>
-                  <span>{deckItems.length} waiting</span>
-                </header>
-                <div className="triage-queue-list">
-                  {deckItems.map((entry, index) => {
-                    const isActive = index === safeIndex;
-                    return (
-                      <div
-                        key={entry.id}
-                        className={`triage-queue-row is-${entry.kind} ${isActive ? "is-active" : ""}`}
-                      >
+        {!empty && mobileViewport && (
+          <div className="triage-accordion-wrap">
+            {orderedItems.length >= 5 && hasMultipleKinds && renderFilterPills("triage-filters is-mobile")}
+            <div className="triage-accordion" role="list" aria-label="Needs you items">
+              {visibleItems.map((entry, index) => {
+                const isActive = index === safeIndex;
+                return (
+                  <div
+                    key={entry.id}
+                    role="listitem"
+                    className={`triage-accordion-item is-${entry.kind} ${isActive ? "is-expanded" : "is-collapsed"}`}
+                  >
+                    {isActive ? (
+                      renderFocusCard(entry, true)
+                    ) : (
+                      <div className={`triage-queue-row is-${entry.kind}`}>
                         <button
                           type="button"
                           className="triage-queue-select"
-                          aria-current={isActive ? "true" : undefined}
+                          aria-expanded={false}
                           onClick={() => setActiveIndex(index)}
                         >
                           <span className={`triage-queue-icon is-${entry.kind}`} aria-hidden="true">
-                            {entry.kind === "decision" && <Hand size={14} />}
-                            {entry.kind === "review" && <ClipboardCheck size={14} />}
-                            {entry.kind === "stalled" && <Hourglass size={14} />}
+                            <TriageKindIcon kind={entry.kind} size={14} />
                           </span>
                           <span className="triage-queue-text">
                             <strong>{triageItemTitle(entry)}</strong>
                             <small>
-                              #{triageItemChannel(entry)} · {triageItemActor(entry)}
+                              #{triageItemChannel(entry)} · {triageItemActor(entry)} · {triageKindLabel(entry.kind)}
                             </small>
                           </span>
-                          {isActive && <span className="triage-queue-now">Active</span>}
+                          {entry.kind !== "review" && (
+                            <ChevronDown size={15} className="triage-accordion-chevron" aria-hidden="true" />
+                          )}
                         </button>
-                        {!isActive && entry.kind === "review" && (
+                        {entry.kind === "review" && (
                           <button
                             type="button"
                             className="needs-you-task-done triage-queue-done"
@@ -683,47 +691,12 @@ export function NeedsYouModal({
                           </button>
                         )}
                       </div>
-                    );
-                  })}
-                </div>
-              </section>
-            )}
-          </div>
-        )}
-
-        {!empty && viewMode === "list" && (
-          <>
-            <Section icon={<Hand size={16} />} title="Decisions" hint="Agents wait for your answer" count={decisions.length}>
-              {decisions.map((decision) => {
-                const requester = agents.find((agent) => agent.id === decision.requester_agent_id) ?? null;
-                return (
-                  <article key={decision.id} className="needs-you-decision">
-                    <button type="button" className="needs-you-decision-meta" onClick={() => onOpenDecision(decision)}
-                      aria-label={`Open the conversation for ${decision.title}`}>
-                      {requester && <AgentAvatar agent={requester} size="sm" showStatus={false} />}
-                      <strong>{decision.requester_handle ? `@${decision.requester_handle}` : decision.requester_agent_id ? "Agent" : "Lantor"}</strong>
-                      <span>#{decision.channel_name}</span>
-                      <time dateTime={decision.created_at}>{formatTime(decision.created_at)}</time>
-                      <MessageSquare size={14} />
-                    </button>
-                    <DecisionCard decision={decision} compact onResolved={() => setClearedCount((count) => count + 1)} />
-                  </article>
+                    )}
+                  </div>
                 );
               })}
-            </Section>
-
-            <Section icon={<ClipboardCheck size={16} />} title="To review" hint="Agents say these are done" count={reviews.length}>
-              {reviews.map((item) => (
-                <TaskRow key={item.task.id} item={item} agents={agents} onOpen={onOpenTask} onDone={markDone} />
-              ))}
-            </Section>
-
-            <Section icon={<Hourglass size={16} />} title="Stuck" hint="No progress in 3+ days" count={stalled.length}>
-              {stalled.map((item) => (
-                <TaskRow key={item.task.id} item={item} agents={agents} onOpen={onOpenTask} />
-              ))}
-            </Section>
-          </>
+            </div>
+          </div>
         )}
       </div>
       {mobileNavigation}

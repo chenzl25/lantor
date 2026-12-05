@@ -7,6 +7,15 @@ import type { Agent, Artifact, Decision, Message, ThreadActivity } from "./types
 
 export type TriageItemKind = "decision" | "review" | "stalled";
 
+export type TriageFilter = "all" | TriageItemKind;
+
+export type TriageGroupKind = TriageItemKind | "deferred";
+
+export type TriageGroup = {
+  kind: TriageGroupKind;
+  entries: Array<{ item: TriageItem; index: number }>;
+};
+
 export type TriageDecisionItem = {
   kind: "decision";
   id: string;
@@ -175,4 +184,33 @@ export function clampDeckIndex(index: number, length: number): number {
   if (index < 0) return 0;
   if (index >= length) return length - 1;
   return index;
+}
+
+export function filterTriageItems(items: readonly TriageItem[], filter: TriageFilter): TriageItem[] {
+  if (filter === "all") return [...items];
+  return items.filter((item) => item.kind === filter);
+}
+
+/**
+ * Groups ordered triage items for the desktop queue rail while keeping visual
+ * row order 1:1 with flat J/K navigation indices. Deferred items stay in a
+ * dedicated tail section so pressing S visibly moves the item to the bottom.
+ */
+export function groupTriageItems(
+  items: readonly TriageItem[],
+  deferredIds: readonly string[] = [],
+): TriageGroup[] {
+  const deferredSet = new Set(deferredIds);
+  const groups: TriageGroup[] = [];
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
+    const groupKind: TriageGroupKind = deferredSet.has(item.id) ? "deferred" : item.kind;
+    const prev = groups[groups.length - 1];
+    if (prev && prev.kind === groupKind) {
+      prev.entries.push({ item, index });
+    } else {
+      groups.push({ kind: groupKind, entries: [{ item, index }] });
+    }
+  }
+  return groups;
 }
