@@ -16734,6 +16734,310 @@ body.resizing-column * {
   }
 }
 
+/* Context & Memory X-Ray + Distill & Reset (AgentDetailDrawer) */
+.context-xray-section {
+  display: grid;
+  gap: 10px;
+}
+
+.context-xray-pct {
+  color: var(--ink-secondary);
+  font-size: var(--type-size-caption);
+  font-weight: var(--type-weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.context-xray-pct[data-tone="warn"] {
+  color: var(--badge-phase-command-ink);
+}
+
+.context-xray-pct[data-tone="critical"] {
+  color: var(--badge-phase-error-ink);
+}
+
+.context-xray-meter {
+  height: 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--bg-control-flat);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+}
+
+.context-xray-meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 180ms ease;
+}
+
+.context-xray-meter-fill[data-tone="warn"] {
+  background: var(--badge-phase-command-ink);
+}
+
+.context-xray-meter-fill[data-tone="critical"] {
+  background: var(--badge-phase-error-ink);
+}
+
+.context-xray-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.context-xray-stat {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--surface-panel);
+}
+
+.context-xray-stat span {
+  color: var(--ink-muted);
+  font-size: var(--type-size-caption);
+}
+
+.context-xray-stat strong {
+  overflow: hidden;
+  color: var(--ink-primary);
+  font-size: var(--type-size-meta);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.context-xray-surfaces {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.context-xray-surfaces > span {
+  color: var(--ink-muted);
+  font-size: var(--type-size-caption);
+}
+
+.context-xray-surface-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.context-xray-surface-chip {
+  padding: 2px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-control-flat);
+  color: var(--ink-secondary);
+  font-size: var(--type-size-caption);
+  font-weight: var(--type-weight-medium);
+}
+
+.context-xray-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.context-xray-distill-btn,
+.context-xray-memory-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--bg-control-flat);
+  color: var(--ink-primary);
+  font-size: var(--type-size-meta);
+  font-weight: var(--type-weight-semibold);
+}
+
+.context-xray-distill-btn {
+  border-color: var(--accent-soft-border);
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+}
+
+.context-xray-distill-btn:hover,
+.context-xray-distill-btn.active {
+  border-color: var(--accent-soft-hover-border);
+  color: var(--accent-soft-hover-ink);
+}
+
+.context-xray-memory-btn:hover,
+.context-xray-memory-btn.active {
+  background: var(--bg-hover);
+}
+
+.distill-reset-panel {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--accent-soft-border);
+  border-radius: 12px;
+  background: var(--surface-panel);
+}
+
+.distill-reset-intro {
+  margin: 0;
+  color: var(--ink-secondary);
+  font-size: var(--type-size-meta);
+  line-height: 1.45;
+}
+
+.distill-check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-primary);
+  font-size: var(--type-size-meta);
+  cursor: pointer;
+}
+
+.distill-check-row input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  flex: 0 0 auto;
+  accent-color: var(--accent);
+}
+
+.distill-wiki-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.distill-wiki-row select {
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+  background: var(--bg-input);
+  color: var(--ink-primary);
+  font-size: var(--type-size-meta);
+}
+
+.distill-focus-input {
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--bg-input);
+  color: var(--ink-primary);
+  font-size: var(--type-size-meta);
+}
+
+.distill-focus-input:focus {
+  outline: none;
+  border-color: var(--accent-soft-hover-border);
+  box-shadow: 0 0 0 3px var(--state-focus-ring);
+}
+
+.distill-sent-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 10px;
+  border: 1px solid var(--status-success-border);
+  border-radius: 10px;
+  background: var(--status-success-soft);
+  color: var(--status-success);
+  font-size: var(--type-size-meta);
+  line-height: 1.4;
+}
+
+.distill-sent-notice svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.distill-reset-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.distill-primary-btn,
+.distill-reset-now-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  font-size: var(--type-size-meta);
+  font-weight: var(--type-weight-semibold);
+}
+
+.distill-primary-btn {
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.distill-primary-btn:disabled {
+  opacity: 0.55;
+}
+
+.distill-reset-now-btn {
+  border: 1px solid var(--border-strong);
+  background: var(--bg-control-flat);
+  color: var(--ink-primary);
+}
+
+.distill-reset-now-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.distill-reset-now-btn:disabled {
+  opacity: 0.5;
+}
+
+.context-xray-memory-box {
+  max-height: 240px;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--surface-code);
+}
+
+.context-xray-memory-pre {
+  margin: 0;
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: var(--type-size-caption);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+@media (max-width: 760px) {
+  .context-xray-stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .context-xray-stat {
+    padding: 7px 8px;
+  }
+
+  .context-xray-distill-btn,
+  .context-xray-memory-btn,
+  .distill-primary-btn,
+  .distill-reset-now-btn {
+    min-height: 40px;
+  }
+}
+
 /* CodeBlock inline annotations & batch review dock */
 .code-block-body.is-annotatable {
   display: grid;

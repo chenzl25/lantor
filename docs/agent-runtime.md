@@ -128,6 +128,17 @@ active run or pending start. The next turn retires any idle warm process and
 starts a fresh Claude session, Codex thread, or Antigravity conversation while
 preserving `MEMORY.md`, workspace files, and chat history.
 
+Below the Context card, **Context & Memory X-Ray** (`src/distill-reset.ts`)
+summarizes the current warm session footprint since `session_reset_at` (context
+fill progress against the configured cap or default warning threshold, turn
+count, cumulative command/file-edit counts, touched channels, and workspace
+`MEMORY.md` occupancy against the 8,000-character snapshot limit). Owners can
+inspect `MEMORY.md` inline (`agent_workspace_read_file`) and run a two-step
+**Distill & Reset** flow: first send a structured distillation prompt to the
+agent's DM so it updates `MEMORY.md` (and optionally a channel wiki via
+`wiki-read` / `wiki-write`), then explicitly click **Reset session now** once
+saved so no context is lost before the session is wiped.
+
 Lantor does not limit how large a session grows. Claude Code and Codex compact
 a session themselves when it nears the model's context window, keeping a
 summary of earlier turns, and each compaction shows as a "Compacting context"
