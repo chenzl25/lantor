@@ -1,10 +1,8 @@
 import {
   AlertCircle,
-  Check,
   ChevronDown,
   Clock3,
   Pencil,
-  Square,
   Terminal,
   UserRound,
 } from "lucide-react";
@@ -27,7 +25,6 @@ type FleetIslandProps = {
   suppressPopover?: boolean;
   onOpenEntry: (entry: FleetEntry) => void;
   onOpenAgent: (agent: Agent) => void;
-  onCancelWork?: (workItemId: string) => Promise<void>;
 };
 
 function FleetElapsed({ startedAt }: { startedAt: number }) {
@@ -87,12 +84,8 @@ export function FleetIsland({
   suppressPopover = false,
   onOpenEntry,
   onOpenAgent,
-  onCancelWork,
 }: FleetIslandProps) {
   const [expanded, setExpanded] = useState(false);
-  const [stopNotice, setStopNotice] = useState<string | null>(null);
-  const [confirmStopKey, setConfirmStopKey] = useState<string | null>(null);
-  const [stopBusy, setStopBusy] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   const surfaceSummary = deriveFleetSurfaceSummary(fleet, currentChannelId, currentThreadRootId);
@@ -101,21 +94,11 @@ export function FleetIsland({
   useEffect(() => {
     if (!shouldRender || suppressPopover) {
       setExpanded(false);
-      setConfirmStopKey(null);
     }
   }, [shouldRender, suppressPopover]);
 
   useEffect(() => {
-    if (!stopNotice) return;
-    const timer = window.setTimeout(() => setStopNotice(null), 2_400);
-    return () => window.clearTimeout(timer);
-  }, [stopNotice]);
-
-  useEffect(() => {
-    if (!expanded) {
-      setConfirmStopKey(null);
-      return;
-    }
+    if (!expanded) return;
     function onPointerDown(event: PointerEvent) {
       const root = rootRef.current;
       const target = event.target as Node | null;
@@ -126,10 +109,6 @@ export function FleetIsland({
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
-      if (confirmStopKey) {
-        setConfirmStopKey(null);
-        return;
-      }
       setExpanded(false);
     }
     document.addEventListener("pointerdown", onPointerDown, true);
@@ -138,19 +117,7 @@ export function FleetIsland({
       document.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [expanded, confirmStopKey]);
-
-  async function submitFleetStop(entry: FleetEntry) {
-    if (!entry.workItem || !onCancelWork || stopBusy) return;
-    setStopBusy(true);
-    try {
-      await onCancelWork(entry.workItem.id);
-      setConfirmStopKey(null);
-      setStopNotice(`Stopping @${entry.agent.handle}…`);
-    } finally {
-      setStopBusy(false);
-    }
-  }
+  }, [expanded]);
 
   if (!shouldRender) return null;
 
@@ -254,118 +221,66 @@ export function FleetIsland({
           </header>
 
           <div className="fleet-island-popover-body">
-            {stopNotice && (
-              <div className="fleet-stop-notice" role="status">
-                <Check size={13} aria-hidden="true" />
-                <span>{stopNotice}</span>
-              </div>
-            )}
             {fleet.working.length > 0 && (
               <div className="fleet-island-group">
-                {fleet.working.map((entry) => {
-                  const canStopEntry = Boolean(onCancelWork && entry.workItem?.status === "running");
-                  const isConfirmingStop = confirmStopKey === entry.key;
-                  return (
-                    <div key={entry.key} className={`fleet-entry-card is-working ${isConfirmingStop ? "is-stopping" : ""}`}>
-                      <div className="fleet-entry-row is-working">
-                        <button
-                          type="button"
-                          className="fleet-entry-main"
-                          onClick={() => {
-                            setExpanded(false);
-                            onOpenEntry(entry);
-                          }}
-                        >
-                          <span className="fleet-entry-avatar" aria-hidden="true">
-                            <AgentAvatar agent={entry.agent} size="sm" showStatus={false} />
+                {fleet.working.map((entry) => (
+                  <div key={entry.key} className="fleet-entry-row is-working">
+                    <button
+                      type="button"
+                      className="fleet-entry-main"
+                      onClick={() => {
+                        setExpanded(false);
+                        onOpenEntry(entry);
+                      }}
+                    >
+                      <span className="fleet-entry-avatar" aria-hidden="true">
+                        <AgentAvatar agent={entry.agent} size="sm" showStatus={false} />
+                      </span>
+                      <span className="fleet-entry-content">
+                        <span className="fleet-entry-top">
+                          <strong>@{entry.agent.handle}</strong>
+                          <span className={`fleet-phase-pill tone-${phaseTone(entry.phase)}`}>
+                            {phaseBadgeText(entry.phase)}
                           </span>
-                          <span className="fleet-entry-content">
-                            <span className="fleet-entry-top">
-                              <strong>@{entry.agent.handle}</strong>
-                              <span className={`fleet-phase-pill tone-${phaseTone(entry.phase)}`}>
-                                {phaseBadgeText(entry.phase)}
-                              </span>
-                              {entry.channelName && <span className="fleet-channel-pill">{entry.channelName}</span>}
-                              {entry.taskNumber !== null && <span className="fleet-task-pill">#{entry.taskNumber}</span>}
-                              {entry.startedAt && <FleetElapsed startedAt={entry.startedAt} />}
-                            </span>
-                            <span className="fleet-entry-headline">{entry.headline}</span>
-                            {(entry.detail || entry.toolCalls || entry.queuedCount > 0) && (
-                              <span className="fleet-entry-meta">
-                                {entry.detail && <span className="fleet-entry-detail">{entry.detail}</span>}
-                                {entry.toolCalls && (entry.toolCalls.commands > 0 || entry.toolCalls.edits > 0) && (
-                                  <span className="fleet-entry-tools">
-                                    {entry.toolCalls.commands > 0 && (
-                                      <span><Terminal size={11} aria-hidden="true" /> {entry.toolCalls.commands}</span>
-                                    )}
-                                    {entry.toolCalls.edits > 0 && (
-                                      <span><Pencil size={11} aria-hidden="true" /> {entry.toolCalls.edits}</span>
-                                    )}
-                                  </span>
+                          {entry.channelName && <span className="fleet-channel-pill">{entry.channelName}</span>}
+                          {entry.taskNumber !== null && <span className="fleet-task-pill">#{entry.taskNumber}</span>}
+                          {entry.startedAt && <FleetElapsed startedAt={entry.startedAt} />}
+                        </span>
+                        <span className="fleet-entry-headline">{entry.headline}</span>
+                        {(entry.detail || entry.toolCalls || entry.queuedCount > 0) && (
+                          <span className="fleet-entry-meta">
+                            {entry.detail && <span className="fleet-entry-detail">{entry.detail}</span>}
+                            {entry.toolCalls && (entry.toolCalls.commands > 0 || entry.toolCalls.edits > 0) && (
+                              <span className="fleet-entry-tools">
+                                {entry.toolCalls.commands > 0 && (
+                                  <span><Terminal size={11} aria-hidden="true" /> {entry.toolCalls.commands}</span>
                                 )}
-                                {entry.queuedCount > 0 && (
-                                  <span className="fleet-entry-queued">+{entry.queuedCount} queued</span>
+                                {entry.toolCalls.edits > 0 && (
+                                  <span><Pencil size={11} aria-hidden="true" /> {entry.toolCalls.edits}</span>
                                 )}
                               </span>
                             )}
+                            {entry.queuedCount > 0 && (
+                              <span className="fleet-entry-queued">+{entry.queuedCount} queued</span>
+                            )}
                           </span>
-                        </button>
-                        <div className="fleet-entry-actions">
-                          {canStopEntry && (
-                            <button
-                              type="button"
-                              className={`fleet-entry-stop ${isConfirmingStop ? "active" : ""}`}
-                              title={`Stop @${entry.agent.handle}’s current run`}
-                              aria-label={`Stop @${entry.agent.handle}`}
-                              aria-expanded={isConfirmingStop}
-                              onClick={() => {
-                                setConfirmStopKey((current) => (current === entry.key ? null : entry.key));
-                              }}
-                            >
-                              <Square size={12} aria-hidden="true" />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="fleet-entry-inspect"
-                            title={`Inspect @${entry.agent.handle}`}
-                            aria-label={`Inspect @${entry.agent.handle}`}
-                            onClick={() => {
-                              setExpanded(false);
-                              onOpenAgent(entry.agent);
-                            }}
-                          >
-                            <UserRound size={14} aria-hidden="true" />
-                          </button>
-                        </div>
-                      </div>
-
-                      {isConfirmingStop && (
-                        <div className="fleet-stop-drawer" role="alertdialog" aria-label={`Confirm stopping @${entry.agent.handle}`}>
-                          <div className="fleet-stop-confirm">
-                            <span>Stop @{entry.agent.handle}&rsquo;s run?</span>
-                            <button
-                              type="button"
-                              className="activity-stop-confirm-btn"
-                              disabled={stopBusy}
-                              onClick={() => void submitFleetStop(entry)}
-                            >
-                              {stopBusy ? "Stopping…" : "Stop run"}
-                            </button>
-                            <button
-                              type="button"
-                              className="activity-stop-cancel-btn"
-                              disabled={stopBusy}
-                              onClick={() => setConfirmStopKey(null)}
-                            >
-                              Keep running
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                        )}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="fleet-entry-inspect"
+                      title={`Inspect @${entry.agent.handle}`}
+                      aria-label={`Inspect @${entry.agent.handle}`}
+                      onClick={() => {
+                        setExpanded(false);
+                        onOpenAgent(entry.agent);
+                      }}
+                    >
+                      <UserRound size={14} aria-hidden="true" />
+                    </button>
+                  </div>
+                ))}
               </div>
             )}
 

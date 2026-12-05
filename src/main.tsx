@@ -5329,16 +5329,6 @@ function App() {
     return result;
   }
 
-  async function cancelRunningWork(workItemId: string) {
-    try {
-      await apiInvoke("cancel_agent_work", { workItemId });
-      await reloadUiState(["agent_work_items", "agent_runs", "agents"]);
-    } catch (err) {
-      setAppError(errorMessage(err, "Couldn’t stop agent run"));
-      throw err;
-    }
-  }
-
   function openFleetEntry(entry: FleetEntry) {
     if (entry.channelId) {
       dispatchNavigation({ type: "hideHome" });
@@ -5831,7 +5821,6 @@ function App() {
         dispatchNavigation({ type: "hideHome" });
         dispatchNavigation({ type: "openAgent", agentId: agent.id, fromHome });
       }}
-      onCancelWork={cancelRunningWork}
     />
   ) : null;
 
@@ -6144,7 +6133,6 @@ function App() {
         openArtifact={openArtifact}
         openWorkItem={openWorkItem}
         loadActivityHistory={loadAgentActivityHistory}
-        onCancelWork={cancelRunningWork}
         onReferenceMessageJump={openReferencedMessage}
         onReferenceThreadJump={openReferencedThread}
         savedMessageIds={savedMessageIds}
@@ -6240,7 +6228,6 @@ function App() {
           openArtifact={openArtifact}
           openWorkItem={openWorkItem}
           loadActivityHistory={loadAgentActivityHistory}
-          onCancelWork={cancelRunningWork}
           onReferenceMessageJump={openReferencedMessage}
           onReferenceThreadJump={openReferencedThread}
           messages={data.messages}

@@ -42,9 +42,6 @@ product-level audit trail.
   renders nothing when all agents are idle (Needs you owns its single primary
   entry in the desktop Sidebar and mobile Bottom Nav). Expanding the pill shows
   each active agent's phase, headline, elapsed time, and tool call counts, with
-  one-click navigation to its channel/thread, its agent drawer, or graceful run
-  cancellation (`cancel_agent_work`).
-- **Graceful stop** (`src/components/ActivityProgressDock.tsx`):
-  same-surface follow-ups in the normal channel or thread composer steer a
-  running turn directly, so active progress docks keep only a two-step **Stop**
-  control for `cancel_agent_work` instead of a second composer.
+  one-click navigation to its channel/thread or its agent drawer. Same-surface
+  follow-ups in the normal channel or thread composer steer or stop a running
+  turn directly without separate steer/stop controls in chat chrome.

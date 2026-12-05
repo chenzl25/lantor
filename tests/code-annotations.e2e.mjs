@@ -315,33 +315,24 @@ try {
     assert.ok(batchSend.args.body.includes("src-tauri/src/github/inbox_details.rs#L41-L42"));
     assert.ok(batchSend.args.body.includes("src/github-inbox-details.ts#L20"));
 
-    // 4. Fleet Dynamic Island exposes direct graceful Stop without a duplicate Steer composer.
+    // 4. Fleet header indicator stays focused on live visibility and jumps (no Steer or Stop buttons).
     const island = page.locator("[data-fleet-island]");
     await island.locator(".fleet-island-pill").click();
     const popover = page.getByRole("region", { name: "Agent fleet" });
     await popover.waitFor();
-    assert.equal(await popover.getByRole("button", { name: /Steer / }).count(), 0, `${name}: no separate Steer button in Fleet Island`);
-    await popover.getByRole("button", { name: "Stop @Neon" }).click();
-    await popover.locator(".fleet-stop-drawer").waitFor();
-    await popover.getByRole("button", { name: "Keep running" }).click();
-    await popover.locator(".fleet-stop-drawer").waitFor({ state: "detached" });
+    assert.equal(await popover.getByRole("button", { name: /Steer / }).count(), 0, `${name}: no separate Steer button in Fleet popover`);
+    assert.equal(await popover.getByRole("button", { name: /Stop / }).count(), 0, `${name}: no separate Stop button in Fleet popover`);
     await page.keyboard.press("Escape");
     await popover.waitFor({ state: "detached" });
 
-    // 5. Open thread with running @Theo -> no separate Steer button; two-step Stop triggers cancel_agent_work.
+    // 5. Open thread with running @Theo -> no separate Steer or Stop buttons in progress dock.
     await page.locator(`.conversation [data-message-id="${id(301)}"] .thread-reply-summary`).click();
     const thread = page.locator(".thread");
     await thread.waitFor();
     const progressDock = thread.locator(".activity-progress-dock");
     await progressDock.waitFor();
     assert.equal(await progressDock.getByRole("button", { name: /Steer / }).count(), 0, `${name}: no separate Steer button in progress dock`);
-
-    // Two-step Stop confirmation triggers cancel_agent_work.
-    await progressDock.getByRole("button", { name: "Stop @Theo" }).click();
-    await progressDock.locator(".activity-stop-confirm").waitFor();
-    await progressDock.getByRole("button", { name: "Stop run" }).click();
-    await page.waitForFunction(() => !document.querySelector(".thread .activity-progress-dock"));
-    assert.ok(requests.some((r) => r.path === "/api/cancel_agent_work" && r.args.workItemId === id(811)), `${name}: cancel_agent_work called`);
+    assert.equal(await progressDock.getByRole("button", { name: /Stop / }).count(), 0, `${name}: no separate Stop button in progress dock`);
 
     assert.deepEqual(errors, [], `${name}: no page errors`);
     await browser.close();
@@ -373,9 +364,12 @@ try {
     const progressDock = thread.locator(".activity-progress-dock");
     await progressDock.waitFor();
 
-    // Verify no separate Steer button on mobile and add one inline annotation.
+    // Verify no separate Steer or Stop buttons on mobile and wait for syntax highlight + slide-in before tapping.
     assert.equal(await progressDock.getByRole("button", { name: /Steer / }).count(), 0, "iphone: no separate Steer button");
+    assert.equal(await progressDock.getByRole("button", { name: /Stop / }).count(), 0, "iphone: no separate Stop button");
     const diffBlock = thread.locator(".code-block-shell").first();
+    await diffBlock.locator("pre.is-highlighted").waitFor();
+    await page.waitForTimeout(340);
     await diffBlock.locator(".code-line-annotate-btn").nth(3).tap({ force: true });
     await diffBlock.locator(".code-annotate-input").fill("Add empty-keys fast path");
     await diffBlock.locator(".code-annotate-queue-btn").tap();
