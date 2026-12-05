@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { deriveNeedsYou } from "../src/decisions";
 import { deriveFleetSnapshot, deriveFleetSurfaceSummary } from "../src/fleet-status";
-import { clampDeckIndex, compactTriageSnippet, deriveTriageItems, orderTriageItems } from "../src/triage-deck";
+import { clampDeckIndex, compactTriageSnippet, deriveTriageItems, filterTriageItems, groupTriageItems, orderTriageItems } from "../src/triage-deck";
 import type { Agent, AgentActivity, AgentRun, AgentWorkItem, Artifact, Channel, Decision, Message, Task, ThreadActivity } from "../src/types";
 
 const NOW = Date.parse("2026-12-05T12:00:00Z");
@@ -147,6 +147,22 @@ test("deriveTriageItems prioritizes decisions before reviews and attaches thread
   assert.equal(clampDeckIndex(5, reordered.length), 2);
   assert.equal(clampDeckIndex(-1, reordered.length), 0);
   assert.equal(clampDeckIndex(1, 0), 0);
+
+  // Filtering and grouping preserve 1:1 linear navigation order, placing deferred items in a tail group.
+  assert.deepEqual(filterTriageItems(items, "all").map((item) => item.kind), ["decision", "review", "stalled"]);
+  assert.deepEqual(filterTriageItems(items, "review").map((item) => item.kind), ["review"]);
+  const baseGroups = groupTriageItems(items);
+  assert.deepEqual(baseGroups.map((g) => [g.kind, g.entries.map((e) => e.index)]), [
+    ["decision", [0]],
+    ["review", [1]],
+    ["stalled", [2]],
+  ]);
+  const deferredGroups = groupTriageItems(reordered, [items[0].id]);
+  assert.deepEqual(deferredGroups.map((g) => [g.kind, g.entries.map((e) => e.index)]), [
+    ["review", [0]],
+    ["stalled", [1]],
+    ["deferred", [2]],
+  ]);
 });
 
 test("deriveFleetSnapshot stays hidden when workspace is idle and aggregates working, queued, and errored agents", () => {

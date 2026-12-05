@@ -366,22 +366,39 @@ try {
     await page.locator(".conversation .channel-title h1", { hasText: "vllm-dev" }).waitFor();
     await page.locator(".thread").waitFor();
 
-    // Open Triage Deck with Mod+J.
+    // Open unified Needs you with Mod+J: Master-Detail split on desktop, no Deck/List toggle.
     const mod = process.platform === "darwin" ? "Meta" : "Control";
     await page.keyboard.press(`${mod}+j`);
     const dialog = page.getByRole("dialog", { name: "Needs you", exact: true });
     await dialog.waitFor();
-    assert.equal(await dialog.locator(".triage-deck-counter").textContent(), "1 / 3", `${name}: starts on card 1 / 3`);
-    assert.equal(await dialog.locator(".triage-queue-row").count(), 3, `${name}: queue rail lists all 3 items`);
-    assert.equal(await popover.count(), 0, `${name}: Fleet popover closes while Triage Deck modal is open`);
+    assert.equal(await dialog.getByRole("button", { name: "Deck", exact: true }).count(), 0, `${name}: no Deck/List mode switcher`);
+    assert.equal(await dialog.getByRole("button", { name: "List", exact: true }).count(), 0, `${name}: no Deck/List mode switcher`);
+    assert.equal(await dialog.locator(".triage-split").count(), 1, `${name}: renders desktop Master-Detail split`);
+    assert.equal(await dialog.locator(".triage-rail .triage-queue-row").count(), 3, `${name}: left rail lists all 3 items`);
+    assert.equal(await dialog.locator(".triage-rail .triage-queue-row.is-active").count(), 1, `${name}: exactly one rail item active`);
+    assert.equal(await popover.count(), 0, `${name}: Fleet popover closes while Needs you modal is open`);
+
+    // Verify side-by-side split geometry (left rail to the left of right detail pane).
+    const splitGeom = await page.evaluate(() => {
+      const rail = document.querySelector(".triage-rail").getBoundingClientRect();
+      const detail = document.querySelector(".triage-detail").getBoundingClientRect();
+      return { sideBySide: rail.right <= detail.left + 2 && rail.width >= 250 && detail.width >= 420 };
+    });
+    assert.equal(splitGeom.sideBySide, true, `${name}: desktop split renders rail beside detail pane (${JSON.stringify(splitGeom)})`);
 
     if (name === "chromium" && captureDir) {
       await page.screenshot({ path: join(captureDir, "02-desktop-triage-deck-light.png") });
     }
 
+    // Filter pills filter rail & focus card, then return cleanly to All.
+    await dialog.locator(".triage-filters button", { hasText: "Review" }).click();
+    assert.equal(await dialog.locator(".triage-rail .triage-queue-row").count(), 2, `${name}: Review filter shows 2 review tasks`);
+    await dialog.locator(".triage-context-slice", { hasText: "554 Rust tests" }).waitFor();
+    await dialog.locator(".triage-filters button", { hasText: "All" }).click();
+    assert.equal(await dialog.locator(".triage-rail .triage-queue-row").count(), 3, `${name}: All filter restores all 3 items`);
+
     // Navigate with J / K, inspect review card with 3-second context slice, capture Dark screenshot.
     await page.keyboard.press("j");
-    assert.equal(await dialog.locator(".triage-deck-counter").textContent(), "2 / 3", `${name}: J moves to card 2 / 3`);
     await dialog.locator(".triage-context-slice", { hasText: "554 Rust tests" }).waitFor();
 
     if (name === "chromium" && captureDir) {
@@ -391,22 +408,23 @@ try {
       await page.evaluate(() => document.documentElement.removeAttribute("data-theme"));
     }
 
-    // Defer card 2 to back with S, then jump back to card 1 with K / queue click.
+    // Defer item 2 to Deferred tail group with S, then jump back to item 1 via rail click.
     await page.keyboard.press("s");
     await dialog.locator(".triage-task-title", { hasText: "Audit Rust frontend" }).waitFor();
+    await dialog.getByRole("region", { name: "Deferred" }).waitFor();
     await dialog.locator(".triage-queue-select").first().click();
-    assert.equal(await dialog.locator(".triage-deck-counter").textContent(), "1 / 3");
+    await dialog.locator(".decision-card").waitFor();
 
     // Keyboard answer decision: press 1 to pick option 1, Enter to submit.
     await page.keyboard.press("1");
     await dialog.locator(".decision-option.selected").waitFor();
     await page.keyboard.press("Enter");
-    await dialog.locator(".triage-deck-counter", { hasText: "1 / 2" }).waitFor();
+    await page.waitForFunction(() => document.querySelectorAll(".triage-rail .triage-queue-row").length === 2);
     assert.ok(requests.some((r) => r.path === "/api/answer_decision" && r.args.optionId === "merge_deploy"), `${name}: keyboard 1+Enter answered decision`);
 
     // Keyboard approve first review task with D, and Send back on the second review task.
     await page.keyboard.press("d");
-    await dialog.locator(".triage-deck-counter", { hasText: "1 / 1" }).waitFor();
+    await page.waitForFunction(() => document.querySelectorAll(".triage-rail .triage-queue-row").length === 1);
     await dialog.getByRole("button", { name: "Send back" }).click();
 
     // Zero-inbox All Clear state with running agents strip!
@@ -487,13 +505,16 @@ try {
     await page.locator(".mobile-bottom-nav button", { hasText: "Needs you" }).tap();
     const dialog = page.getByRole("dialog", { name: "Needs you", exact: true });
     await dialog.waitFor();
-    assert.equal(await dialog.locator(".triage-deck-counter").textContent(), "1 / 3");
+    assert.equal(await dialog.getByRole("button", { name: "Deck", exact: true }).count(), 0, "iphone: no Deck/List mode switcher");
+    assert.equal(await dialog.locator(".triage-accordion-item").count(), 3, "iphone: accordion lists all 3 items");
+    assert.equal(await dialog.locator(".triage-accordion-item.is-expanded").count(), 1, "iphone: first item expanded in place");
+    assert.equal(await dialog.locator(".triage-accordion-item.is-collapsed").count(), 2, "iphone: remaining items collapsed below");
 
     if (captureDir) {
       await page.screenshot({ path: join(captureDir, "05-iphone-triage-deck.png") });
     }
 
-    // Horizontal swipe left defers card 1 to the back of the deck.
+    // Horizontal swipe left defers expanded item 1 to the back and expands item 2 in place.
     await page.evaluate(() => {
       const card = document.querySelector(".triage-card");
       const fire = (type, x) => {
@@ -508,11 +529,10 @@ try {
     });
     await dialog.locator(".triage-task-title", { hasText: "Improve mobile GitHub cache" }).waitFor();
 
-    // Switch to List mode and back to Deck mode.
-    await dialog.getByRole("button", { name: "List", exact: true }).tap();
-    await dialog.getByRole("region", { name: "Decisions" }).waitFor();
-    await dialog.getByRole("button", { name: "Deck", exact: true }).tap();
-    await dialog.locator(".triage-card").waitFor();
+    // Tapping a collapsed accordion row expands it in place and collapses the previous card.
+    await dialog.locator(".triage-accordion-item.is-collapsed .triage-queue-select").last().tap();
+    await dialog.locator(".decision-card").waitFor();
+    assert.equal(await dialog.locator(".triage-accordion-item.is-expanded").count(), 1, "iphone: tapping row switches expanded item");
 
     // Return to Home via bottom nav, open #lantor-dev, and verify compact mobile channel topbar pill.
     await dialog.locator(".mobile-bottom-nav button", { hasText: "Home" }).tap();

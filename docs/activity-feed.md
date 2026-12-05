@@ -27,13 +27,16 @@ product-level audit trail.
 
 ## Triage Deck and Fleet Island
 
-- **Needs you (Triage Deck)** (`src/components/NeedsYouModal.tsx`,
-  `src/triage-deck.ts`): turns open decisions, tasks in review, and stalled
-  tasks into a focused card deck with inline 3-second context slices from recent
-  thread replies, keyboard triage (`J`/`K` navigate, `1`–`6` pick option,
-  `Enter` send, `N` note, `D` mark task done, `O` open thread, `S` defer to
-  back), mobile horizontal swipe gestures, a clickable queue rail, and a
-  `Deck` / `List` view toggle. `Mod+J` opens or closes it from anywhere.
+- **Needs you (Unified Triage Inbox)** (`src/components/NeedsYouModal.tsx`,
+  `src/triage-deck.ts`): combines overview scanning and focused keyboard triage
+  into a single view without mode switching—a desktop Master-Detail split (left
+  grouped queue rail with category filters and quick `Done`, right focused item
+  card with inline 3-second context slices from recent thread replies) and a
+  mobile Focus Accordion (first item expanded in place with horizontal swipe to
+  defer, remaining items collapsed below for one-tap expansion). Supports full
+  keyboard triage (`J`/`K` or arrows navigate, `1`–`6` pick option, `Enter`
+  send, `N` note, `D` mark task done, `O` open thread, `S` defer to back), and
+  `Mod+J` opens or closes it from anywhere.
 - **Live Fleet header indicator** (`src/components/FleetIsland.tsx`,
   `src/fleet-status.ts`): aggregates live running, queued, and errored agents
   across every channel into a docked in-flow header pill—inside the channel
