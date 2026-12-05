@@ -6,7 +6,6 @@ import {
   Check,
   ChevronDown,
   CircleDashed,
-  CornerDownLeft,
   Cpu,
   Hash,
   ListChecks,
@@ -15,18 +14,15 @@ import {
   MessageSquareReply,
   Pencil,
   RotateCw,
-  Send,
   Sparkles,
   Square,
   Terminal,
   Wrench,
-  X,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ACTIVE_RUN_STATUSES } from "../types";
 import type { Agent, AgentActivity, AgentRun, AgentWorkItem, Message } from "../types";
-import { isImeComposing } from "../input-utils";
 import { messageHasVisibleContent, messageRunId } from "../message-grouping";
 import { formatClockTime } from "../ui-utils";
 import { streamingMessages } from "../streaming-message-store";
@@ -37,28 +33,11 @@ const MISSING_HISTORY_GRACE_MS = 4_000;
 /** Past turns: 4% go two minutes without any activity, so this marks an unusual pause. */
 const QUIET_AFTER_MS = 120_000;
 
-export type LiveSteerRequest = {
-  channelId: string;
-  threadRootId: string | null;
-  agentHandle: string;
-  instruction: string;
-};
-
-const QUICK_STEER_PROMPTS = [
-  "Summarize progress so far",
-  "Skip full tests, run targeted check only",
-  "Wrap up and hand off current state",
-];
-
 type ActivityProgressDockProps = {
   progress: ActiveAgentProgress[];
-  surfaceChannelId?: string | null;
-  surfaceThreadRootId?: string | null;
   onOpenWorkItem?: (item: AgentWorkItem, focusedMessageIdOverride?: string | null) => void;
   /** Loads the given agents' recent activity when this client has none for a live run. */
   onLoadActivityHistory?: (agentIds: string[]) => Promise<unknown>;
-  /** Sends a mid-turn same-surface follow-up that steers the active run. */
-  onSteer?: (request: LiveSteerRequest) => Promise<void>;
   /** Gracefully cancels an active running work item. */
   onCancelWork?: (workItemId: string) => Promise<void>;
 };
@@ -679,23 +658,15 @@ function progressAgentIds(progress: ActiveAgentProgress[]) {
 
 function ActivityProgressDockContent({
   progress,
-  surfaceChannelId = null,
-  surfaceThreadRootId = null,
   onOpenWorkItem,
   onLoadActivityHistory,
-  onSteer,
   onCancelWork,
 }: ActivityProgressDockProps) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyLoad, setHistoryLoad] = useState<"idle" | "loading" | "done">("idle");
-  const [steerOpen, setSteerOpen] = useState(false);
-  const [steerDraft, setSteerDraft] = useState("");
-  const [steerTargetHandle, setSteerTargetHandle] = useState<string | null>(null);
-  const [steerBusy, setSteerBusy] = useState(false);
-  const [steerFeedback, setSteerFeedback] = useState<string | null>(null);
+  const [stopFeedback, setStopFeedback] = useState<string | null>(null);
   const [confirmStopId, setConfirmStopId] = useState<string | null>(null);
   const [stopBusy, setStopBusy] = useState(false);
-  const steerInputRef = useRef<HTMLInputElement | null>(null);
   // One recovery attempt per set of live runs; the live stream fills in the rest.
   const recoveredRunsRef = useRef("");
   const missingHistoryRuns = progress
@@ -725,10 +696,10 @@ function ActivityProgressDockContent({
   }, [missingHistoryRuns, missingHistoryAgentKey, loadMissingHistory]);
 
   useEffect(() => {
-    if (!steerFeedback) return;
-    const timer = window.setTimeout(() => setSteerFeedback(null), 2_400);
+    if (!stopFeedback) return;
+    const timer = window.setTimeout(() => setStopFeedback(null), 2_400);
     return () => window.clearTimeout(timer);
-  }, [steerFeedback]);
+  }, [stopFeedback]);
 
   if (progress.length === 0) return null;
 
@@ -745,36 +716,8 @@ function ActivityProgressDockContent({
   const KindIcon = latestKindMeta.icon;
   const jumpable = Boolean(latestSourceWorkItem) && latestKindMeta.jumpable && Boolean(onOpenWorkItem);
 
-  const activeSteerEntry = workingItems.find((item) => item.agent.handle === steerTargetHandle) ?? latest;
-  const steerChannelId = activeSteerEntry.workItem?.channel_id ?? surfaceChannelId;
-  const steerThreadRootId = activeSteerEntry.workItem?.thread_root_id ?? surfaceThreadRootId;
-  const canSteer = Boolean(latestWorking && onSteer && steerChannelId);
-  const stopWorkItem = activeSteerEntry.workItem?.status === "running"
-    ? activeSteerEntry.workItem
-    : latest.workItem?.status === "running"
-      ? latest.workItem
-      : null;
+  const stopWorkItem = latest.workItem?.status === "running" ? latest.workItem : null;
   const canStop = Boolean(latestWorking && onCancelWork && stopWorkItem);
-
-  const handleSubmitSteer = async () => {
-    const trimmed = steerDraft.trim();
-    if (!trimmed || !onSteer || !steerChannelId || steerBusy) return;
-    const handle = activeSteerEntry.agent.handle;
-    setSteerBusy(true);
-    try {
-      await onSteer({
-        channelId: steerChannelId,
-        threadRootId: steerThreadRootId,
-        agentHandle: handle,
-        instruction: trimmed,
-      });
-      setSteerDraft("");
-      setSteerOpen(false);
-      setSteerFeedback(`Steer sent to @${handle}`);
-    } finally {
-      setSteerBusy(false);
-    }
-  };
 
   const handleConfirmStop = async () => {
     if (!stopWorkItem || !onCancelWork || stopBusy) return;
@@ -782,7 +725,7 @@ function ActivityProgressDockContent({
     try {
       await onCancelWork(stopWorkItem.id);
       setConfirmStopId(null);
-      setSteerFeedback(`Stopping @${activeSteerEntry.agent.handle}…`);
+      setStopFeedback(`Stopping @${latest.agent.handle}…`);
     } finally {
       setStopBusy(false);
     }
@@ -875,42 +818,19 @@ function ActivityProgressDockContent({
             <span className="activity-progress-jump-arrow" aria-hidden="true">→</span>
           )}
         </button>
-        {(canSteer || canStop) && (
+        {canStop && stopWorkItem && (
           <div className="activity-progress-controls">
-            {canSteer && (
-              <button
-                type="button"
-                className={`activity-progress-steer-btn ${steerOpen ? "active" : ""}`}
-                aria-expanded={steerOpen}
-                aria-label={`Steer @${activeSteerEntry.agent.handle} mid-turn`}
-                title="Guide this running agent without interrupting"
-                onClick={() => {
-                  setConfirmStopId(null);
-                  setSteerOpen((current) => {
-                    const next = !current;
-                    if (next) window.requestAnimationFrame(() => steerInputRef.current?.focus());
-                    return next;
-                  });
-                }}
-              >
-                <CornerDownLeft size={13} aria-hidden="true" />
-                <span>Steer</span>
-              </button>
-            )}
-            {canStop && stopWorkItem && (
-              <button
-                type="button"
-                className={`activity-progress-stop-btn ${confirmStopId === stopWorkItem.id ? "active" : ""}`}
-                aria-label={`Stop @${activeSteerEntry.agent.handle}`}
-                title="Stop current run"
-                onClick={() => {
-                  setSteerOpen(false);
-                  setConfirmStopId((current) => (current === stopWorkItem.id ? null : stopWorkItem.id));
-                }}
-              >
-                <Square size={11} aria-hidden="true" />
-              </button>
-            )}
+            <button
+              type="button"
+              className={`activity-progress-stop-btn ${confirmStopId === stopWorkItem.id ? "active" : ""}`}
+              aria-label={`Stop @${latest.agent.handle}`}
+              title="Stop current run"
+              onClick={() => {
+                setConfirmStopId((current) => (current === stopWorkItem.id ? null : stopWorkItem.id));
+              }}
+            >
+              <Square size={11} aria-hidden="true" />
+            </button>
           </div>
         )}
         {(history.length > 0 || latestWorking) && (
@@ -933,20 +853,20 @@ function ActivityProgressDockContent({
         )}
       </div>
 
-      {steerFeedback && (
-        <div className="live-steer-feedback" role="status">
+      {stopFeedback && (
+        <div className="activity-stop-feedback" role="status">
           <Check size={13} aria-hidden="true" />
-          <span>{steerFeedback}</span>
+          <span>{stopFeedback}</span>
         </div>
       )}
 
       {confirmStopId && stopWorkItem && confirmStopId === stopWorkItem.id && (
-        <div className="live-steer-confirm" role="alertdialog" aria-label="Confirm stopping agent run">
-          <span>Stop <strong>@{activeSteerEntry.agent.handle}</strong>&rsquo;s current turn?</span>
-          <div className="live-steer-confirm-actions">
+        <div className="activity-stop-confirm" role="alertdialog" aria-label="Confirm stopping agent run">
+          <span>Stop <strong>@{latest.agent.handle}</strong>&rsquo;s current turn?</span>
+          <div className="activity-stop-confirm-actions">
             <button
               type="button"
-              className="live-steer-stop-confirm"
+              className="activity-stop-confirm-btn"
               disabled={stopBusy}
               onClick={() => void handleConfirmStop()}
             >
@@ -954,94 +874,11 @@ function ActivityProgressDockContent({
             </button>
             <button
               type="button"
-              className="live-steer-cancel"
+              className="activity-stop-cancel-btn"
               disabled={stopBusy}
               onClick={() => setConfirmStopId(null)}
             >
               Keep running
-            </button>
-          </div>
-        </div>
-      )}
-
-      {steerOpen && canSteer && (
-        <div className="live-steer-bar" role="region" aria-label={`Live steer @${activeSteerEntry.agent.handle}`}>
-          <div className="live-steer-head">
-            <span className="live-steer-badge">
-              <CornerDownLeft size={12} aria-hidden="true" />
-              <span>Steer mid-turn</span>
-            </span>
-            {workingItems.length > 1 ? (
-              <div className="live-steer-targets" role="group" aria-label="Choose agent to steer">
-                {workingItems.map((item) => (
-                  <button
-                    key={item.key}
-                    type="button"
-                    className={item.agent.handle === activeSteerEntry.agent.handle ? "active" : ""}
-                    onClick={() => setSteerTargetHandle(item.agent.handle)}
-                  >
-                    @{item.agent.handle}
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <strong className="live-steer-target-name">@{activeSteerEntry.agent.handle}</strong>
-            )}
-            <button
-              type="button"
-              className="live-steer-close"
-              aria-label="Close live steer"
-              onClick={() => setSteerOpen(false)}
-            >
-              <X size={14} aria-hidden="true" />
-            </button>
-          </div>
-          <div className="live-steer-chips">
-            {QUICK_STEER_PROMPTS.map((preset) => (
-              <button
-                key={preset}
-                type="button"
-                className="live-steer-chip"
-                onClick={() => {
-                  setSteerDraft(preset);
-                  steerInputRef.current?.focus();
-                }}
-              >
-                {preset}
-              </button>
-            ))}
-          </div>
-          <div className="live-steer-form">
-            <input
-              ref={steerInputRef}
-              type="text"
-              className="live-steer-input"
-              value={steerDraft}
-              disabled={steerBusy}
-              placeholder={`Guide @${activeSteerEntry.agent.handle} without resetting the turn…`}
-              onChange={(event) => setSteerDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (isImeComposing(event)) return;
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  setSteerOpen(false);
-                  return;
-                }
-                if (event.key === "Enter" && !event.shiftKey) {
-                  event.preventDefault();
-                  void handleSubmitSteer();
-                }
-              }}
-            />
-            <button
-              type="button"
-              className="live-steer-send"
-              disabled={!steerDraft.trim() || steerBusy}
-              onClick={() => void handleSubmitSteer()}
-            >
-              <Send size={13} aria-hidden="true" />
-              <span>{steerBusy ? "Sending…" : "Steer"}</span>
             </button>
           </div>
         </div>
