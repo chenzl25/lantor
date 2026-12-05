@@ -35,7 +35,9 @@ import { messageToMarkdown } from "../message-share";
 import { appendMessageReferenceToken, messageReferenceToken, parseMessageReferences, removeMessageReferenceToken, withoutMessageReferenceTokens, type MessageReferenceKind, type ResolvedMessageReference } from "../message-references";
 import { Agent, AgentActivity, AgentRun, AgentWorkItem, AntigravitySlashCommand, Artifact, Channel, DraftAttachment, GithubIssueTaskResult, GithubReviewTaskResult, Message, OwnerProfile, Task, ThreadReplySummary } from "../types";
 import { formatTime, isSameCalendarDay, visibleAgentDescription, visibleChannelDescription } from "../ui-utils";
-import { ActivityProgressDock, activeProgressByAgent, indexProgress, type ActiveAgentProgress } from "./ActivityProgressDock";
+import { ActivityProgressDock, activeProgressByAgent, indexProgress, type ActiveAgentProgress, type LiveSteerRequest } from "./ActivityProgressDock";
+import { CodeAnnotationSurfaceContext } from "../code-annotations";
+import { CodeAnnotationDock } from "./CodeAnnotationDock";
 import { AgentAvatar, AgentAvatarWithProfile } from "./AgentAvatar";
 import { ComposerReferenceTextarea } from "./ComposerReferenceTextarea";
 import { DraftAttachmentsPreview } from "./DraftAttachmentsPreview";
@@ -101,6 +103,8 @@ type ConversationProps = {
   openArtifact: (artifact: Artifact) => void;
   openWorkItem?: (item: AgentWorkItem, focusedMessageIdOverride?: string | null) => void;
   loadActivityHistory?: (agentIds: string[]) => Promise<unknown>;
+  onSteer?: (request: LiveSteerRequest) => Promise<void>;
+  onCancelWork?: (workItemId: string) => Promise<void>;
   onReferenceMessageJump: (originMessageId: string, targetMessageId: string) => void;
   onReferenceThreadJump: (originMessageId: string, threadId: string) => void;
   savedMessageIds: Set<string>;
@@ -178,6 +182,8 @@ export function Conversation({
   openArtifact,
   openWorkItem,
   loadActivityHistory,
+  onSteer,
+  onCancelWork,
   onReferenceMessageJump,
   onReferenceThreadJump,
   savedMessageIds,
@@ -386,6 +392,17 @@ export function Conversation({
     setExpandedChannelMessageIds(new Set());
   }, [channel?.id]);
 
+  const channelAnnotationSurfaceKey = channel ? `channel:${channel.id}` : null;
+  const channelAnnotationSurface = useMemo(
+    () => (channelAnnotationSurfaceKey
+      ? {
+        surfaceKey: channelAnnotationSurfaceKey,
+        sendImmediate: (body: string) => sendRootMessage(false, body, []),
+      }
+      : null),
+    [channelAnnotationSurfaceKey, sendRootMessage],
+  );
+
   return (
     <section className={`conversation ${isDm ? "dm-conversation" : ""}`}>
       <header className="topbar">
@@ -542,9 +559,18 @@ export function Conversation({
       </div>}
 
       {activeTab === "chat" ? (
+        <CodeAnnotationSurfaceContext.Provider value={channelAnnotationSurface}>
         <div className="message-list-shell">
           <div className="message-progress-layer">
-            <ActivityProgressDock progress={progressState.dock} onOpenWorkItem={openWorkItem} onLoadActivityHistory={loadActivityHistory} />
+            <ActivityProgressDock
+              progress={progressState.dock}
+              surfaceChannelId={channel?.id ?? null}
+              surfaceThreadRootId={null}
+              onOpenWorkItem={openWorkItem}
+              onLoadActivityHistory={loadActivityHistory}
+              onSteer={onSteer}
+              onCancelWork={onCancelWork}
+            />
           </div>
           <div
             key={channelId}
@@ -643,6 +669,7 @@ export function Conversation({
             />
           )}
         </div>
+        </CodeAnnotationSurfaceContext.Provider>
       ) : activeTab === "tasks" ? (
         <TaskBoard key={channelId} tasks={visibleTasks} agents={agents} assigneeOptions={taskAssigneeOptions}
           titleDrafts={taskTitleDrafts} onTitleChange={setTaskTitleDraft} onTitleSave={saveTaskTitle}
@@ -1016,6 +1043,20 @@ function ConversationComposer({
           event.target.value = "";
         }}
       />
+      {channel && (
+        <CodeAnnotationDock
+          surfaceKey={`channel:${channel.id}`}
+          agents={isDm ? (dmAgent ? [dmAgent] : []) : mentionAgents}
+          fallbackAgentHandle={isDm ? dmAgent?.handle ?? null : null}
+          onSendBatch={(body) => sendRootMessage(false, body, [])}
+          onInsertIntoDraft={(body) => {
+            const nextText = text.trim() ? `${text.trimEnd()}\n\n${body}` : body;
+            updateText(nextText);
+            setDraft(nextText);
+            focusComposer();
+          }}
+        />
+      )}
       <MessageReferencePreview
         items={referencePreviewItems}
         variant="composer"
