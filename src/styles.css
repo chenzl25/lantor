@@ -41,8 +41,8 @@ html {
   --type-size-display: 21px;
   --type-size-code: 0.92em;
   font-family: var(--font-sans);
-  color: #121316;
-  background: #e9eaec;
+  color: var(--ink-primary);
+  background: var(--bg-app);
   color-scheme: light dark;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -12487,6 +12487,20 @@ body.resizing-column * {
 }
 
 @media (max-width: 760px) {
+  /* Mobile top bars are opaque and sticky at top: 0 so iOS 26 WebKit detects
+     a solid top color extension view and suppresses its automatic Liquid Glass
+     scroll-pocket blur over Home, Channel, Thread, and Agent headers. */
+  :root,
+  .app {
+    --bg-header: var(--bg-panel);
+  }
+
+  :root[data-theme="dark"],
+  :root[data-theme="dark"] .app {
+    --bg-sidebar: var(--bg-app);
+    --bg-header: var(--bg-panel);
+  }
+
   html,
   body,
   #root {
@@ -12495,6 +12509,11 @@ body.resizing-column * {
     min-height: 100dvh;
     overflow: hidden;
     overscroll-behavior-x: none;
+  }
+
+  html,
+  body {
+    background: var(--bg-sidebar);
   }
 
   body {
@@ -12553,13 +12572,15 @@ body.resizing-column * {
   }
 
   .workspace {
-    position: relative;
+    position: sticky;
+    top: 0;
     z-index: 6;
     display: flex;
     align-items: center;
     justify-content: flex-start;
     gap: 8px;
     padding: calc(12px + env(safe-area-inset-top)) 14px 10px;
+    background: var(--bg-sidebar);
   }
 
   .workspace-switch {
@@ -12740,11 +12761,14 @@ body.resizing-column * {
   }
 
   .topbar {
+    position: sticky;
+    top: 0;
     overflow: visible;
     min-height: 54px;
     justify-content: flex-start;
     gap: 8px;
     padding: calc(5px + env(safe-area-inset-top)) 10px 5px;
+    background: var(--bg-header);
   }
 
   .mobile-nav-button {
@@ -13261,6 +13285,9 @@ body.resizing-column * {
 
   .thread header,
   .agent-drawer-head {
+    position: sticky;
+    top: 0;
+    z-index: 10;
     justify-content: flex-start;
     overflow: hidden;
     width: 100%;
@@ -13269,11 +13296,10 @@ body.resizing-column * {
     min-height: 44px;
     gap: 6px;
     padding: calc(4px + env(safe-area-inset-top)) 10px 4px;
+    background: var(--bg-header);
   }
 
   .thread header {
-    position: relative;
-    z-index: 10;
     overflow: visible;
   }
 
@@ -16746,7 +16772,8 @@ body.resizing-column * {
   .workspace,
   .topbar,
   .thread header {
-    position: relative;
+    position: sticky;
+    top: 0;
     z-index: 20;
     overflow: visible;
   }

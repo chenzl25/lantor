@@ -49,6 +49,7 @@ import { streamingMessages, type StreamingMessageSnapshot } from "./streaming-me
 import { mergeHydratedRows, mergeThreadActivities } from "./bootstrap-hydration";
 import { eventRetryDelay, type EventSubscription } from "./web-event-stream";
 import { APP_DISPLAY_NAME } from "./branding";
+import { resolveThemeColor, syncDocumentThemeColor } from "./theme-color";
 import startupLogo from "../public/lantor-icon-v2.png";
 import "../public/startup.css";
 import {
@@ -2882,18 +2883,20 @@ function App() {
   useEffect(() => {
     window.localStorage.setItem(THEME_PREFERENCE_STORAGE_KEY, themePreference);
     const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
+    const topSurface = !mobileViewport || (showMobileSidebar && !activeAppModal) ? "home" : "content";
     const applyTheme = () => {
       const resolvedTheme = themePreference === "auto"
         ? mediaQuery.matches ? "dark" : "light"
         : themePreference;
       document.documentElement.dataset.theme = resolvedTheme;
       document.documentElement.style.colorScheme = resolvedTheme;
+      syncDocumentThemeColor(document, resolveThemeColor(resolvedTheme, topSurface));
     };
     applyTheme();
     if (themePreference !== "auto") return;
     mediaQuery.addEventListener("change", applyTheme);
     return () => mediaQuery.removeEventListener("change", applyTheme);
-  }, [themePreference]);
+  }, [themePreference, mobileViewport, showMobileSidebar, activeAppModal]);
 
   useEffect(() => {
     window.localStorage.setItem(CHAT_TEXT_SIZE_STORAGE_KEY, chatTextSize);
