@@ -14,7 +14,7 @@ import {
   Trash2,
   UserPlus,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FocusEvent, type MouseEvent as ReactMouseEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type TextareaHTMLAttributes } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FocusEvent, type MouseEvent as ReactMouseEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type TextareaHTMLAttributes } from "react";
 import { composerDraftKey, rememberComposerDraft } from "../composer-drafts";
 import { useEventCallback } from "../hooks/useEventCallback";
 import { useMessageRows } from "../hooks/useMessageRows";
@@ -119,6 +119,7 @@ type ConversationProps = {
   onReadLocation?: (location: ChannelReadLocation) => void;
   onToggleMessageSaved: (message: Message, saved: boolean) => void;
   antigravitySlashCommands?: AntigravitySlashCommand[];
+  topbarFleetSlot?: ReactNode;
 };
 
 type MessageMenuState = {
@@ -196,6 +197,7 @@ export function Conversation({
   onReadLocation,
   onToggleMessageSaved,
   antigravitySlashCommands = [],
+  topbarFleetSlot,
 }: ConversationProps) {
   const [showChannelActions, setShowChannelActions] = useState(false);
   const [messageMenu, setMessageMenu] = useState<MessageMenuState>(null);
@@ -460,6 +462,7 @@ export function Conversation({
             )}
           </div>
         </div>
+        {topbarFleetSlot}
         {channel && !isDm && (
           <div className="channel-header-actions" ref={channelActionsRef} onBlur={handleChannelActionsBlur}>
             <button

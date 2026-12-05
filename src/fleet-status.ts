@@ -43,9 +43,48 @@ export type FleetSnapshot = {
   decisionsCount: number;
   reviewsCount: number;
   totalActive: number;
-  /** False when the entire workspace is quiet and clear (renders nothing). */
+  /** True only when agents are running, queued, or errored (never for Needs you alone). */
   visible: boolean;
 };
+
+export type FleetSurfaceSummary = {
+  /** Number of live/queued/errored entries happening outside the current surface. */
+  offSurfaceCount: number;
+  /** True when at least one fleet entry exists and every single one is already on the current surface. */
+  allOnCurrentSurface: boolean;
+};
+
+function entryMatchesSurface(
+  entry: FleetEntry,
+  currentChannelId: string | null | undefined,
+  currentThreadRootId: string | null | undefined,
+): boolean {
+  if (!currentChannelId || entry.channelId !== currentChannelId) return false;
+  return (entry.threadRootId ?? null) === (currentThreadRootId ?? null);
+}
+
+/**
+ * Splits the fleet relative to the surface currently on screen so mobile
+ * headers only surface off-surface work and desktop headers stay compact when
+ * the local ActivityProgressDock already narrates the same run.
+ */
+export function deriveFleetSurfaceSummary(
+  fleet: FleetSnapshot,
+  currentChannelId: string | null | undefined,
+  currentThreadRootId: string | null | undefined,
+): FleetSurfaceSummary {
+  const entries = [...fleet.working, ...fleet.queued, ...fleet.errors];
+  if (entries.length === 0) {
+    return { offSurfaceCount: 0, allOnCurrentSurface: false };
+  }
+  const offSurfaceCount = entries.filter(
+    (entry) => !entryMatchesSurface(entry, currentChannelId, currentThreadRootId),
+  ).length;
+  return {
+    offSurfaceCount,
+    allOnCurrentSurface: offSurfaceCount === 0,
+  };
+}
 
 function metadataString(metadata: Record<string, unknown> | undefined, key: string): string | null {
   const value = metadata?.[key];
@@ -240,7 +279,7 @@ export function deriveFleetSnapshot(input: {
   const reviewsCount = needsYou.reviews.length;
   const needsYouCount = needsYou.count;
   const totalActive = working.length + queued.length;
-  const visible = working.length > 0 || queued.length > 0 || errors.length > 0 || needsYouCount > 0;
+  const visible = working.length > 0 || queued.length > 0 || errors.length > 0;
 
   return {
     working,

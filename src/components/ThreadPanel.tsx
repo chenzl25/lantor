@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowLeft, CheckCircle2, Crosshair, FileImage, Hash, Maximize2, MessageSquare, Minimize2, MoreHorizontal, Paperclip, RotateCcw, Search, Send, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type TextareaHTMLAttributes, type WheelEvent as ReactWheelEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type TextareaHTMLAttributes, type WheelEvent as ReactWheelEvent } from "react";
 import { composerDraftKey, rememberComposerDraft } from "../composer-drafts";
 import { useEventCallback } from "../hooks/useEventCallback";
 import { useMessageRows } from "../hooks/useMessageRows";
@@ -138,6 +138,7 @@ type ThreadPanelProps = {
   onToggleMessageSaved: (message: Message, saved: boolean) => void;
   onResizeStart: (event: ReactPointerEvent<HTMLButtonElement>) => void;
   antigravitySlashCommands?: AntigravitySlashCommand[];
+  mobileHeaderSlot?: ReactNode;
 };
 
 type MessageMenuState = {
@@ -235,6 +236,7 @@ export function ThreadPanel({
   onToggleMessageSaved,
   onResizeStart,
   antigravitySlashCommands = [],
+  mobileHeaderSlot,
 }: ThreadPanelProps) {
   const [showBackToBottom, setShowBackToBottom] = useState(false);
   const [showMobileThreadActions, setShowMobileThreadActions] = useState(false);
@@ -955,6 +957,7 @@ export function ThreadPanel({
             Thread <span>{channel ? isDm ? `- @${dmAgent?.handle || "agent"}` : `- #${channel.name}` : "- no channel"}</span>
           </h2>
         </div>
+        {mobileHeaderSlot}
         <span className="thread-mobile-actions">
           <IconButton
             className="thread-mobile-actions-trigger"

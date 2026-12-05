@@ -312,10 +312,26 @@ try {
     page.on("pageerror", (error) => errors.push(error.message));
 
     await page.goto(origin, { waitUntil: "domcontentloaded" });
-    const island = page.locator("[data-fleet-island]");
+    const island = page.locator(".topbar [data-fleet-island]");
     await island.waitFor();
     assert.ok(await island.locator(".fleet-island-pill").textContent().then((t) => t.includes("2 working")), `${name}: pill shows working count`);
-    assert.equal(await island.locator(".fleet-island-needs-chip").textContent(), "3", `${name}: inline needs chip shows 3`);
+    assert.equal(await island.locator(".fleet-island-needs-chip").count(), 0, `${name}: Fleet pill does not duplicate Needs you`);
+
+    // Verify docked in-flow inside .topbar (not position: fixed) and aligned with header controls.
+    const dockGeometry = await page.evaluate(() => {
+      const el = document.querySelector(".topbar [data-fleet-island]");
+      const bar = el.querySelector(".fleet-island-bar").getBoundingClientRect();
+      const topbar = document.querySelector(".topbar").getBoundingClientRect();
+      const agentsBtn = document.querySelector(".channel-agent-count-trigger").getBoundingClientRect();
+      return {
+        position: getComputedStyle(el).position,
+        insideTopbar: bar.top >= topbar.top && bar.bottom <= topbar.bottom + 1,
+        alignedWithControls: Math.abs(bar.top - agentsBtn.top) <= 4 && Math.abs(bar.height - agentsBtn.height) <= 2,
+      };
+    });
+    assert.equal(dockGeometry.position, "relative", `${name}: Fleet indicator is docked in-flow, not fixed (${JSON.stringify(dockGeometry)})`);
+    assert.equal(dockGeometry.insideTopbar, true, `${name}: Fleet indicator sits inside .topbar`);
+    assert.equal(dockGeometry.alignedWithControls, true, `${name}: Fleet indicator aligns with header buttons (${JSON.stringify(dockGeometry)})`);
 
     // Verify compositor-only animation on the live dot.
     const dotAnims = await page.evaluate(() => document.getAnimations()
@@ -325,14 +341,16 @@ try {
     const offMainThread = new Set(["opacity", "transform"]);
     assert.deepEqual(dotAnims.filter((props) => props.some((p) => !offMainThread.has(p))), [], `${name}: Fleet dot only animates opacity/transform`);
 
-    // Expand Fleet Island popover.
+    // Expand Fleet popover.
     await island.locator(".fleet-island-pill").click();
     const popover = page.getByRole("region", { name: "Agent fleet" });
     await popover.waitFor();
     assert.equal(await popover.locator(".fleet-entry-row.is-working").count(), 2, `${name}: shows both working agents`);
     assert.equal(await popover.locator(".fleet-entry-row.is-queued").count(), 1, `${name}: shows queued agent`);
+    assert.equal(await popover.locator(".fleet-island-triage-btn").count(), 0, `${name}: popover does not duplicate Needs you entry`);
 
     if (name === "chromium" && captureDir) {
+      await page.waitForTimeout(180);
       await page.screenshot({ path: join(captureDir, "01-desktop-fleet-island.png") });
     }
 
@@ -355,7 +373,7 @@ try {
     await dialog.waitFor();
     assert.equal(await dialog.locator(".triage-deck-counter").textContent(), "1 / 3", `${name}: starts on card 1 / 3`);
     assert.equal(await dialog.locator(".triage-queue-row").count(), 3, `${name}: queue rail lists all 3 items`);
-    assert.equal(await island.count(), 0, `${name}: Fleet Island hides while Triage Deck modal is open`);
+    assert.equal(await popover.count(), 0, `${name}: Fleet popover closes while Triage Deck modal is open`);
 
     if (name === "chromium" && captureDir) {
       await page.screenshot({ path: join(captureDir, "02-desktop-triage-deck-light.png") });
@@ -424,30 +442,49 @@ try {
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(origin, { waitUntil: "domcontentloaded" });
 
-    const island = page.locator("[data-fleet-island].on-mobile-home");
+    const island = page.locator(".workspace [data-fleet-island][data-fleet-placement='mobile-home']");
     await island.waitFor();
-    // Verify zero backdrop-filter blur and stays cleanly above mobile-bottom-nav.
+    // Verify docked in mobile Home top header (NOT floating over bottom nav) and zero backdrop blur.
     const geometry = await page.evaluate(() => {
+      const workspace = document.querySelector(".workspace").getBoundingClientRect();
       const bar = document.querySelector(".mobile-bottom-nav").getBoundingClientRect();
-      const pill = document.querySelector(".fleet-island-bar").getBoundingClientRect();
-      const blur = getComputedStyle(document.querySelector(".fleet-island-bar")).backdropFilter;
-      return { aboveBar: pill.bottom <= bar.top + 1, fitsWidth: pill.right <= window.innerWidth && pill.left >= 0, blur };
+      const pill = document.querySelector(".workspace .fleet-island-bar").getBoundingClientRect();
+      const blur = getComputedStyle(document.querySelector(".workspace .fleet-island-bar")).backdropFilter;
+      return {
+        inTopHeader: pill.top >= workspace.top && pill.bottom <= workspace.bottom + 2,
+        farFromBottomNav: pill.bottom < bar.top - 200,
+        fitsWidth: pill.right <= window.innerWidth && pill.left >= 0,
+        blur,
+      };
     });
-    assert.equal(geometry.aboveBar, true, `iphone: Fleet Island sits above bottom nav (${JSON.stringify(geometry)})`);
-    assert.equal(geometry.fitsWidth, true, `iphone: Fleet Island fits viewport width (${JSON.stringify(geometry)})`);
-    assert.equal(geometry.blur, "none", "iphone: Fleet Island has no backdrop blur");
+    assert.equal(geometry.inTopHeader, true, `iphone: Fleet pill docked inside .workspace top header (${JSON.stringify(geometry)})`);
+    assert.equal(geometry.farFromBottomNav, true, `iphone: Fleet pill does not float above bottom nav (${JSON.stringify(geometry)})`);
+    assert.equal(geometry.fitsWidth, true, `iphone: Fleet pill fits viewport width (${JSON.stringify(geometry)})`);
+    assert.equal(geometry.blur, "none", "iphone: Fleet pill has no backdrop blur");
 
     await island.locator(".fleet-island-pill").tap();
     const popover = page.getByRole("region", { name: "Agent fleet" });
     await popover.waitFor();
+    const popoverGeom = await page.evaluate(() => {
+      const pop = document.querySelector(".fleet-island-popover").getBoundingClientRect();
+      const nav = document.querySelector(".mobile-bottom-nav").getBoundingClientRect();
+      return {
+        fitsX: pop.left >= 0 && pop.right <= window.innerWidth,
+        aboveBottomNav: pop.bottom <= nav.top + 1,
+      };
+    });
+    assert.equal(popoverGeom.fitsX, true, `iphone: Fleet popover fits horizontally (${JSON.stringify(popoverGeom)})`);
+    assert.equal(popoverGeom.aboveBottomNav, true, `iphone: Fleet popover stays above bottom nav (${JSON.stringify(popoverGeom)})`);
 
     if (captureDir) {
       await page.waitForTimeout(200);
       await page.screenshot({ path: join(captureDir, "04-iphone-fleet-island.png") });
     }
 
-    // Open Triage Deck from the popover button.
-    await popover.locator(".fleet-island-triage-btn").tap();
+    // Close popover, then open Needs you from the dedicated bottom nav tab.
+    await island.locator(".fleet-island-pill").tap();
+    await popover.waitFor({ state: "detached" });
+    await page.locator(".mobile-bottom-nav button", { hasText: "Needs you" }).tap();
     const dialog = page.getByRole("dialog", { name: "Needs you", exact: true });
     await dialog.waitFor();
     assert.equal(await dialog.locator(".triage-deck-counter").textContent(), "1 / 3");
@@ -476,6 +513,33 @@ try {
     await dialog.getByRole("region", { name: "Decisions" }).waitFor();
     await dialog.getByRole("button", { name: "Deck", exact: true }).tap();
     await dialog.locator(".triage-card").waitFor();
+
+    // Return to Home via bottom nav, open #lantor-dev, and verify compact mobile channel topbar pill.
+    await dialog.locator(".mobile-bottom-nav button", { hasText: "Home" }).tap();
+    await dialog.waitFor({ state: "detached" });
+    await page.locator(".sidebar .channel-block").getByText("lantor-dev", { exact: true }).tap();
+    const channelFleet = page.locator(".topbar [data-fleet-island][data-fleet-placement='mobile-topbar']");
+    await channelFleet.waitFor();
+    const channelGeom = await page.evaluate(() => {
+      const topbar = document.querySelector(".topbar").getBoundingClientRect();
+      const title = document.querySelector(".topbar .channel-title h1").getBoundingClientRect();
+      const pillEl = document.querySelector(".topbar .fleet-island-pill");
+      const pill = pillEl.getBoundingClientRect();
+      const chevron = pillEl.querySelector(".fleet-island-chevron").getBoundingClientRect();
+      return {
+        insideTopbar: pill.top >= topbar.top && pill.bottom <= topbar.bottom + 2 && pill.right <= topbar.right + 1,
+        noHorizontalClip: pillEl.scrollWidth <= pillEl.clientWidth + 1 && chevron.right <= pill.right + 1,
+        titleReadable: title.width >= 70,
+      };
+    });
+    assert.equal(channelGeom.insideTopbar, true, `iphone channel: Fleet pill sits inside .topbar (${JSON.stringify(channelGeom)})`);
+    assert.equal(channelGeom.noHorizontalClip, true, `iphone channel: Fleet pill has zero clipping (${JSON.stringify(channelGeom)})`);
+    assert.equal(channelGeom.titleReadable, true, `iphone channel: channel title keeps readable width (${JSON.stringify(channelGeom)})`);
+
+    if (captureDir) {
+      await page.waitForTimeout(360);
+      await page.screenshot({ path: join(captureDir, "06-iphone-channel-topbar.png") });
+    }
 
     assert.deepEqual(errors, [], "webkit iphone: no page errors");
     await browser.close();

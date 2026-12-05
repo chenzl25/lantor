@@ -13,7 +13,7 @@ import {
   Settings,
   UserRound,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type FocusEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FocusEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import {
   Agent,
   Bootstrap,
@@ -50,6 +50,7 @@ type SidebarProps = {
   openOwnerProfileModal: () => void;
   openSettingsModal: () => void;
   onResizeStart: (event: ReactPointerEvent<HTMLButtonElement>) => void;
+  mobileHeaderSlot?: ReactNode;
 };
 
 function loadSidebarChannelSortMode(): ChannelSortMode {
@@ -88,6 +89,7 @@ export function Sidebar({
   openOwnerProfileModal,
   openSettingsModal,
   onResizeStart,
+  mobileHeaderSlot,
 }: SidebarProps) {
   const [collapsedSections, setCollapsedSections] = useState({ channels: false, dms: false });
   const [channelSortMode, setChannelSortMode] = useState<ChannelSortMode>(() => loadSidebarChannelSortMode());
@@ -193,6 +195,7 @@ export function Sidebar({
           <img className="workspace-switch-logo" src="/lantor-icon-192-v2.png" alt="" aria-hidden="true" />
           <strong>{APP_DISPLAY_NAME}</strong>
         </div>
+        {mobileHeaderSlot}
         <div
           className="mobile-owner"
           ref={mobileOwnerMenuRef}

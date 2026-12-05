@@ -79,8 +79,9 @@ import { OwnerProfileModal, ownerProfileToForm, type OwnerProfileForm } from "./
 import { DEFAULT_WATCHED_APPS } from "./components/AgentTools";
 import { SavedMessagesModal } from "./components/SavedMessagesModal";
 import { NeedsYouModal } from "./components/NeedsYouModal";
-import { FleetIsland } from "./components/FleetIsland";
+import { FleetIsland, type FleetPlacement } from "./components/FleetIsland";
 import { deriveFleetSnapshot, type FleetEntry } from "./fleet-status";
+import { useMobileViewport } from "./hooks/useMobileViewport";
 
 const AgentDetailDrawer = lazy(() =>
   import("./components/AgentDetailDrawer").then((module) => ({ default: module.AgentDetailDrawer })),
@@ -901,6 +902,7 @@ function App() {
   const [showChannelSettingsModal, setShowChannelSettingsModal] = useState(false);
   const [showChannelAgentsModal, setShowChannelAgentsModal] = useState(false);
   const [showCreateAgentModal, setShowCreateAgentModal] = useState(false);
+  const mobileViewport = useMobileViewport();
   const [returnToCreateChannelAfterAgent, setReturnToCreateChannelAfterAgent] = useState(false);
   const [createChannelSubmitting, setCreateChannelSubmitting] = useState(false);
   const createChannelSubmittingRef = useRef(false);
@@ -5766,6 +5768,47 @@ function App() {
     );
   }
 
+  const fleetSuppressPopover = Boolean(
+    activeAppModal
+    || showCreateChannelModal
+    || showCreateAgentModal
+    || showChannelSettingsModal
+    || showChannelAgentsModal
+    || showOwnerProfileModal
+    || showSettingsModal
+    || artifactViewer
+    || editingAgentId
+    || mobileComposerFocused,
+  );
+  const fleetPlacement: FleetPlacement | null = !fleet.visible
+    ? null
+    : !mobileViewport
+      ? "topbar"
+      : showMobileSidebar
+        ? "mobile-home"
+        : showThread && !selectedAgent
+          ? "mobile-thread"
+          : !selectedAgent
+            ? "mobile-topbar"
+            : null;
+  const activeFleetNode = fleetPlacement ? (
+    <FleetIsland
+      fleet={fleet}
+      placement={fleetPlacement}
+      currentChannelId={channel?.id ?? null}
+      currentThreadRootId={showThread && !selectedAgent ? activeThreadId : null}
+      onlyOffSurface={mobileViewport && fleetPlacement !== "mobile-home"}
+      suppressPopover={fleetSuppressPopover}
+      onOpenEntry={openFleetEntry}
+      onOpenAgent={(agent) => {
+        const fromHome = isMobileHomeOpen();
+        dispatchNavigation({ type: "hideHome" });
+        dispatchNavigation({ type: "openAgent", agentId: agent.id, fromHome });
+      }}
+      onCancelWork={cancelRunningWork}
+    />
+  ) : null;
+
   // Full-screen mobile panels make the app root inert. Keep navigation inside
   // the active dialog so its buttons remain available while the panel is open.
   const mobileBottomNavigation = (
@@ -5875,6 +5918,7 @@ function App() {
           setShowSettingsModal(true);
         }}
         onResizeStart={startSidebarResize}
+        mobileHeaderSlot={fleetPlacement === "mobile-home" ? activeFleetNode : null}
       />
       {showSearchModal && (
         <Suspense fallback={null}>
@@ -6089,6 +6133,7 @@ function App() {
         onLoadOlderRootMessages={() => channel ? loadOlderRootMessages(channel.id) : Promise.resolve()}
         onToggleMessageSaved={setMessageSaved}
         antigravitySlashCommands={antigravityCapabilities?.commands ?? []}
+        topbarFleetSlot={fleetPlacement === "topbar" || fleetPlacement === "mobile-topbar" ? activeFleetNode : null}
       />
 
       {selectedAgent ? (
@@ -6180,34 +6225,9 @@ function App() {
           onToggleMessageSaved={setMessageSaved}
           onResizeStart={startThreadResize}
           antigravitySlashCommands={antigravityCapabilities?.commands ?? []}
+          mobileHeaderSlot={fleetPlacement === "mobile-thread" ? activeFleetNode : null}
         />
       )}
-
-      <FleetIsland
-        fleet={fleet}
-        needsYou={needsYou}
-        mobileHomeOpen={showMobileSidebar}
-        hidden={Boolean(
-          activeAppModal
-          || showCreateChannelModal
-          || showCreateAgentModal
-          || showChannelSettingsModal
-          || showChannelAgentsModal
-          || showOwnerProfileModal
-          || showSettingsModal
-          || artifactViewer
-          || editingAgentId
-          || mobileComposerFocused,
-        )}
-        onOpenEntry={openFleetEntry}
-        onOpenAgent={(agent) => {
-          const fromHome = isMobileHomeOpen();
-          dispatchNavigation({ type: "hideHome" });
-          dispatchNavigation({ type: "openAgent", agentId: agent.id, fromHome });
-        }}
-        onOpenNeedsYou={openNeedsYouModal}
-        onCancelWork={cancelRunningWork}
-      />
 
       {!activeAppModal && mobileBottomNavigation}
 

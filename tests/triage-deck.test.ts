@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { deriveNeedsYou } from "../src/decisions";
-import { deriveFleetSnapshot } from "../src/fleet-status";
+import { deriveFleetSnapshot, deriveFleetSurfaceSummary } from "../src/fleet-status";
 import { clampDeckIndex, compactTriageSnippet, deriveTriageItems, orderTriageItems } from "../src/triage-deck";
 import type { Agent, AgentActivity, AgentRun, AgentWorkItem, Artifact, Channel, Decision, Message, Task, ThreadActivity } from "../src/types";
 
@@ -162,6 +162,18 @@ test("deriveFleetSnapshot stays hidden when workspace is idle and aggregates wor
   assert.equal(idleFleet.visible, false);
   assert.equal(idleFleet.totalActive, 0);
 
+  // Needs-you items alone never show the live fleet indicator (Needs you owns its own primary nav entry).
+  const needsOnlyFleet = deriveFleetSnapshot({
+    agents: [agent()],
+    runs: [],
+    workItems: [],
+    activities: [],
+    channels: [channel()],
+    needsYou: deriveNeedsYou([decision()], [task()], [], NOW),
+  });
+  assert.equal(needsOnlyFleet.visible, false);
+  assert.equal(needsOnlyFleet.needsYouCount, 2);
+
   const agents = [
     agent({ id: "a-theo", handle: "Theo", status: "running" }),
     agent({ id: "a-neon", handle: "Neon", status: "idle" }),
@@ -211,4 +223,26 @@ test("deriveFleetSnapshot stays hidden when workspace is idle and aggregates wor
   assert.equal(fleet.errors.length, 1);
   assert.equal(fleet.errors[0].agent.handle, "arch");
   assert.equal(fleet.needsYouCount, 2);
+
+  // Surface partitioning distinguishes runs already visible on screen from off-surface work.
+  assert.deepEqual(
+    deriveFleetSurfaceSummary(fleet, "ch-1", "root-1"),
+    { offSurfaceCount: 2, allOnCurrentSurface: false },
+  );
+  const localOnlyFleet = deriveFleetSnapshot({
+    agents: [agent({ id: "a-theo", handle: "Theo", status: "running" })],
+    runs,
+    workItems: [workItems[0]],
+    activities,
+    channels: [channel()],
+    needsYou: idleNeeds,
+  });
+  assert.deepEqual(
+    deriveFleetSurfaceSummary(localOnlyFleet, "ch-1", "root-1"),
+    { offSurfaceCount: 0, allOnCurrentSurface: true },
+  );
+  assert.deepEqual(
+    deriveFleetSurfaceSummary(localOnlyFleet, "ch-1", null),
+    { offSurfaceCount: 1, allOnCurrentSurface: false },
+  );
 });

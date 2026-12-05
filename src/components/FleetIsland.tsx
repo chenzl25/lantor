@@ -1,31 +1,32 @@
 import {
   AlertCircle,
-  ArrowRight,
   Check,
   ChevronDown,
   Clock3,
-  Hand,
-  Layers,
   Pencil,
   Square,
   Terminal,
   UserRound,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { NeedsYou } from "../decisions";
-import type { FleetEntry, FleetSnapshot } from "../fleet-status";
+import { deriveFleetSurfaceSummary, type FleetEntry, type FleetSnapshot } from "../fleet-status";
 import type { Agent } from "../types";
 import { formatProgressDuration, phaseLabel, useSecondClock } from "./ActivityProgressDock";
 import { AgentAvatar } from "./AgentAvatar";
 
+export type FleetPlacement = "topbar" | "mobile-home" | "mobile-topbar" | "mobile-thread";
+
 type FleetIslandProps = {
   fleet: FleetSnapshot;
-  needsYou: NeedsYou;
-  hidden?: boolean;
-  mobileHomeOpen?: boolean;
+  placement: FleetPlacement;
+  currentChannelId?: string | null;
+  currentThreadRootId?: string | null;
+  /** Only render when at least one active/queued/errored agent is on another surface. */
+  onlyOffSurface?: boolean;
+  /** Closes any open popover while a blocking modal is open, keeping the docked button stable. */
+  suppressPopover?: boolean;
   onOpenEntry: (entry: FleetEntry) => void;
   onOpenAgent: (agent: Agent) => void;
-  onOpenNeedsYou: () => void;
   onCancelWork?: (workItemId: string) => Promise<void>;
 };
 
@@ -77,32 +78,15 @@ function phaseBadgeText(phase: string) {
   }
 }
 
-function topNeedsYouPreview(needsYou: NeedsYou): { label: string; title: string } | null {
-  const firstDecision = needsYou.decisions[0];
-  if (firstDecision) {
-    return {
-      label: firstDecision.requester_handle ? `@${firstDecision.requester_handle} asks` : "Decision needed",
-      title: firstDecision.title,
-    };
-  }
-  const firstReview = needsYou.reviews[0];
-  if (firstReview) {
-    return {
-      label: `Task #${firstReview.task.number} ready`,
-      title: firstReview.task.title,
-    };
-  }
-  return null;
-}
-
 export function FleetIsland({
   fleet,
-  needsYou,
-  hidden = false,
-  mobileHomeOpen = false,
+  placement,
+  currentChannelId = null,
+  currentThreadRootId = null,
+  onlyOffSurface = false,
+  suppressPopover = false,
   onOpenEntry,
   onOpenAgent,
-  onOpenNeedsYou,
   onCancelWork,
 }: FleetIslandProps) {
   const [expanded, setExpanded] = useState(false);
@@ -111,12 +95,15 @@ export function FleetIsland({
   const [stopBusy, setStopBusy] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
+  const surfaceSummary = deriveFleetSurfaceSummary(fleet, currentChannelId, currentThreadRootId);
+  const shouldRender = fleet.visible && (!onlyOffSurface || surfaceSummary.offSurfaceCount > 0);
+
   useEffect(() => {
-    if (hidden || !fleet.visible) {
+    if (!shouldRender || suppressPopover) {
       setExpanded(false);
       setConfirmStopKey(null);
     }
-  }, [hidden, fleet.visible]);
+  }, [shouldRender, suppressPopover]);
 
   useEffect(() => {
     if (!stopNotice) return;
@@ -165,7 +152,7 @@ export function FleetIsland({
     }
   }
 
-  if (hidden || !fleet.visible) return null;
+  if (!shouldRender) return null;
 
   const primaryWorking = fleet.working[0] ?? null;
   const avatarAgents = (fleet.working.length > 0
@@ -175,64 +162,67 @@ export function FleetIsland({
       : fleet.queued
   ).slice(0, 3).map((entry) => entry.agent);
 
-  const tone: "working" | "error" | "attention" = fleet.working.length > 0
+  const tone: "working" | "error" | "queued" = fleet.working.length > 0
     ? "working"
     : fleet.errors.length > 0
       ? "error"
-      : "attention";
+      : "queued";
 
-  const pillLabel = fleet.working.length === 1 && primaryWorking
-    ? `@${primaryWorking.agent.handle}`
-    : fleet.working.length > 1
-      ? `${fleet.working.length} working`
-      : fleet.errors.length > 0
-        ? `${fleet.errors.length} ${fleet.errors.length === 1 ? "agent error" : "agent errors"}`
-        : fleet.queued.length > 0
-          ? `${fleet.queued.length} queued`
-          : `${fleet.needsYouCount} needs you`;
+  const activeTotalCount = fleet.working.length > 0
+    ? fleet.working.length
+    : fleet.errors.length > 0
+      ? fleet.errors.length
+      : fleet.queued.length;
 
-  const pillSubtext = fleet.working.length === 1 && primaryWorking
-    ? primaryWorking.headline
-    : fleet.working.length > 1 && primaryWorking
-      ? `@${primaryWorking.agent.handle}: ${primaryWorking.headline}`
-      : fleet.errors.length > 0
-        ? fleet.errors[0].headline
-        : fleet.queued.length > 0
-          ? fleet.queued[0].headline
-          : topNeedsYouPreview(needsYou)?.title ?? "";
+  const pillLabel = placement === "mobile-topbar"
+    ? String(activeTotalCount)
+    : fleet.working.length === 1 && primaryWorking
+      ? `@${primaryWorking.agent.handle}`
+      : fleet.working.length > 1
+        ? `${fleet.working.length} working`
+        : fleet.errors.length > 0
+          ? `${fleet.errors.length} ${fleet.errors.length === 1 ? "agent error" : "agent errors"}`
+          : `${fleet.queued.length} queued`;
 
-  const onlyNeedsYou = fleet.working.length === 0 && fleet.queued.length === 0 && fleet.errors.length === 0;
-  const needsPreview = topNeedsYouPreview(needsYou);
+  // When the only active agent is already narrated by the current surface's
+  // ActivityProgressDock, keep the docked header pill compact without repeating
+  // the same headline.
+  const showSubtext = placement === "topbar" && !surfaceSummary.allOnCurrentSurface;
+  const pillSubtext = !showSubtext
+    ? ""
+    : fleet.working.length === 1 && primaryWorking
+      ? primaryWorking.headline
+      : fleet.working.length > 1 && primaryWorking
+        ? `@${primaryWorking.agent.handle}: ${primaryWorking.headline}`
+        : fleet.errors.length > 0
+          ? fleet.errors[0].headline
+          : fleet.queued.length > 0
+            ? fleet.queued[0].headline
+            : "";
 
   const summaryBits = [
     fleet.working.length ? `${fleet.working.length} working` : null,
     fleet.queued.length ? `${fleet.queued.length} queued` : null,
     fleet.errors.length ? `${fleet.errors.length} error` : null,
-    fleet.needsYouCount ? `${fleet.needsYouCount} needs you` : null,
   ].filter(Boolean).join(" · ");
 
   return (
     <div
       ref={rootRef}
-      className={`fleet-island is-${tone} ${expanded ? "is-expanded" : ""} ${onlyNeedsYou ? "only-needs-you" : ""} ${mobileHomeOpen ? "on-mobile-home" : "on-mobile-surface"}`}
+      className={`fleet-island is-${tone} placement-${placement} ${expanded ? "is-expanded" : ""} ${surfaceSummary.allOnCurrentSurface ? "is-local-only" : ""}`}
       data-fleet-island="true"
+      data-fleet-placement={placement}
     >
       <div className="fleet-island-bar">
         <button
           type="button"
           className="fleet-island-pill"
-          aria-expanded={onlyNeedsYou ? undefined : expanded}
-          aria-label={onlyNeedsYou ? `Open Triage Deck: ${pillLabel}` : `Toggle agent fleet: ${summaryBits}`}
-          onClick={() => {
-            if (onlyNeedsYou) {
-              onOpenNeedsYou();
-              return;
-            }
-            setExpanded((current) => !current);
-          }}
+          aria-expanded={expanded}
+          aria-label={`Toggle agent fleet: ${summaryBits}`}
+          onClick={() => setExpanded((current) => !current)}
         >
           <span className={`fleet-island-dot is-${tone}`} aria-hidden="true" />
-          {avatarAgents.length > 0 ? (
+          {avatarAgents.length > 0 && (
             <span className="fleet-island-avatars" aria-hidden="true">
               {avatarAgents.map((agent) => (
                 <span key={agent.id} className="fleet-island-avatar-slot">
@@ -240,60 +230,27 @@ export function FleetIsland({
                 </span>
               ))}
             </span>
-          ) : (
-            <Hand size={14} className="fleet-island-hand-icon" aria-hidden="true" />
           )}
           <span className="fleet-island-copy">
             <strong>{pillLabel}</strong>
             {pillSubtext && <span className="fleet-island-sub">{pillSubtext}</span>}
           </span>
-          {primaryWorking?.startedAt && <FleetElapsed startedAt={primaryWorking.startedAt} />}
-          {!onlyNeedsYou && (
-            <ChevronDown
-              size={14}
-              className={`fleet-island-chevron ${expanded ? "is-open" : ""}`}
-              aria-hidden="true"
-            />
-          )}
+          {placement === "topbar" && primaryWorking?.startedAt && <FleetElapsed startedAt={primaryWorking.startedAt} />}
+          <ChevronDown
+            size={14}
+            className={`fleet-island-chevron ${expanded ? "is-open" : ""}`}
+            aria-hidden="true"
+          />
         </button>
-
-        {!onlyNeedsYou && fleet.needsYouCount > 0 && (
-          <button
-            type="button"
-            className="fleet-island-needs-chip"
-            title="Open Triage Deck (⌘J)"
-            aria-label={`Open Triage Deck (${fleet.needsYouCount} waiting)`}
-            onClick={() => {
-              setExpanded(false);
-              onOpenNeedsYou();
-            }}
-          >
-            <Hand size={12} aria-hidden="true" />
-            <span>{fleet.needsYouCount}</span>
-          </button>
-        )}
       </div>
 
-      {expanded && !onlyNeedsYou && (
+      {expanded && (
         <section className="fleet-island-popover" aria-label="Agent fleet">
           <header className="fleet-island-popover-head">
             <div>
               <strong>Agent fleet</strong>
               <small>{summaryBits}</small>
             </div>
-            {fleet.needsYouCount > 0 && (
-              <button
-                type="button"
-                className="fleet-island-triage-btn"
-                onClick={() => {
-                  setExpanded(false);
-                  onOpenNeedsYou();
-                }}
-              >
-                <Layers size={13} aria-hidden="true" />
-                <span>Triage ({fleet.needsYouCount})</span>
-              </button>
-            )}
           </header>
 
           <div className="fleet-island-popover-body">
@@ -329,7 +286,7 @@ export function FleetIsland({
                                 {phaseBadgeText(entry.phase)}
                               </span>
                               {entry.channelName && <span className="fleet-channel-pill">{entry.channelName}</span>}
-                              {entry.taskNumber !== null && <span className="fleet-channel-pill">#{entry.taskNumber}</span>}
+                              {entry.taskNumber !== null && <span className="fleet-task-pill">#{entry.taskNumber}</span>}
                               {entry.startedAt && <FleetElapsed startedAt={entry.startedAt} />}
                             </span>
                             <span className="fleet-entry-headline">{entry.headline}</span>
@@ -486,24 +443,6 @@ export function FleetIsland({
               </div>
             )}
           </div>
-
-          {needsPreview && (
-            <button
-              type="button"
-              className="fleet-island-footer"
-              onClick={() => {
-                setExpanded(false);
-                onOpenNeedsYou();
-              }}
-            >
-              <Hand size={14} aria-hidden="true" />
-              <span className="fleet-island-footer-text">
-                <strong>{needsPreview.label}</strong>
-                <small>{needsPreview.title}</small>
-              </span>
-              <ArrowRight size={14} aria-hidden="true" />
-            </button>
-          )}
         </section>
       )}
     </div>

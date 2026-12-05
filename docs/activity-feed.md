@@ -34,13 +34,16 @@ product-level audit trail.
   `Enter` send, `N` note, `D` mark task done, `O` open thread, `S` defer to
   back), mobile horizontal swipe gestures, a clickable queue rail, and a
   `Deck` / `List` view toggle. `Mod+J` opens or closes it from anywhere.
-- **Fleet Island** (`src/components/FleetIsland.tsx`, `src/fleet-status.ts`):
-  aggregates live running, queued, and errored agents across every channel into
-  a compact floating pill (rendering nothing when the workspace is idle).
-  Expanding the pill shows each active agent's phase, headline, elapsed time,
-  and tool call counts, with one-click navigation to its channel/thread, its
-  agent drawer, the Triage Deck, or graceful run cancellation
-  (`cancel_agent_work`).
+- **Live Fleet header indicator** (`src/components/FleetIsland.tsx`,
+  `src/fleet-status.ts`): aggregates live running, queued, and errored agents
+  across every channel into a docked in-flow header pill—inside the channel
+  `.topbar` on desktop, inside the `.workspace` top header on mobile Home, and
+  in mobile channel/thread headers only when off-surface agents are active. It
+  renders nothing when all agents are idle (Needs you owns its single primary
+  entry in the desktop Sidebar and mobile Bottom Nav). Expanding the pill shows
+  each active agent's phase, headline, elapsed time, and tool call counts, with
+  one-click navigation to its channel/thread, its agent drawer, or graceful run
+  cancellation (`cancel_agent_work`).
 - **Graceful stop** (`src/components/ActivityProgressDock.tsx`):
   same-surface follow-ups in the normal channel or thread composer steer a
   running turn directly, so active progress docks keep only a two-step **Stop**
