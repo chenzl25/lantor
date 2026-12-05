@@ -43,6 +43,7 @@
     "test:resume-cache": "node tests/resume-cache.e2e.mjs",
     "test:idle-animations": "node tests/idle-animations.e2e.mjs",
     "test:triage-deck": "node tests/triage-deck.e2e.mjs",
+    "test:code-annotations": "node tests/code-annotations.e2e.mjs",
     "dev": "vite --host 127.0.0.1",
     "web:backend": "cargo run --manifest-path src-tauri/Cargo.toml -- --web-only",
     "web:dev": "npm run build && npm run web:backend",

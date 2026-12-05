@@ -1,5 +1,5 @@
 import { Bookmark, CheckCircle2, Link2, MessageSquare, Quote } from "lucide-react";
-import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useAgentReplyMode } from "../hooks/useAgentReplyMode";
 import { useStreamingMessage } from "../hooks/useStreamingMessage";
 import type { MessageRowData } from "../hooks/useMessageRows";
@@ -16,6 +16,7 @@ import { MessageAttachments } from "./MessageAttachments";
 import { MessageArtifacts } from "./MessageArtifacts";
 import { DecisionCard } from "./DecisionCard";
 import { DecisionStoreContext, useMessageDecision } from "../decisions";
+import { CodeAnnotationMessageContext } from "../code-annotations";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { MessageReplySummary } from "./MessageReplySummary";
 
@@ -160,18 +161,26 @@ function MessageRowContent({
   const bodyHidden = bodyOnlyAnnouncesArtifact(message);
   const collapsible = !decision && !bodyHidden && message.delivery_state !== "streaming" && shouldCollapseMessage(message.body);
   const act = (action: MessageRowAction) => actions.onAction(message, action);
-  const body = message.body.trim() && !bodyHidden ? <MessageMarkdown
-    body={message.body}
-    references={references}
-    streamingReferenceStore={data.message.delivery_state === "streaming" ? actions.referenceStore : undefined}
-    sourceMessageId={message.id}
-    onOpenReference={actions.onReference}
-    onLocalAgentLink={actions.onAgent}
-    scrollKey={`message:${message.id}`}
-    channelId={message.channel_id}
-    attachments={message.attachments}
-    streaming={message.delivery_state === "streaming"}
-  /> : null;
+  const annotationMessageContext = useMemo(
+    () => ({ authorHandle: agent?.handle ?? null }),
+    [agent?.handle],
+  );
+  const body = message.body.trim() && !bodyHidden ? (
+    <CodeAnnotationMessageContext.Provider value={annotationMessageContext}>
+      <MessageMarkdown
+        body={message.body}
+        references={references}
+        streamingReferenceStore={data.message.delivery_state === "streaming" ? actions.referenceStore : undefined}
+        sourceMessageId={message.id}
+        onOpenReference={actions.onReference}
+        onLocalAgentLink={actions.onAgent}
+        scrollKey={`message:${message.id}`}
+        channelId={message.channel_id}
+        attachments={message.attachments}
+        streaming={message.delivery_state === "streaming"}
+      />
+    </CodeAnnotationMessageContext.Provider>
+  ) : null;
   const avatar = compact ? <time className="message-compact-time" dateTime={message.created_at}>{formatClockTime(message.created_at)}</time>
     : agent ? <button type="button" className="message-agent-avatar-trigger" aria-label={`View @${agent.handle} details`}
       onClick={(event) => { event.stopPropagation(); actions.onAgent(agent.handle); }}><AgentAvatarWithProfile agent={agent} /></button>

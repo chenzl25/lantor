@@ -39,4 +39,10 @@ product-level audit trail.
   a compact floating pill (rendering nothing when the workspace is idle).
   Expanding the pill shows each active agent's phase, headline, elapsed time,
   and tool call counts, with one-click navigation to its channel/thread, its
-  agent drawer, or the Triage Deck.
+  agent drawer, the Triage Deck, or inline cross-channel live steering and
+  graceful run cancellation (`cancel_agent_work`).
+- **Mid-flight Live Steering** (`src/components/ActivityProgressDock.tsx`):
+  active channel/thread progress docks expose an inline **Steer** bar (with
+  quick-steer chips and multi-agent target selection) that sends a same-surface
+  `@handle` follow-up directly into the running turn without touching the main
+  composer draft, plus a two-step **Stop** control for `cancel_agent_work`.
