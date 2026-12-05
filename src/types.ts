@@ -41,7 +41,7 @@ export type AgentSubscriptionStatus = {
   status: string;
   windows: AgentSubscriptionWindow[];
   observed_at: string;
-  /** `windows`, `credits` or `metered`; empty for snapshots from before Lantor told them apart. */
+  /** `windows`, `credits`, `metered`, or `unmetered`; empty for snapshots from before Lantor told them apart. */
   billing: string;
   credits: AgentCredits | null;
   /** The provider account, so agents sharing one can be added up. */

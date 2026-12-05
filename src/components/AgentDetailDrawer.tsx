@@ -911,7 +911,7 @@ export function AgentDetailDrawer({
           watchedApps={watchedApps}
           onSaveWatchedApps={onSaveWatchedApps}
         />
-        {(isCodex || isClaude) && (
+        {(isCodex || isClaude || isAntigravity) && (
           <AgentSubscriptionUsage agent={agent} />
         )}
         <section className="detail-grid">

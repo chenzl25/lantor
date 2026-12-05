@@ -10295,6 +10295,13 @@ body.resizing-column * {
   background: var(--accent);
 }
 
+.agent-hover-quota-updated {
+  color: var(--ink-muted);
+  font-size: var(--type-size-caption);
+  line-height: 1.25;
+  text-align: right;
+}
+
 .agent-avatar-subscription .subscription-summary,
 .agent-avatar-unified .subscription-summary {
   flex-wrap: wrap;

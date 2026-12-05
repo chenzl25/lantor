@@ -2388,6 +2388,10 @@ mod tests {
             // - Process 1 creates session aaaa..., accepts set_config_option, and serves turns.
             // - Process 2 rejects session/resume for aaaa... (-32603) and creates bbbb... on session/new.
             let script = r#"#!/bin/sh
+if [ "$1" = "usage" ]; then
+  echo 'Error: no quota summary is available for this account' >&2
+  exit 1
+fi
 dir="$(dirname "$0")/.."
 count=$(cat "$dir/count" 2>/dev/null || echo 0)
 count=$((count + 1))
@@ -2641,6 +2645,10 @@ done
             // - Prompt containing "CANCEL_ME": waits for session/cancel, returns stopReason=cancelled and stays alive.
             // - Prompt containing "AFTER_CANCEL": replies "STILL_ALIVE" on the SAME process.
             let script = r#"#!/bin/sh
+if [ "$1" = "usage" ]; then
+  echo 'Error: no quota summary is available for this account' >&2
+  exit 1
+fi
 dir="$(dirname "$0")/.."
 count=$(cat "$dir/count" 2>/dev/null || echo 0)
 count=$((count + 1))
@@ -2847,6 +2855,10 @@ done
             // Mode controlled by `$dir/mode`: "auth" fails session/new with -32000;
             // "network" fails session/prompt with a transient connection drop.
             let script = r#"#!/bin/sh
+if [ "$1" = "usage" ]; then
+  echo 'Error: no quota summary is available for this account' >&2
+  exit 1
+fi
 dir="$(dirname "$0")/.."
 mode=$(cat "$dir/mode" 2>/dev/null || echo auth)
 id=dddddddd-4444-4444-8444-444444444444
@@ -2980,6 +2992,10 @@ done
             let bin = directory.join("bin");
             std_fs::create_dir_all(&bin).map_err(|err| err.to_string())?;
             let script = r#"#!/bin/sh
+if [ "$1" = "usage" ]; then
+  echo 'Error: no quota summary is available for this account' >&2
+  exit 1
+fi
 dir="$(dirname "$0")/.."
 id=eeeeeeee-5555-4555-8555-555555555555
 while IFS= read -r line; do

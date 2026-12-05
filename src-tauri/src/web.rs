@@ -637,6 +637,12 @@ async fn api_load_agent_spend(
     State(state): State<Arc<WebState>>,
     Json(request): Json<AgentIdRequest>,
 ) -> Result<impl IntoResponse, Response> {
+    tokio::spawn(
+        crate::subscription_status::maybe_refresh_antigravity_subscription_status_for_agent(
+            state.pool.clone(),
+            request.agent_id,
+        ),
+    );
     crate::application::spend::load_agent_spend(&state.pool, request.agent_id)
         .await
         .map(Json)
