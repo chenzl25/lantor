@@ -35,7 +35,7 @@ import { messageToMarkdown } from "../message-share";
 import { appendMessageReferenceToken, messageReferenceToken, parseMessageReferences, removeMessageReferenceToken, withoutMessageReferenceTokens, type MessageReferenceKind, type ResolvedMessageReference } from "../message-references";
 import { Agent, AgentActivity, AgentRun, AgentWorkItem, AntigravitySlashCommand, Artifact, Channel, DraftAttachment, GithubIssueTaskResult, GithubReviewTaskResult, Message, OwnerProfile, Task, ThreadReplySummary } from "../types";
 import { formatTime, isSameCalendarDay, visibleAgentDescription, visibleChannelDescription } from "../ui-utils";
-import { ActivityProgressDock, activeProgressByAgent, indexProgress, type ActiveAgentProgress, type LiveSteerRequest } from "./ActivityProgressDock";
+import { ActivityProgressDock, activeProgressByAgent, indexProgress, type ActiveAgentProgress } from "./ActivityProgressDock";
 import { CodeAnnotationSurfaceContext } from "../code-annotations";
 import { CodeAnnotationDock } from "./CodeAnnotationDock";
 import { AgentAvatar, AgentAvatarWithProfile } from "./AgentAvatar";
@@ -103,7 +103,6 @@ type ConversationProps = {
   openArtifact: (artifact: Artifact) => void;
   openWorkItem?: (item: AgentWorkItem, focusedMessageIdOverride?: string | null) => void;
   loadActivityHistory?: (agentIds: string[]) => Promise<unknown>;
-  onSteer?: (request: LiveSteerRequest) => Promise<void>;
   onCancelWork?: (workItemId: string) => Promise<void>;
   onReferenceMessageJump: (originMessageId: string, targetMessageId: string) => void;
   onReferenceThreadJump: (originMessageId: string, threadId: string) => void;
@@ -182,7 +181,6 @@ export function Conversation({
   openArtifact,
   openWorkItem,
   loadActivityHistory,
-  onSteer,
   onCancelWork,
   onReferenceMessageJump,
   onReferenceThreadJump,
@@ -564,11 +562,8 @@ export function Conversation({
           <div className="message-progress-layer">
             <ActivityProgressDock
               progress={progressState.dock}
-              surfaceChannelId={channel?.id ?? null}
-              surfaceThreadRootId={null}
               onOpenWorkItem={openWorkItem}
               onLoadActivityHistory={loadActivityHistory}
-              onSteer={onSteer}
               onCancelWork={onCancelWork}
             />
           </div>

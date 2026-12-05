@@ -19,6 +19,20 @@ const baseAgent = { role: "agent", status: "idle", runtime: "claude", model: "op
 const aster = { ...baseAgent, id: id(800), handle: "Aster", display_name: "Aster", avatar: "A", context_tokens: 120_000 };
 const birch = { ...baseAgent, id: id(801), handle: "Birch", display_name: "Birch", avatar: "B", runtime: "codex", context_tokens: 141_873 };
 const cedar = { ...baseAgent, id: id(802), handle: "Cedar", display_name: "Cedar", avatar: "C", context_tokens: 0 };
+const dune = {
+  ...baseAgent,
+  id: id(803),
+  handle: "Dune",
+  display_name: "Dune",
+  avatar: "dicebear:dylan:Dune",
+  runtime: "antigravity",
+  model: "gemini-4-carbon",
+  reasoning_effort: "high",
+  execution_mode: "auto",
+  role: "Systems engineer",
+  description: "Builds runtime tooling",
+  context_tokens: 96_000,
+};
 const run = (extra = {}) => ({ id: id(900), agent_id: aster.id, agent_handle: "Aster", work_item_id: null, command: "fixture",
   working_directory: "", status: "running", pid: null, exit_code: null, log: "", started_at: iso(-1), stopped_at: null,
   input_tokens: 0, current_input_tokens: 425_408, output_tokens: 0, cost_micros: 0, ...extra });
@@ -80,10 +94,10 @@ await new Promise(done => api.listen(0, "127.0.0.1", done));
 
 const freshState = () => ({ db_url: "synthetic://agent-context", web_base_url: null,
   owner_profile: { display_name: "Owner", avatar: "D", description: "", watched_apps: [] },
-  channels, messages: [message(1, null, "Fixture channel"), message(2, aster, "From Aster"), message(3, birch, "From Birch"), message(4, cedar, "From Cedar")],
+  channels, messages: [message(1, null, "Fixture channel"), message(2, aster, "From Aster"), message(3, birch, "From Birch"), message(4, cedar, "From Cedar"), message(5, dune, "From Dune")],
   channel_message_history: channels.map(c => ({ channel_id: c.id, before_seq: null, has_more: false })),
-  agents: [aster, birch, cedar], tasks: [],
-  channel_members: [aster, birch, cedar].map(agent => ({ channel_id: channelId, agent_id: agent.id })),
+  agents: [aster, birch, cedar, dune], tasks: [],
+  channel_members: [aster, birch, cedar, dune].map(agent => ({ channel_id: channelId, agent_id: agent.id })),
   thread_activities: [], saved_messages: [], dismissed_inbox_items: {}, read_inbox_items: {}, artifacts: [], reminders: [],
   agent_runs: [run()], agent_work_items: [], agent_activities: [], supervisor: { pid: null, status: "stopped", updated_at: null },
   launch_agent: { label: "", plist_path: "", installed: false, loaded: false }, ui_event_cursor: 0 });
@@ -134,6 +148,29 @@ try {
     card = await hoverCard(page, id(4));
     await card.getByText("@Cedar", { exact: true }).waitFor();
     assert.equal(await card.getByText(/^Context /).count(), 0, "an agent without a reported size shows no context line");
+
+    // Antigravity (agy) agents also show the hover profile card with runtime, model, effort, and role/description
+    // both on messages and in the sidebar agent list.
+    await page.mouse.move(1, 1);
+    await page.getByRole("tooltip").waitFor({ state: "detached" });
+    await page.locator(".sidebar .dm-avatar-shell[aria-label='Message @Dune'] .agent-avatar-profile-anchor").hover();
+    card = page.getByRole("tooltip");
+    await card.getByText("@Dune", { exact: true }).waitFor();
+    await card.getByText("Context 96.0k tokens", { exact: true }).waitFor();
+    await card.getByText("Antigravity", { exact: true }).waitFor();
+    await card.getByText("Gemini 4 Carbon", { exact: true }).waitFor();
+    await card.getByText("High", { exact: true }).waitFor();
+    await card.getByText("Auto", { exact: true }).waitFor();
+    await card.getByText("Systems engineer", { exact: true }).waitFor();
+    await card.getByText("Builds runtime tooling", { exact: true }).waitFor();
+    assert.ok(await card.evaluate(e => e.scrollWidth <= e.clientWidth + 1), "Antigravity hover card has no horizontal overflow");
+    if (process.env.LANTOR_AGY_HOVER_CAPTURE_DIR && engineName === "chromium") {
+      await mkdir(process.env.LANTOR_AGY_HOVER_CAPTURE_DIR, { recursive: true });
+      await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
+      await page.waitForTimeout(80);
+      await page.screenshot({ animations: "disabled", path: join(process.env.LANTOR_AGY_HOVER_CAPTURE_DIR, "05-desktop-agy-hover-card-light.png") });
+      await page.evaluate(() => { delete document.documentElement.dataset.theme; });
+    }
     await page.mouse.move(1, 1);
 
     // The profile shows it too, on desktop and on a phone, where there is no hover card.

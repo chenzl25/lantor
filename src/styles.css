@@ -9958,16 +9958,64 @@ body.resizing-column * {
   white-space: nowrap;
 }
 
-.agent-avatar-subscription {
+.agent-avatar-subscription,
+.agent-avatar-runtime {
   display: grid;
   grid-column: 1 / -1;
   min-width: 0;
   gap: 8px;
 }
 
-.agent-avatar-subscription .detail-section-head {
+.agent-avatar-subscription .detail-section-head,
+.agent-avatar-runtime .detail-section-head {
   flex-wrap: wrap;
   gap: 4px 8px;
+}
+
+.agent-avatar-runtime-rows {
+  display: grid;
+  gap: 5px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+}
+
+.agent-avatar-runtime-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  font-size: var(--type-size-meta);
+}
+
+.agent-avatar-runtime-row span {
+  flex: 0 0 auto;
+  color: var(--ink-muted);
+}
+
+.agent-avatar-runtime-row strong {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-primary);
+  font-weight: var(--type-weight-semibold);
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-avatar-runtime-status.status-running,
+.agent-avatar-runtime-status.status-working {
+  color: var(--accent-soft-ink);
+}
+
+.agent-avatar-runtime-status.status-idle {
+  color: var(--status-success);
+}
+
+.agent-avatar-runtime-status.status-error {
+  color: var(--status-danger);
 }
 
 .agent-avatar-subscription .subscription-summary {
@@ -17162,35 +17210,13 @@ body.resizing-column * {
   color: var(--ink-primary);
 }
 
-/* Mid-flight Live Steering cockpit inside ActivityProgressDock */
+/* Graceful stop controls inside ActivityProgressDock and Fleet Island */
 .activity-progress-controls {
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
   gap: 4px;
   padding-right: 2px;
-}
-
-.activity-progress-steer-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 28px;
-  padding: 0 9px;
-  border: 1px solid var(--accent-soft-border);
-  border-radius: 8px;
-  background: var(--accent-soft);
-  color: var(--accent-soft-ink);
-  font-size: var(--type-size-caption);
-  font-weight: var(--type-weight-semibold);
-  white-space: nowrap;
-}
-
-.activity-progress-steer-btn:hover,
-.activity-progress-steer-btn.active {
-  border-color: var(--accent-soft-hover-border);
-  background: var(--accent-soft-hover);
-  color: var(--accent-soft-hover-ink);
 }
 
 .activity-progress-stop-btn {
@@ -17211,7 +17237,7 @@ body.resizing-column * {
   color: var(--status-danger);
 }
 
-.live-steer-feedback {
+.activity-stop-feedback {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -17225,7 +17251,7 @@ body.resizing-column * {
   font-weight: var(--type-weight-semibold);
 }
 
-.live-steer-confirm {
+.activity-stop-confirm {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -17240,13 +17266,13 @@ body.resizing-column * {
   font-size: var(--type-size-meta);
 }
 
-.live-steer-confirm-actions {
+.activity-stop-confirm-actions {
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
 
-.live-steer-stop-confirm {
+.activity-stop-confirm-btn {
   min-height: 28px;
   padding: 0 10px;
   border-radius: 8px;
@@ -17256,7 +17282,7 @@ body.resizing-column * {
   font-weight: var(--type-weight-semibold);
 }
 
-.live-steer-cancel {
+.activity-stop-cancel-btn {
   min-height: 28px;
   padding: 0 10px;
   border: 1px solid var(--border-subtle);
@@ -17267,144 +17293,6 @@ body.resizing-column * {
   font-weight: var(--type-weight-semibold);
 }
 
-.live-steer-bar {
-  display: grid;
-  gap: 8px;
-  margin-top: 6px;
-  padding: 10px 12px;
-  border: 1px solid var(--accent-soft-border);
-  border-radius: 12px;
-  background: var(--surface-floating);
-  box-shadow: var(--state-selected-shadow);
-}
-
-.live-steer-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  font-size: var(--type-size-caption);
-}
-
-.live-steer-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent-soft-ink);
-  font-weight: var(--type-weight-bold);
-}
-
-.live-steer-target-name {
-  color: var(--ink-primary);
-}
-
-.live-steer-targets {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.live-steer-targets button {
-  padding: 2px 8px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 999px;
-  background: var(--surface-control);
-  color: var(--ink-secondary);
-  font-size: var(--type-size-caption);
-  font-weight: var(--type-weight-semibold);
-}
-
-.live-steer-targets button.active {
-  border-color: var(--accent-soft-border);
-  background: var(--accent-soft);
-  color: var(--accent-soft-ink);
-}
-
-.live-steer-close {
-  display: inline-grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  margin-left: auto;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ink-muted);
-}
-
-.live-steer-close:hover {
-  background: var(--surface-control-hover);
-  color: var(--ink-primary);
-}
-
-.live-steer-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.live-steer-chip {
-  padding: 3px 9px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 999px;
-  background: var(--surface-recessed);
-  color: var(--ink-secondary);
-  font-size: var(--type-size-caption);
-}
-
-.live-steer-chip:hover {
-  border-color: var(--border-emphasis);
-  background: var(--surface-control-hover);
-  color: var(--ink-primary);
-}
-
-.live-steer-form {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 6px;
-}
-
-.live-steer-input,
-.fleet-steer-input {
-  min-width: 0;
-  min-height: 34px;
-  padding: 0 10px;
-  border: 1px solid var(--border-control);
-  border-radius: 9px;
-  background: var(--surface-input);
-  color: var(--ink-primary);
-  font-size: var(--type-size-body);
-}
-
-.live-steer-input:focus,
-.fleet-steer-input:focus {
-  border-color: var(--accent);
-  outline: 0;
-  box-shadow: 0 0 0 3px var(--state-focus-ring);
-}
-
-.live-steer-send {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 34px;
-  padding: 0 12px;
-  border-radius: 9px;
-  background: var(--accent);
-  color: var(--accent-ink);
-  font-size: var(--type-size-meta);
-  font-weight: var(--type-weight-semibold);
-}
-
-.live-steer-send:disabled,
-.fleet-steer-send:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-/* Cross-channel Fleet Island inline steering */
 .fleet-entry-card {
   display: grid;
   border: 1px solid var(--border-subtle);
@@ -17413,8 +17301,8 @@ body.resizing-column * {
   overflow: hidden;
 }
 
-.fleet-entry-card.is-steering {
-  border-color: var(--accent-soft-border);
+.fleet-entry-card.is-stopping {
+  border-color: var(--status-danger-border);
 }
 
 .fleet-entry-card .fleet-entry-row {
@@ -17429,23 +17317,23 @@ body.resizing-column * {
   gap: 2px;
 }
 
-.fleet-entry-steer {
+.fleet-entry-stop {
   display: inline-grid;
   place-items: center;
   width: 30px;
   height: 30px;
   border-radius: 8px;
   background: transparent;
-  color: var(--accent-soft-ink);
+  color: var(--ink-muted);
 }
 
-.fleet-entry-steer:hover,
-.fleet-entry-steer.active {
-  background: var(--accent-soft);
-  color: var(--accent-soft-hover-ink);
+.fleet-entry-stop:hover,
+.fleet-entry-stop.active {
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
 }
 
-.fleet-steer-notice {
+.fleet-stop-notice {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -17458,67 +17346,24 @@ body.resizing-column * {
   font-weight: var(--type-weight-semibold);
 }
 
-.fleet-steer-drawer {
-  display: grid;
-  gap: 7px;
+.fleet-stop-drawer {
   padding: 8px 10px 10px;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--surface-floating);
-}
-
-.fleet-steer-drawer-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  color: var(--ink-secondary);
-  font-size: var(--type-size-caption);
-}
-
-.fleet-steer-drawer-head strong {
-  color: var(--ink-primary);
-}
-
-.fleet-steer-stop-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
-  border: 1px solid var(--status-danger-border);
-  border-radius: 7px;
+  border-top: 1px solid var(--status-danger-border);
   background: var(--status-danger-soft);
-  color: var(--status-danger);
-  font-size: var(--type-size-caption);
-  font-weight: var(--type-weight-semibold);
 }
 
-.fleet-steer-stop-confirm {
+.fleet-stop-confirm {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   color: var(--status-danger);
   font-size: var(--type-size-caption);
 }
 
-.fleet-steer-stop-confirm span {
+.fleet-stop-confirm span {
   margin-right: auto;
   font-weight: var(--type-weight-semibold);
-}
-
-.fleet-steer-form {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 6px;
-}
-
-.fleet-steer-send {
-  display: inline-grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
-  background: var(--accent);
-  color: var(--accent-ink);
 }
 
 @media (max-width: 760px) {
@@ -17558,23 +17403,15 @@ body.resizing-column * {
   .code-annotate-send-btn,
   .code-annotation-dock-send,
   .code-annotation-dock-secondary,
-  .code-annotation-dock-icon,
-  .live-steer-send,
-  .fleet-steer-send,
-  .fleet-entry-steer {
+  .code-annotation-dock-icon {
     min-height: 36px;
   }
 
-  .fleet-entry-steer {
+  .fleet-entry-stop {
     width: 40px;
     height: 40px;
   }
 
-  .activity-progress-steer-btn span {
-    display: none;
-  }
-
-  .activity-progress-steer-btn,
   .activity-progress-stop-btn {
     width: 34px;
     height: 34px;

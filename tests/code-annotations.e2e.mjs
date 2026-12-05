@@ -315,60 +315,30 @@ try {
     assert.ok(batchSend.args.body.includes("src-tauri/src/github/inbox_details.rs#L41-L42"));
     assert.ok(batchSend.args.body.includes("src/github-inbox-details.ts#L20"));
 
-    // 4. Cross-channel Live Steering directly from Fleet Dynamic Island without leaving #lantor-dev.
+    // 4. Fleet Dynamic Island exposes direct graceful Stop without a duplicate Steer composer.
     const island = page.locator("[data-fleet-island]");
     await island.locator(".fleet-island-pill").click();
     const popover = page.getByRole("region", { name: "Agent fleet" });
     await popover.waitFor();
-    await popover.getByRole("button", { name: "Steer @Neon" }).click();
-    const fleetSteerInput = popover.locator(".fleet-steer-input");
-    await fleetSteerInput.waitFor();
-    await fleetSteerInput.fill("Skip synthetic bench and report p99 on 64 concurrency");
-
-    if (name === "chromium" && captureDir) {
-      await page.screenshot({ path: join(captureDir, "03-desktop-fleet-cross-steer.png") });
-    }
-
-    await popover.getByRole("button", { name: "Send steer to @Neon" }).click();
-    await popover.locator(".fleet-steer-notice", { hasText: "Steer sent to @Neon" }).waitFor();
-    const crossSteer = requests.find((r) => r.path === "/api/send_message" && r.args.channelId === chVllm && r.args.threadRootId === id(303));
-    assert.ok(crossSteer, `${name}: Fleet Island steered @Neon in #vllm-dev without leaving #lantor-dev`);
-    assert.equal(await page.locator(".conversation .channel-title h1").textContent(), "lantor-dev");
+    assert.equal(await popover.getByRole("button", { name: /Steer / }).count(), 0, `${name}: no separate Steer button in Fleet Island`);
+    await popover.getByRole("button", { name: "Stop @Neon" }).click();
+    await popover.locator(".fleet-stop-drawer").waitFor();
+    await popover.getByRole("button", { name: "Keep running" }).click();
+    await popover.locator(".fleet-stop-drawer").waitFor({ state: "detached" });
     await page.keyboard.press("Escape");
     await popover.waitFor({ state: "detached" });
 
-    // 5. Open thread with running @Theo -> Mid-flight Live Steering cockpit + Stop confirm.
+    // 5. Open thread with running @Theo -> no separate Steer button; two-step Stop triggers cancel_agent_work.
     await page.locator(`.conversation [data-message-id="${id(301)}"] .thread-reply-summary`).click();
     const thread = page.locator(".thread");
     await thread.waitFor();
     const progressDock = thread.locator(".activity-progress-dock");
     await progressDock.waitFor();
-
-    // Draft in thread composer must survive mid-flight steer untouched!
-    const threadComposer = thread.locator(".reply-composer textarea");
-    await threadComposer.fill("Unsent follow-up notes");
-
-    await progressDock.getByRole("button", { name: /Steer @Theo/ }).click();
-    const steerBar = progressDock.locator(".live-steer-bar");
-    await steerBar.waitFor();
-    await steerBar.locator(".live-steer-chip", { hasText: "Skip full tests" }).click();
-    assert.ok((await steerBar.locator(".live-steer-input").inputValue()).includes("Skip full tests"));
-
-    if (name === "chromium" && captureDir) {
-      await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
-      await page.waitForTimeout(80);
-      await page.screenshot({ path: join(captureDir, "02-desktop-live-steer-dark.png") });
-      await page.evaluate(() => document.documentElement.removeAttribute("data-theme"));
-    }
-
-    await steerBar.locator(".live-steer-send").click();
-    await progressDock.locator(".live-steer-feedback", { hasText: "Steer sent to @Theo" }).waitFor();
-    assert.equal(await threadComposer.inputValue(), "Unsent follow-up notes", `${name}: main composer draft preserved`);
-    assert.ok(requests.some((r) => r.path === "/api/send_message" && r.args.threadRootId === id(301) && r.args.body.includes("@Theo Skip full tests")));
+    assert.equal(await progressDock.getByRole("button", { name: /Steer / }).count(), 0, `${name}: no separate Steer button in progress dock`);
 
     // Two-step Stop confirmation triggers cancel_agent_work.
     await progressDock.getByRole("button", { name: "Stop @Theo" }).click();
-    await progressDock.locator(".live-steer-confirm").waitFor();
+    await progressDock.locator(".activity-stop-confirm").waitFor();
     await progressDock.getByRole("button", { name: "Stop run" }).click();
     await page.waitForFunction(() => !document.querySelector(".thread .activity-progress-dock"));
     assert.ok(requests.some((r) => r.path === "/api/cancel_agent_work" && r.args.workItemId === id(811)), `${name}: cancel_agent_work called`);
@@ -403,9 +373,8 @@ try {
     const progressDock = thread.locator(".activity-progress-dock");
     await progressDock.waitFor();
 
-    // Open Live Steer + add one inline annotation on mobile.
-    await progressDock.getByRole("button", { name: /Steer @Theo/ }).tap();
-    await progressDock.locator(".live-steer-bar").waitFor();
+    // Verify no separate Steer button on mobile and add one inline annotation.
+    assert.equal(await progressDock.getByRole("button", { name: /Steer / }).count(), 0, "iphone: no separate Steer button");
     const diffBlock = thread.locator(".code-block-shell").first();
     await diffBlock.locator(".code-line-annotate-btn").nth(3).tap({ force: true });
     await diffBlock.locator(".code-annotate-input").fill("Add empty-keys fast path");
@@ -413,10 +382,10 @@ try {
     await thread.locator(".code-annotation-dock").waitFor();
 
     // Verify all inputs on mobile stay >= 16px (prevents iOS Safari auto-zoom).
-    const smallInputs = await page.evaluate(() => [...document.querySelectorAll(".live-steer-input, .code-annotation-dock select")]
+    const smallInputs = await page.evaluate(() => [...document.querySelectorAll(".code-annotation-dock select")]
       .filter((el) => parseFloat(getComputedStyle(el).fontSize) < 16)
       .map((el) => el.className));
-    assert.deepEqual(smallInputs, [], "iphone: all steer/annotation controls are >= 16px");
+    assert.deepEqual(smallInputs, [], "iphone: all annotation controls are >= 16px");
 
     if (captureDir) {
       await page.waitForTimeout(120);

@@ -25,7 +25,7 @@ import { pruneTimedLruInPlace, touchTimedLruInPlace } from "../timed-lru";
 import { renderThreadPanelSvg } from "../thread-svg-export";
 import { Agent, AgentActivity, AgentRun, AgentWorkItem, AntigravitySlashCommand, Artifact, Channel, DraftAttachment, Message, OwnerProfile, TASK_STATUSES, Task, type ThreadFindHit } from "../types";
 import { formatClockTime, formatTime, isSameCalendarDay, visibleAgentDescription, visibleChannelDescription } from "../ui-utils";
-import { ActivityProgressDock, activeProgressByAgent, indexProgress, type LiveSteerRequest } from "./ActivityProgressDock";
+import { ActivityProgressDock, activeProgressByAgent, indexProgress } from "./ActivityProgressDock";
 import { CodeAnnotationSurfaceContext } from "../code-annotations";
 import { CodeAnnotationDock } from "./CodeAnnotationDock";
 import { AgentAvatar } from "./AgentAvatar";
@@ -125,7 +125,6 @@ type ThreadPanelProps = {
   openArtifact: (artifact: Artifact) => void;
   openWorkItem?: (item: AgentWorkItem, focusedMessageIdOverride?: string | null) => void;
   loadActivityHistory?: (agentIds: string[]) => Promise<unknown>;
-  onSteer?: (request: LiveSteerRequest) => Promise<void>;
   onCancelWork?: (workItemId: string) => Promise<void>;
   onReferenceMessageJump: (originMessageId: string, targetMessageId: string) => void;
   onReferenceThreadJump: (originMessageId: string, threadId: string) => void;
@@ -223,7 +222,6 @@ export function ThreadPanel({
   openArtifact,
   openWorkItem,
   loadActivityHistory,
-  onSteer,
   onCancelWork,
   onReferenceMessageJump,
   onReferenceThreadJump,
@@ -1058,11 +1056,8 @@ export function ThreadPanel({
           <div className="thread-progress-layer">
             <ActivityProgressDock
               progress={progress}
-              surfaceChannelId={activeRoot?.channel_id ?? channel?.id ?? null}
-              surfaceThreadRootId={activeRoot?.id ?? null}
               onOpenWorkItem={openWorkItem}
               onLoadActivityHistory={loadActivityHistory}
-              onSteer={onSteer}
               onCancelWork={onCancelWork}
             />
           </div>

@@ -4,11 +4,9 @@ import {
   Check,
   ChevronDown,
   Clock3,
-  CornerDownLeft,
   Hand,
   Layers,
   Pencil,
-  Send,
   Square,
   Terminal,
   UserRound,
@@ -16,9 +14,8 @@ import {
 import { useEffect, useRef, useState } from "react";
 import type { NeedsYou } from "../decisions";
 import type { FleetEntry, FleetSnapshot } from "../fleet-status";
-import { isImeComposing } from "../input-utils";
 import type { Agent } from "../types";
-import { formatProgressDuration, phaseLabel, useSecondClock, type LiveSteerRequest } from "./ActivityProgressDock";
+import { formatProgressDuration, phaseLabel, useSecondClock } from "./ActivityProgressDock";
 import { AgentAvatar } from "./AgentAvatar";
 
 type FleetIslandProps = {
@@ -29,7 +26,6 @@ type FleetIslandProps = {
   onOpenEntry: (entry: FleetEntry) => void;
   onOpenAgent: (agent: Agent) => void;
   onOpenNeedsYou: () => void;
-  onSteer?: (request: LiveSteerRequest) => Promise<void>;
   onCancelWork?: (workItemId: string) => Promise<void>;
 };
 
@@ -107,36 +103,29 @@ export function FleetIsland({
   onOpenEntry,
   onOpenAgent,
   onOpenNeedsYou,
-  onSteer,
   onCancelWork,
 }: FleetIslandProps) {
   const [expanded, setExpanded] = useState(false);
-  const [steeringKey, setSteeringKey] = useState<string | null>(null);
-  const [steerDraft, setSteerDraft] = useState("");
-  const [steerBusy, setSteerBusy] = useState(false);
-  const [steerNotice, setSteerNotice] = useState<string | null>(null);
+  const [stopNotice, setStopNotice] = useState<string | null>(null);
   const [confirmStopKey, setConfirmStopKey] = useState<string | null>(null);
   const [stopBusy, setStopBusy] = useState(false);
-  const steerInputRef = useRef<HTMLInputElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (hidden || !fleet.visible) {
       setExpanded(false);
-      setSteeringKey(null);
       setConfirmStopKey(null);
     }
   }, [hidden, fleet.visible]);
 
   useEffect(() => {
-    if (!steerNotice) return;
-    const timer = window.setTimeout(() => setSteerNotice(null), 2_400);
+    if (!stopNotice) return;
+    const timer = window.setTimeout(() => setStopNotice(null), 2_400);
     return () => window.clearTimeout(timer);
-  }, [steerNotice]);
+  }, [stopNotice]);
 
   useEffect(() => {
     if (!expanded) {
-      setSteeringKey(null);
       setConfirmStopKey(null);
       return;
     }
@@ -150,8 +139,7 @@ export function FleetIsland({
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
-      if (steeringKey || confirmStopKey) {
-        setSteeringKey(null);
+      if (confirmStopKey) {
         setConfirmStopKey(null);
         return;
       }
@@ -163,26 +151,7 @@ export function FleetIsland({
       document.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [expanded, steeringKey, confirmStopKey]);
-
-  async function submitFleetSteer(entry: FleetEntry) {
-    const trimmed = steerDraft.trim();
-    if (!trimmed || !onSteer || !entry.channelId || steerBusy) return;
-    setSteerBusy(true);
-    try {
-      await onSteer({
-        channelId: entry.channelId,
-        threadRootId: entry.threadRootId,
-        agentHandle: entry.agent.handle,
-        instruction: trimmed,
-      });
-      setSteerDraft("");
-      setSteeringKey(null);
-      setSteerNotice(`Steer sent to @${entry.agent.handle}`);
-    } finally {
-      setSteerBusy(false);
-    }
-  }
+  }, [expanded, confirmStopKey]);
 
   async function submitFleetStop(entry: FleetEntry) {
     if (!entry.workItem || !onCancelWork || stopBusy) return;
@@ -190,8 +159,7 @@ export function FleetIsland({
     try {
       await onCancelWork(entry.workItem.id);
       setConfirmStopKey(null);
-      setSteeringKey(null);
-      setSteerNotice(`Stopping @${entry.agent.handle}…`);
+      setStopNotice(`Stopping @${entry.agent.handle}…`);
     } finally {
       setStopBusy(false);
     }
@@ -329,21 +297,19 @@ export function FleetIsland({
           </header>
 
           <div className="fleet-island-popover-body">
-            {steerNotice && (
-              <div className="fleet-steer-notice" role="status">
+            {stopNotice && (
+              <div className="fleet-stop-notice" role="status">
                 <Check size={13} aria-hidden="true" />
-                <span>{steerNotice}</span>
+                <span>{stopNotice}</span>
               </div>
             )}
             {fleet.working.length > 0 && (
               <div className="fleet-island-group">
                 {fleet.working.map((entry) => {
-                  const canSteerEntry = Boolean(onSteer && entry.channelId);
                   const canStopEntry = Boolean(onCancelWork && entry.workItem?.status === "running");
-                  const isSteering = steeringKey === entry.key;
                   const isConfirmingStop = confirmStopKey === entry.key;
                   return (
-                    <div key={entry.key} className={`fleet-entry-card is-working ${isSteering ? "is-steering" : ""}`}>
+                    <div key={entry.key} className={`fleet-entry-card is-working ${isConfirmingStop ? "is-stopping" : ""}`}>
                       <div className="fleet-entry-row is-working">
                         <button
                           type="button"
@@ -388,24 +354,18 @@ export function FleetIsland({
                           </span>
                         </button>
                         <div className="fleet-entry-actions">
-                          {canSteerEntry && (
+                          {canStopEntry && (
                             <button
                               type="button"
-                              className={`fleet-entry-steer ${isSteering ? "active" : ""}`}
-                              title={`Steer @${entry.agent.handle} mid-turn`}
-                              aria-label={`Steer @${entry.agent.handle}`}
-                              aria-expanded={isSteering}
+                              className={`fleet-entry-stop ${isConfirmingStop ? "active" : ""}`}
+                              title={`Stop @${entry.agent.handle}’s current run`}
+                              aria-label={`Stop @${entry.agent.handle}`}
+                              aria-expanded={isConfirmingStop}
                               onClick={() => {
-                                setConfirmStopKey(null);
-                                setSteerDraft("");
-                                setSteeringKey((current) => {
-                                  const next = current === entry.key ? null : entry.key;
-                                  if (next) window.requestAnimationFrame(() => steerInputRef.current?.focus());
-                                  return next;
-                                });
+                                setConfirmStopKey((current) => (current === entry.key ? null : entry.key));
                               }}
                             >
-                              <CornerDownLeft size={14} aria-hidden="true" />
+                              <Square size={12} aria-hidden="true" />
                             </button>
                           )}
                           <button
@@ -423,69 +383,27 @@ export function FleetIsland({
                         </div>
                       </div>
 
-                      {isSteering && (
-                        <div className="fleet-steer-drawer" role="region" aria-label={`Steer @${entry.agent.handle}`}>
-                          <div className="fleet-steer-drawer-head">
-                            <span>Steer <strong>@{entry.agent.handle}</strong>{entry.channelName ? ` in ${entry.channelName}` : ""}</span>
-                            {canStopEntry && !isConfirmingStop && (
-                              <button
-                                type="button"
-                                className="fleet-steer-stop-btn"
-                                onClick={() => setConfirmStopKey(entry.key)}
-                              >
-                                <Square size={10} aria-hidden="true" /> Stop run
-                              </button>
-                            )}
+                      {isConfirmingStop && (
+                        <div className="fleet-stop-drawer" role="alertdialog" aria-label={`Confirm stopping @${entry.agent.handle}`}>
+                          <div className="fleet-stop-confirm">
+                            <span>Stop @{entry.agent.handle}&rsquo;s run?</span>
+                            <button
+                              type="button"
+                              className="activity-stop-confirm-btn"
+                              disabled={stopBusy}
+                              onClick={() => void submitFleetStop(entry)}
+                            >
+                              {stopBusy ? "Stopping…" : "Stop run"}
+                            </button>
+                            <button
+                              type="button"
+                              className="activity-stop-cancel-btn"
+                              disabled={stopBusy}
+                              onClick={() => setConfirmStopKey(null)}
+                            >
+                              Keep running
+                            </button>
                           </div>
-                          {isConfirmingStop ? (
-                            <div className="fleet-steer-stop-confirm">
-                              <span>Stop current run?</span>
-                              <button
-                                type="button"
-                                className="live-steer-stop-confirm"
-                                disabled={stopBusy}
-                                onClick={() => void submitFleetStop(entry)}
-                              >
-                                {stopBusy ? "Stopping…" : "Confirm stop"}
-                              </button>
-                              <button
-                                type="button"
-                                className="live-steer-cancel"
-                                disabled={stopBusy}
-                                onClick={() => setConfirmStopKey(null)}
-                              >
-                                Cancel
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="fleet-steer-form">
-                              <input
-                                ref={steerInputRef}
-                                type="text"
-                                className="fleet-steer-input"
-                                value={steerDraft}
-                                disabled={steerBusy}
-                                placeholder={`Guide @${entry.agent.handle} mid-turn…`}
-                                onChange={(event) => setSteerDraft(event.target.value)}
-                                onKeyDown={(event) => {
-                                  if (isImeComposing(event)) return;
-                                  if (event.key === "Enter" && !event.shiftKey) {
-                                    event.preventDefault();
-                                    void submitFleetSteer(entry);
-                                  }
-                                }}
-                              />
-                              <button
-                                type="button"
-                                className="fleet-steer-send"
-                                disabled={!steerDraft.trim() || steerBusy}
-                                aria-label={`Send steer to @${entry.agent.handle}`}
-                                onClick={() => void submitFleetSteer(entry)}
-                              >
-                                <Send size={13} aria-hidden="true" />
-                              </button>
-                            </div>
-                          )}
                         </div>
                       )}
                     </div>

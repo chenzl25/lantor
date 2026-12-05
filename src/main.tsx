@@ -80,7 +80,6 @@ import { DEFAULT_WATCHED_APPS } from "./components/AgentTools";
 import { SavedMessagesModal } from "./components/SavedMessagesModal";
 import { NeedsYouModal } from "./components/NeedsYouModal";
 import { FleetIsland } from "./components/FleetIsland";
-import type { LiveSteerRequest } from "./components/ActivityProgressDock";
 import { deriveFleetSnapshot, type FleetEntry } from "./fleet-status";
 
 const AgentDetailDrawer = lazy(() =>
@@ -5302,36 +5301,6 @@ function App() {
     return result;
   }
 
-  async function steerRunningAgent({ channelId, threadRootId, agentHandle, instruction }: LiveSteerRequest) {
-    const trimmed = instruction.trim();
-    if (!trimmed) return;
-    const targetChannel = data?.channels.find((item) => item.id === channelId) ?? null;
-    const mentionPrefix = `@${agentHandle}`;
-    const alreadyMentions = trimmed.toLowerCase().startsWith(`${mentionPrefix.toLowerCase()} `)
-      || trimmed.toLowerCase() === mentionPrefix.toLowerCase();
-    const body = targetChannel?.kind === "dm" || alreadyMentions
-      ? trimmed
-      : `${mentionPrefix} ${trimmed}`;
-    const optimisticId = addOptimisticOwnerMessage(channelId, threadRootId, body, false, []);
-    try {
-      const persistedMessage = await sendMessage(
-        {
-          messageId: optimisticId,
-          channelId,
-          threadRootId,
-          body,
-          asTask: false,
-        },
-        [],
-      );
-      settleOptimisticMessage(optimisticId, persistedMessage);
-    } catch (err) {
-      removeOptimisticMessage(optimisticId);
-      setAppError(errorMessage(err, `Couldn’t steer @${agentHandle}`));
-      throw err;
-    }
-  }
-
   async function cancelRunningWork(workItemId: string) {
     try {
       await apiInvoke("cancel_agent_work", { workItemId });
@@ -6105,7 +6074,6 @@ function App() {
         openArtifact={openArtifact}
         openWorkItem={openWorkItem}
         loadActivityHistory={loadAgentActivityHistory}
-        onSteer={steerRunningAgent}
         onCancelWork={cancelRunningWork}
         onReferenceMessageJump={openReferencedMessage}
         onReferenceThreadJump={openReferencedThread}
@@ -6199,7 +6167,6 @@ function App() {
           openArtifact={openArtifact}
           openWorkItem={openWorkItem}
           loadActivityHistory={loadAgentActivityHistory}
-          onSteer={steerRunningAgent}
           onCancelWork={cancelRunningWork}
           onReferenceMessageJump={openReferencedMessage}
           onReferenceThreadJump={openReferencedThread}
@@ -6239,7 +6206,6 @@ function App() {
           dispatchNavigation({ type: "openAgent", agentId: agent.id, fromHome });
         }}
         onOpenNeedsYou={openNeedsYouModal}
-        onSteer={steerRunningAgent}
         onCancelWork={cancelRunningWork}
       />
 

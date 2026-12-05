@@ -1,7 +1,16 @@
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { cachedIdenticon, diceBearAvatarCache, diceBearKey, parseDiceBearAvatar } from "../avatar-rendering";
-import type { Agent } from "../types";
+import {
+  ANTIGRAVITY_EXECUTION_MODES,
+  ANTIGRAVITY_REASONING_EFFORTS,
+  CLAUDE_REASONING_EFFORTS,
+  CODEX_REASONING_EFFORTS,
+  RUNTIME_PRESETS,
+  modelLabel,
+  splitAntigravityLegacyModel,
+  type Agent,
+} from "../types";
 import {
   contextWatermarkTone,
   formatContextSummary,
@@ -12,7 +21,7 @@ import { AgentSubscriptionUsage } from "./AgentSubscriptionUsage";
 
 type AgentAvatarProps = {
   agent: Pick<Agent, "handle" | "display_name" | "status"> &
-    Partial<Pick<Agent, "id" | "runtime" | "model" | "role" | "avatar" | "description" | "subscription_status" | "context_limit_tokens">>;
+    Partial<Pick<Agent, "id" | "runtime" | "model" | "reasoning_effort" | "execution_mode" | "role" | "avatar" | "description" | "subscription_status" | "context_limit_tokens">>;
   size?: "sm" | "md" | "lg";
   className?: string;
   title?: string;
@@ -110,14 +119,53 @@ function useProfilePopoverEnabled() {
   return enabled;
 }
 
+function runtimeDisplayLabel(runtime: string | undefined) {
+  if (!runtime) return "";
+  return RUNTIME_PRESETS[runtime]?.label ?? runtime;
+}
+
+function effortDisplayLabel(runtime: string | undefined, effort: string | undefined) {
+  const normalized = effort?.trim().toLowerCase() ?? "";
+  if (!normalized) return "";
+  const list = runtime === "antigravity"
+    ? ANTIGRAVITY_REASONING_EFFORTS
+    : runtime === "claude"
+      ? CLAUDE_REASONING_EFFORTS
+      : CODEX_REASONING_EFFORTS;
+  return list.find((item) => item.value === normalized)?.label ?? normalized;
+}
+
+function executionModeDisplayLabel(mode: string | undefined) {
+  const normalized = mode?.trim().toLowerCase() ?? "";
+  if (!normalized) return "";
+  return ANTIGRAVITY_EXECUTION_MODES.find((item) => item.value === normalized)?.label ?? mode?.trim() ?? "";
+}
+
+function statusDisplayLabel(status: string) {
+  switch (status) {
+    case "running":
+    case "working":
+      return "Working";
+    case "idle":
+      return "Idle";
+    case "error":
+      return "Error";
+    case "stopped":
+      return "Stopped";
+    default:
+      return status ? `${status.charAt(0).toUpperCase()}${status.slice(1)}` : "Idle";
+  }
+}
+
 export function AgentAvatar(props: AgentAvatarProps) {
   const { agent } = props;
-  // Real agents carry the subscription field even before their first snapshot.
-  // Owner avatars and form previews do not have provider usage to display.
-  const hasSubscription = "subscription_status" in agent
-    && (agent.runtime === "codex" || agent.runtime === "claude")
+  // Real agents carry the subscription_status field even before any provider snapshot;
+  // owner avatars and form previews omit it. Enable hover profile cards for every
+  // active runtime (Codex, Claude, Antigravity, etc.), not only subscription-tracked ones.
+  const hasProfileCard = "subscription_status" in agent
+    && Boolean(agent.runtime)
     && agent.status !== "deleted";
-  return hasSubscription ? <AgentAvatarWithProfile {...props} /> : <AgentAvatarImage {...props} />;
+  return hasProfileCard ? <AgentAvatarWithProfile {...props} /> : <AgentAvatarImage {...props} />;
 }
 
 const AgentAvatarImage = memo(function AgentAvatarImage({ agent, size = "md", className = "", title, showStatus = true }: AgentAvatarProps) {
@@ -239,6 +287,16 @@ export function AgentAvatarWithProfile({
   const [profilePosition, setProfilePosition] = useState<ProfilePopoverPosition | null>(null);
   const hasSubscription = (agent.runtime === "codex" || agent.runtime === "claude")
     && agent.status !== "deleted";
+  const hasRuntimeSummary = !hasSubscription && Boolean(agent.runtime) && agent.status !== "deleted";
+  const isAntigravity = agent.runtime === "antigravity";
+  const splitAgy = isAntigravity && agent.model ? splitAntigravityLegacyModel(agent.model) : null;
+  const resolvedModel = splitAgy ? splitAgy.model : (agent.model ?? "");
+  const resolvedModelLabel = resolvedModel ? modelLabel(resolvedModel) : "";
+  const resolvedEffort = effortDisplayLabel(
+    agent.runtime,
+    agent.reasoning_effort?.trim() || splitAgy?.effort || "",
+  );
+  const resolvedMode = isAntigravity ? executionModeDisplayLabel(agent.execution_mode) : "";
   const role = compactProfileText(agent.role);
   const description = compactProfileText(
     agent.status === "deleted" ? "This agent has been deleted." : agent.description,
@@ -333,6 +391,40 @@ export function AgentAvatarWithProfile({
             </span>
             {hasSubscription && <AgentCliUpdateHint agent={agent} />}
             {hasSubscription && <AgentSubscriptionUsage agent={{ ...agent, runtime: agent.runtime ?? "" }} compact />}
+            {hasRuntimeSummary && (
+              <section className="detail-section agent-avatar-runtime">
+                <div className="detail-section-head">
+                  <h4>Runtime</h4>
+                  <span>{runtimeDisplayLabel(agent.runtime)}</span>
+                </div>
+                <div className="agent-avatar-runtime-rows">
+                  {resolvedModelLabel && (
+                    <div className="agent-avatar-runtime-row">
+                      <span>Model</span>
+                      <strong>{resolvedModelLabel}</strong>
+                    </div>
+                  )}
+                  {resolvedEffort && (
+                    <div className="agent-avatar-runtime-row">
+                      <span>Thinking</span>
+                      <strong>{resolvedEffort}</strong>
+                    </div>
+                  )}
+                  {resolvedMode && (
+                    <div className="agent-avatar-runtime-row">
+                      <span>Mode</span>
+                      <strong>{resolvedMode}</strong>
+                    </div>
+                  )}
+                  <div className="agent-avatar-runtime-row">
+                    <span>Status</span>
+                    <strong className={`agent-avatar-runtime-status status-${agent.status}`}>
+                      {statusDisplayLabel(agent.status)}
+                    </strong>
+                  </div>
+                </div>
+              </section>
+            )}
           </div>,
           document.body,
         )
