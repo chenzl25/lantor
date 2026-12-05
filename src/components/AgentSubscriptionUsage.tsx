@@ -6,11 +6,10 @@ import {
   type AgentSpend,
   type AgentSubscriptionStatus,
   type AgentSubscriptionWindow,
-  type SpendTotals,
 } from "../types";
 import { formatRelativeTime } from "../ui-utils";
 
-function titleCaseIdentifier(value: string) {
+export function titleCaseIdentifier(value: string) {
   return value
     .split(/[_-]+/)
     .filter(Boolean)
@@ -18,7 +17,7 @@ function titleCaseIdentifier(value: string) {
     .join(" ");
 }
 
-function subscriptionStatusLabel(status: string) {
+export function subscriptionStatusLabel(status: string) {
   if (status === "available") return "Available";
   if (status === "warning") return "Near limit";
   if (status === "limited") return "Limit reached";
@@ -61,7 +60,7 @@ function subscriptionResetTitle(resetsAt: number | null) {
   return Number.isNaN(date.getTime()) ? undefined : date.toLocaleString();
 }
 
-function subscriptionStatusIsStale(observedAt: string) {
+export function subscriptionStatusIsStale(observedAt: string) {
   const observed = new Date(observedAt).getTime();
   return Number.isNaN(observed) || Date.now() - observed > 30 * 60_000;
 }
@@ -70,10 +69,15 @@ function runtimeLabel(runtime: string) {
   return RUNTIME_PRESETS[runtime]?.label ?? runtime;
 }
 
-export function formatSpend(micros: number) {
-  if (micros > 0 && micros < 10_000) return "<$0.01";
-  const dollars = micros / 1_000_000;
-  return `$${dollars.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+export function formatActivityCount(value: number) {
+  return Math.max(0, Math.round(value)).toLocaleString("en-US");
+}
+
+/** Visible subscription windows, filtering internal Codex spark entries. */
+export function visibleSubscriptionWindows(subscription: AgentSubscriptionStatus | null | undefined) {
+  return subscription?.windows.filter((window) =>
+    subscription.provider !== "codex" || !window.id.startsWith("codex_bengalfox:")
+  ) ?? [];
 }
 
 /** What the account has instead of usage windows: credits, or billing per use. */
@@ -91,21 +95,33 @@ export function creditsSummary(subscription: Pick<AgentSubscriptionStatus, "stat
   return { label: "Billing", value: "Pay as you go", note };
 }
 
-/** The agent's spend, read when the card shows and again after each new usage snapshot. */
-/** The last spend read per agent, so a card that opens again starts at its full size. */
-const lastSpend = new Map<string, AgentSpend>();
+/**
+ * True when the provider reports actionable quota data (percent windows,
+ * credit balance / unlimited credits, or a warning/limit alert). Plain
+ * windowless Pay-as-you-go accounts return false so hover cards avoid clutter.
+ */
+export function hasActionableQuota(subscription: AgentSubscriptionStatus | null | undefined): subscription is AgentSubscriptionStatus {
+  if (!subscription) return false;
+  if (visibleSubscriptionWindows(subscription).length > 0) return true;
+  if (subscription.credits?.unlimited || subscription.credits?.balance != null) return true;
+  return subscription.status === "limited" || subscription.status === "warning";
+}
 
-function useAgentSpend(agentId: string | undefined, observedAt: string) {
-  const [spend, setSpend] = useState<AgentSpend | null>(() => (agentId ? lastSpend.get(agentId) ?? null : null));
+/** The last activity payload read per agent, so reopening a hover card starts at full height. */
+const lastActivityPayload = new Map<string, AgentSpend>();
+
+export function useAgentActivityPayload(agentId: string | undefined, refreshKey: string) {
+  const [payload, setPayload] = useState<AgentSpend | null>(() => (agentId ? lastActivityPayload.get(agentId) ?? null : null));
   const [failed, setFailed] = useState(false);
+
   useEffect(() => {
     if (!agentId) return;
     let current = true;
     apiInvoke("load_agent_spend", { agentId }).then(
       (next) => {
-        lastSpend.set(agentId, next);
+        if (next) lastActivityPayload.set(agentId, next);
         if (!current) return;
-        setSpend(next);
+        setPayload(next);
         setFailed(false);
       },
       () => {
@@ -113,62 +129,135 @@ function useAgentSpend(agentId: string | undefined, observedAt: string) {
       },
     );
     return () => { current = false; };
-  }, [agentId, observedAt]);
-  return { spend, failed };
+  }, [agentId, refreshKey]);
+
+  return { payload, failed };
 }
 
-function SpendRow({ label, totals }: { label: string; totals: SpendTotals }) {
+/**
+ * Exact 24h / 7d activity summary (runs, commands, file edits) from SQLite
+ * `agent_runs`, uniform across Codex, Claude Code, and Antigravity.
+ */
+export function AgentRecentActivityCard({
+  agentId,
+  refreshKey = "",
+}: {
+  agentId: string | undefined;
+  refreshKey?: string;
+}) {
+  const { payload, failed } = useAgentActivityPayload(agentId, refreshKey);
+  const activity = payload?.activity ?? null;
+  const fallbackRuns = payload?.agent?.runs_last_month ?? null;
+
   return (
-    <div className="subscription-spend-row">
-      <span>{label}</span>
-      <dl>
-        <div><dt>24h</dt><dd>{formatSpend(totals.last_day_micros)}</dd></div>
-        <div><dt>7d</dt><dd>{formatSpend(totals.last_week_micros)}</dd></div>
-        <div><dt>30d</dt><dd>{formatSpend(totals.last_month_micros)}</dd></div>
-      </dl>
+    <div className="subscription-card agent-activity-card">
+      <div className="subscription-card-head">
+        <span>Activity</span>
+        <span className="agent-activity-span">24h · 7d</span>
+      </div>
+      {activity ? (
+        activity.last_week.runs > 0 || activity.last_day.runs > 0 ? (
+          <div className="agent-activity-grid" role="table" aria-label="Recent agent activity">
+            <div className="agent-activity-row is-head" role="row">
+              <span role="columnheader" aria-label="Window" />
+              <span role="columnheader">Runs</span>
+              <span role="columnheader">Cmds</span>
+              <span role="columnheader">Edits</span>
+            </div>
+            <div className="agent-activity-row" role="row">
+              <span className="agent-activity-window" role="rowheader">24h</span>
+              <strong role="cell">{formatActivityCount(activity.last_day.runs)}</strong>
+              <strong role="cell">{formatActivityCount(activity.last_day.commands)}</strong>
+              <strong role="cell">{formatActivityCount(activity.last_day.file_edits)}</strong>
+            </div>
+            <div className="agent-activity-row" role="row">
+              <span className="agent-activity-window" role="rowheader">7d</span>
+              <strong role="cell">{formatActivityCount(activity.last_week.runs)}</strong>
+              <strong role="cell">{formatActivityCount(activity.last_week.commands)}</strong>
+              <strong role="cell">{formatActivityCount(activity.last_week.file_edits)}</strong>
+            </div>
+          </div>
+        ) : (
+          <div className="subscription-card-meta">
+            <span>No runs in the last 7 days</span>
+          </div>
+        )
+      ) : fallbackRuns !== null ? (
+        <div className="subscription-card-meta">
+          <span>
+            {fallbackRuns > 0
+              ? `${formatActivityCount(fallbackRuns)} runs in the last 30 days`
+              : "No recent runs"}
+          </span>
+        </div>
+      ) : (
+        <div className="subscription-card-meta">
+          <span>{failed ? "Couldn’t load activity" : "Loading…"}</span>
+        </div>
+      )}
     </div>
   );
 }
 
-/**
- * For accounts without usage windows (API keys, enterprise and credit plans):
- * the credits state and what was spent lately, since there is no "percent
- * left" to show.
- */
-function WindowlessUsage({ agentId, subscription }: { agentId: string | undefined; subscription: AgentSubscriptionStatus }) {
-  const { spend, failed } = useAgentSpend(agentId, subscription.observed_at);
+/** Real provider quota cards (usage windows or credit balance), shared by hover & profile views. */
+export function AgentQuotaCards({
+  subscription,
+  showMeta = false,
+}: {
+  subscription: AgentSubscriptionStatus;
+  showMeta?: boolean;
+}) {
+  const windows = visibleSubscriptionWindows(subscription);
+  if (windows.length > 0) {
+    return (
+      <>
+        {windows.map((window) => {
+          const remaining = Math.max(0, Math.min(100, 100 - window.used_percent));
+          const tone = subscriptionTone(window);
+          return (
+            <div className={`subscription-card tone-${tone}`} key={window.id}>
+              <div className="subscription-card-head">
+                <span>{window.label}</span>
+                <strong>{formatSubscriptionPercent(remaining)}% left</strong>
+              </div>
+              <div
+                className="subscription-meter"
+                role="progressbar"
+                aria-label={`${window.label} subscription remaining`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(remaining)}
+              >
+                <span style={{ width: `${remaining}%` }} />
+              </div>
+              <div className="subscription-card-meta">
+                <span>{formatSubscriptionPercent(window.used_percent)}% used</span>
+                <time title={subscriptionResetTitle(window.resets_at)}>
+                  {formatSubscriptionReset(window.resets_at)}
+                </time>
+              </div>
+            </div>
+          );
+        })}
+      </>
+    );
+  }
+
   const credits = creditsSummary(subscription);
-  const account = spend?.account && spend.account.agent_count > 1 ? spend.account : null;
   return (
-    <div className="subscription-grid windowless">
-      <div className={`subscription-card tone-${subscription.status === "limited" ? "danger" : "available"}`}>
-        <div className="subscription-card-head">
-          <span>{credits.label}</span>
-          <strong>{credits.value}</strong>
-        </div>
-        <div className="subscription-card-meta">
-          <span>{credits.note}</span>
-        </div>
+    <div className={`subscription-card tone-${subscription.status === "limited" ? "danger" : "available"}`}>
+      <div className="subscription-card-head">
+        <span>{credits.label}</span>
+        <strong>{credits.value}</strong>
       </div>
-      <div className="subscription-card subscription-spend">
-        <div className="subscription-card-head">
-          <span>Est. spend</span>
-        </div>
-        {spend ? (
-          <>
-            <SpendRow label="This agent" totals={spend.agent} />
-            {account && <SpendRow label={`All ${account.agent_count} agents on this account`} totals={account.totals} />}
-          </>
-        ) : (
-          <div className="subscription-card-meta">
-            <span>{failed ? "Couldn’t load spend" : "Loading…"}</span>
-          </div>
+      <div className="subscription-card-meta">
+        <span>{credits.note}</span>
+        {showMeta && (
+          <time title={subscription.observed_at}>
+            Updated {formatRelativeTime(subscription.observed_at)}
+            {subscriptionStatusIsStale(subscription.observed_at) ? " · stale" : ""}
+          </time>
         )}
-        <div className="subscription-card-meta">
-          <span title="Lantor prices each run’s tokens at the model’s list price. It doesn’t know discounts or contract rates.">
-            List-price estimate, not the bill
-          </span>
-        </div>
       </div>
     </div>
   );
@@ -179,72 +268,32 @@ export function AgentSubscriptionUsage({ agent, compact = false }: {
   compact?: boolean;
 }) {
   const subscription = agent.subscription_status;
-  // Filter at display time so persisted snapshots and live updates behave alike.
-  const windows = subscription?.windows.filter((window) =>
-    subscription.provider !== "codex" || !window.id.startsWith("codex_bengalfox:")
-  ) ?? [];
+  const windows = visibleSubscriptionWindows(subscription);
   return (
     <section className={compact ? "detail-section agent-avatar-subscription" : "detail-section subscription-section"}>
       <div className="detail-section-head">
-        <h4>Plan usage</h4>
+        <h4>Plan &amp; activity</h4>
         <span>
           {subscription?.plan
             ? `${runtimeLabel(subscription.provider)} · ${titleCaseIdentifier(subscription.plan)}`
             : runtimeLabel(agent.runtime)}
         </span>
       </div>
-      {subscription ? (
-        <>
-          <div className="subscription-summary">
-            <span className={`subscription-status status-${subscription.status}`}>
-              {subscriptionStatusLabel(subscription.status)}
-            </span>
-            <small title={subscription.observed_at}>
-              Updated {formatRelativeTime(subscription.observed_at)}
-              {subscriptionStatusIsStale(subscription.observed_at) ? " · stale" : ""}
-            </small>
-          </div>
-          {windows.length > 0 ? (
-            <div className="subscription-grid">
-              {windows.map((window) => {
-                const remaining = Math.max(0, Math.min(100, 100 - window.used_percent));
-                const tone = subscriptionTone(window);
-                return (
-                  <div className={`subscription-card tone-${tone}`} key={window.id}>
-                    <div className="subscription-card-head">
-                      <span>{window.label}</span>
-                      <strong>{formatSubscriptionPercent(remaining)}% left</strong>
-                    </div>
-                    <div
-                      className="subscription-meter"
-                      role="progressbar"
-                      aria-label={`${window.label} subscription remaining`}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-valuenow={Math.round(remaining)}
-                    >
-                      <span style={{ width: `${remaining}%` }} />
-                    </div>
-                    <div className="subscription-card-meta">
-                      <span>{formatSubscriptionPercent(window.used_percent)}% used</span>
-                      <time title={subscriptionResetTitle(window.resets_at)}>
-                        {formatSubscriptionReset(window.resets_at)}
-                      </time>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <WindowlessUsage agentId={agent.id} subscription={subscription} />
-          )}
-        </>
-      ) : (
-        <div className="subscription-empty">
-          <strong>No usage yet</strong>
-          <span>Shows after the agent’s next reply.</span>
+      {subscription && (
+        <div className="subscription-summary">
+          <span className={`subscription-status status-${subscription.status}`}>
+            {subscriptionStatusLabel(subscription.status)}
+          </span>
+          <small title={subscription.observed_at}>
+            Updated {formatRelativeTime(subscription.observed_at)}
+            {subscriptionStatusIsStale(subscription.observed_at) ? " · stale" : ""}
+          </small>
         </div>
       )}
+      <div className={windows.length > 0 ? "subscription-grid" : "subscription-grid windowless"}>
+        {subscription && <AgentQuotaCards subscription={subscription} />}
+        <AgentRecentActivityCard agentId={agent.id} refreshKey={subscription?.observed_at ?? ""} />
+      </div>
     </section>
   );
 }

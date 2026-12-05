@@ -56,10 +56,24 @@ export type SpendTotals = {
   runs_last_month: number;
 };
 
+/** Exact run, command, and file-edit counts over a rolling window. */
+export type ActivityWindowTotals = {
+  runs: number;
+  commands: number;
+  file_edits: number;
+};
+
+export type AgentActivitySummary = {
+  last_day: ActivityWindowTotals;
+  last_week: ActivityWindowTotals;
+};
+
 export type AgentSpend = {
   agent: SpendTotals;
   /** Every agent whose provider account is this agent's; null when the account is unknown. */
   account: { agent_count: number; totals: SpendTotals } | null;
+  /** Rolling 24h and 7d activity for this agent across all runtimes. */
+  activity?: AgentActivitySummary;
 };
 
 export type AgentToolSummary = { name: string; description: string };

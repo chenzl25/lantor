@@ -11,13 +11,49 @@ const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const now = new Date();
 const iso = offsetMinutes => new Date(now.getTime() + offsetMinutes * 60_000).toISOString();
 const channelId = id(1000);
-const baseAgent = { role: "agent", status: "idle", runtime: "claude", model: "opus", reasoning_effort: "", service_tier: "",
-  description: "Builds things", launch_command: "", environment_variables: "", working_directory: "", workspace_exists: false,
+const baseAgent = { role: "agent", status: "idle", runtime: "claude", model: "opus", reasoning_effort: "high", service_tier: "",
+  description: "Local agent", launch_command: "", environment_variables: "", working_directory: "", workspace_exists: false,
   workspace_memory_path: "", workspace_memory_exists: false, workspace_entries: [], details_loaded: true, daily_budget_micros: 0,
   subscription_status: null };
 // Aster has a recent run; Birch has none in the list and keeps the size it loaded with; Cedar never reported one.
-const aster = { ...baseAgent, id: id(800), handle: "Aster", display_name: "Aster", avatar: "A", context_tokens: 120_000 };
-const birch = { ...baseAgent, id: id(801), handle: "Birch", display_name: "Birch", avatar: "B", runtime: "codex", context_tokens: 141_873 };
+const aster = {
+  ...baseAgent,
+  id: id(800),
+  handle: "Aster",
+  display_name: "Aster",
+  avatar: "A",
+  context_tokens: 120_000,
+  subscription_status: {
+    provider: "claude",
+    plan: "enterprise",
+    status: "available",
+    windows: [],
+    observed_at: iso(-10),
+    billing: "metered",
+    credits: null,
+    account_id: "claude-ent",
+  },
+};
+const birch = {
+  ...baseAgent,
+  id: id(801),
+  handle: "Birch",
+  display_name: "Birch",
+  avatar: "B",
+  runtime: "codex",
+  model: "gpt-5.4",
+  context_tokens: 141_873,
+  subscription_status: {
+    provider: "codex",
+    plan: "ent26",
+    status: "available",
+    windows: [],
+    observed_at: iso(-5),
+    billing: "credits",
+    credits: { unlimited: false, balance: "3971.79" },
+    account_id: "codex-ent",
+  },
+};
 const cedar = { ...baseAgent, id: id(802), handle: "Cedar", display_name: "Cedar", avatar: "C", context_tokens: 0 };
 const dune = {
   ...baseAgent,
@@ -25,13 +61,14 @@ const dune = {
   handle: "Dune",
   display_name: "Dune",
   avatar: "dicebear:dylan:Dune",
+  status: "running",
   runtime: "antigravity",
   model: "gemini-4-carbon",
   reasoning_effort: "high",
   execution_mode: "auto",
   role: "Systems engineer",
   description: "Builds runtime tooling",
-  context_tokens: 96_000,
+  context_tokens: 459_600,
 };
 const run = (extra = {}) => ({ id: id(900), agent_id: aster.id, agent_handle: "Aster", work_item_id: null, command: "fixture",
   working_directory: "", status: "running", pid: null, exit_code: null, log: "", started_at: iso(-1), stopped_at: null,
@@ -78,7 +115,16 @@ const api = createServer(async (req, res) => {
       apps: toolsSection, mcp: toolsSection, plugins: toolsSection, skills: toolsSection }; break;
     case "/api/load_cli_version": result = { runtime: args.runtime, command: args.runtime, installed: "1.0.0", latest: "1.0.0",
       update_available: false, problem: null, checked_at: now.toISOString() }; break;
-    case "/api/load_agent_spend": result = null; break;
+    case "/api/load_agent_spend":
+      result = {
+        agent: { last_day_micros: 0, last_week_micros: 0, last_month_micros: 0, runs_last_month: 68 },
+        account: null,
+        activity: {
+          last_day: { runs: 12, commands: 38, file_edits: 14 },
+          last_week: { runs: 68, commands: 215, file_edits: 94 },
+        },
+      };
+      break;
     case "/api/reset_agent_session": {
       resetCalls.push(args.agentId);
       const resetAt = new Date().toISOString();
@@ -131,39 +177,53 @@ try {
     const errors = []; page.on("pageerror", error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${api.address().port}`, { waitUntil: "domcontentloaded" });
 
-    // The newest run's size wins over the one the agent loaded with.
+    // The newest run's size wins over the one the agent loaded with, and Claude omits empty Pay-as-you-go / Est. spend.
     let card = await hoverCard(page, id(2));
     await card.getByText("@Aster", { exact: true }).waitFor();
-    await card.getByText("Context 425.4k tokens", { exact: true }).waitFor();
+    await card.locator(".agent-hover-context-card").getByText("425.4k tokens", { exact: true }).waitFor();
+    await card.getByText("Claude · Enterprise", { exact: true }).waitFor();
+    await card.locator(".agent-activity-grid").getByText("38", { exact: true }).waitFor();
+    assert.equal(await card.getByText("Local agent").count(), 0, "default Local agent boilerplate is hidden");
+    assert.equal(await card.getByText("Pay as you go").count(), 0, "windowless Pay as you go clutter is hidden");
+    assert.equal(await card.getByText("Est. spend").count(), 0, "Est. spend estimate is removed");
     assert.ok(await card.evaluate(e => e.scrollWidth <= e.clientWidth + 1), "the card has no horizontal overflow");
-    await shoot(page, `hover-${engineName}`, card);
+    await shoot(page, `hover-claude-${engineName}`, card);
 
     // A usage update streams in while the card is open.
     publish({ type: "agent_run_upsert", reason: "run_usage", run: run({ current_input_tokens: 512_000 }) });
-    await card.getByText("Context 512.0k tokens", { exact: true }).waitFor();
+    await card.locator(".agent-hover-context-card").getByText("512.0k tokens", { exact: true }).waitFor();
 
-    // No run in the list: the size the agent loaded with. None reported: no line.
+    // Codex shows model + context meter + real Credits balance + unified Activity.
     card = await hoverCard(page, id(3));
-    await card.getByText("Context 141.9k tokens", { exact: true }).waitFor();
+    await card.locator(".agent-hover-context-card").getByText("141.9k tokens", { exact: true }).waitFor();
+    await card.getByText("Codex · Ent26", { exact: true }).waitFor();
+    await card.getByText("3,971.79 left", { exact: true }).waitFor();
+    await card.locator(".agent-activity-grid").getByText("215", { exact: true }).waitFor();
+    await shoot(page, `hover-codex-${engineName}`, card);
+
+    // Unreported context shows no context meter card.
     card = await hoverCard(page, id(4));
     await card.getByText("@Cedar", { exact: true }).waitFor();
-    assert.equal(await card.getByText(/^Context /).count(), 0, "an agent without a reported size shows no context line");
+    assert.equal(await card.locator(".agent-hover-context-card").count(), 0, "an agent without a reported size shows no context card");
 
-    // Antigravity (agy) agents also show the hover profile card with runtime, model, effort, and role/description
-    // both on messages and in the sidebar agent list.
+    // Antigravity (Gemini) shares the exact same unified card layout: status pill, model card, 1M context meter, and Activity.
     await page.mouse.move(1, 1);
     await page.getByRole("tooltip").waitFor({ state: "detached" });
     await page.locator(".sidebar .dm-avatar-shell[aria-label='Message @Dune'] .agent-avatar-profile-anchor").hover();
     card = page.getByRole("tooltip");
     await card.getByText("@Dune", { exact: true }).waitFor();
-    await card.getByText("Context 96.0k tokens", { exact: true }).waitFor();
+    await card.getByText("Working", { exact: true }).waitFor();
+    await card.locator(".agent-hover-context-card").getByText("459.6k tokens", { exact: true }).waitFor();
+    await card.locator(".agent-hover-context-card").getByText("46% of 1.0M window", { exact: true }).waitFor();
     await card.getByText("Antigravity", { exact: true }).waitFor();
     await card.getByText("Gemini 4 Carbon", { exact: true }).waitFor();
-    await card.getByText("High", { exact: true }).waitFor();
-    await card.getByText("Auto", { exact: true }).waitFor();
+    await card.getByText("Thinking: High", { exact: true }).waitFor();
+    await card.getByText("Mode: Auto", { exact: true }).waitFor();
     await card.getByText("Systems engineer", { exact: true }).waitFor();
     await card.getByText("Builds runtime tooling", { exact: true }).waitFor();
+    await card.locator(".agent-activity-grid").getByText("94", { exact: true }).waitFor();
     assert.ok(await card.evaluate(e => e.scrollWidth <= e.clientWidth + 1), "Antigravity hover card has no horizontal overflow");
+    await shoot(page, `hover-antigravity-${engineName}`, card);
     if (process.env.LANTOR_AGY_HOVER_CAPTURE_DIR && engineName === "chromium") {
       await mkdir(process.env.LANTOR_AGY_HOVER_CAPTURE_DIR, { recursive: true });
       await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });

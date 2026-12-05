@@ -11,9 +11,9 @@ const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const now = new Date();
 const iso = offsetMinutes => new Date(now.getTime() + offsetMinutes * 60_000).toISOString();
 const channelId = id(1000);
-const baseAgent = { role: "agent", status: "idle", runtime: "codex", model: "", reasoning_effort: "", service_tier: "",
-  description: "", launch_command: "", environment_variables: "", working_directory: "", workspace_exists: false,
-  workspace_memory_path: "", workspace_memory_exists: false, workspace_entries: [], details_loaded: true, daily_budget_micros: 0 };
+const baseAgent = { role: "agent", status: "idle", runtime: "codex", model: "gpt-5.4", reasoning_effort: "high", service_tier: "",
+  description: "Local agent", launch_command: "", environment_variables: "", working_directory: "", workspace_exists: false,
+  workspace_memory_path: "", workspace_memory_exists: false, workspace_entries: [], details_loaded: true, daily_budget_micros: 0, context_tokens: 380_100 };
 const credits = (balance, status = "available") => ({ provider: "codex", plan: "ent26", status, windows: [],
   observed_at: iso(-2), billing: "credits", credits: balance === null ? { unlimited: true, balance: null } : { unlimited: false, balance },
   account_id: "account-1" });
@@ -27,8 +27,14 @@ const channels = [{ id: channelId, name: "usage-fixture", kind: "channel", dm_ag
   description: "", unread_count: 0, github_unread_count: 0, github_review_synced_at: null }];
 const toolsSection = { state: "ready", message: "", observed_at: null, items: [] };
 const totals = (day, week, month, runs) => ({ last_day_micros: day, last_week_micros: week, last_month_micros: month, runs_last_month: runs });
-const spend = { agent: totals(3_210_000, 40_100_000, 113_160_000, 412),
-  account: { agent_count: 2, totals: totals(5_000_000, 61_000_000, 216_850_000, 790) } };
+const spend = {
+  agent: totals(3_210_000, 40_100_000, 113_160_000, 412),
+  account: { agent_count: 2, totals: totals(5_000_000, 61_000_000, 216_850_000, 790) },
+  activity: {
+    last_day: { runs: 14, commands: 42, file_edits: 19 },
+    last_week: { runs: 68, commands: 215, file_edits: 94 },
+  },
+};
 
 let state, cursor = 0;
 const clients = new Set(), requests = [];
@@ -85,15 +91,16 @@ async function shoot(page, name, clipTo) {
   }
 }
 
-/** The card names the credits, then this agent's spend and the account's, labelled as an estimate. */
+/** The card shows real credits and exact 24h/7d activity counts, never bogus list-price spend estimates. */
 async function assertWindowless(section, creditsText) {
   await section.getByText(creditsText, { exact: true }).waitFor();
-  await section.getByText("This agent", { exact: true }).waitFor();
-  for (const amount of ["$3.21", "$40.10", "$113.16", "$5.00", "$61.00", "$216.85"]) {
-    assert.equal(await section.getByText(amount, { exact: true }).count(), 1, `${amount} is shown`);
+  await section.getByText("Activity", { exact: true }).waitFor();
+  await section.locator(".agent-activity-grid").waitFor();
+  for (const metric of ["14", "42", "19", "68", "215", "94"]) {
+    assert.equal(await section.locator(".agent-activity-grid").getByText(metric, { exact: true }).count(), 1, `${metric} activity count is shown`);
   }
-  await section.getByText("All 2 agents on this account", { exact: true }).waitFor();
-  await section.getByText("List-price estimate, not the bill", { exact: true }).waitFor();
+  assert.equal(await section.getByText("Est. spend").count(), 0, "inaccurate Est. spend estimate is removed");
+  assert.equal(await section.getByText("List-price estimate, not the bill").count(), 0, "list-price estimate note is removed");
   assert.equal(await section.getByText("No usage info").count(), 0);
   assert.ok(await section.evaluate(e => e.scrollWidth <= e.clientWidth + 1), "the usage card has no horizontal overflow");
 }
@@ -153,7 +160,7 @@ try {
     const sidebarAvatar = sidebarPage.locator(".sidebar .dm-avatar-shell .agent-avatar-profile-anchor").first();
     await sidebarAvatar.hover();
     const sidebarCard = sidebarPage.getByRole("tooltip");
-    await sidebarCard.getByText("All 2 agents on this account", { exact: true }).waitFor();
+    await sidebarCard.locator(".agent-activity-grid").getByText("215", { exact: true }).waitFor();
     // Longer than the 120 ms the card waits before it closes after the pointer leaves.
     await sidebarPage.waitForTimeout(400);
     assert.equal(await sidebarCard.count(), 1, "the card stays open while the pointer rests on the avatar");

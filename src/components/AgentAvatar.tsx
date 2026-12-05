@@ -6,22 +6,31 @@ import {
   ANTIGRAVITY_REASONING_EFFORTS,
   CLAUDE_REASONING_EFFORTS,
   CODEX_REASONING_EFFORTS,
+  CODEX_SERVICE_TIERS,
   RUNTIME_PRESETS,
   modelLabel,
   splitAntigravityLegacyModel,
   type Agent,
 } from "../types";
 import {
+  DEFAULT_HIGH_CONTEXT_WARN_TOKENS,
   contextWatermarkTone,
   formatContextSummary,
+  formatTokenCount,
   useAgentContextTokens,
 } from "../agent-context";
 import { AgentCliUpdateHint } from "./AgentCliVersion";
-import { AgentSubscriptionUsage } from "./AgentSubscriptionUsage";
+import {
+  AgentQuotaCards,
+  AgentRecentActivityCard,
+  hasActionableQuota,
+  subscriptionStatusLabel,
+  titleCaseIdentifier,
+} from "./AgentSubscriptionUsage";
 
 type AgentAvatarProps = {
   agent: Pick<Agent, "handle" | "display_name" | "status"> &
-    Partial<Pick<Agent, "id" | "runtime" | "model" | "reasoning_effort" | "execution_mode" | "role" | "avatar" | "description" | "subscription_status" | "context_limit_tokens">>;
+    Partial<Pick<Agent, "id" | "runtime" | "model" | "reasoning_effort" | "service_tier" | "execution_mode" | "role" | "avatar" | "description" | "subscription_status" | "context_limit_tokens">>;
   size?: "sm" | "md" | "lg";
   className?: string;
   title?: string;
@@ -41,6 +50,7 @@ const PROFILE_POPOVER_ESTIMATED_HEIGHT = 320;
 const PROFILE_POPOVER_GAP = 10;
 const PROFILE_POPOVER_VIEWPORT_MARGIN = 12;
 const PROFILE_POPOVER_MEDIA_QUERY = "(hover: hover) and (pointer: fine) and (min-width: 761px)";
+const ANTIGRAVITY_DEFAULT_CONTEXT_WINDOW = 1_000_000;
 
 function isImageAvatar(value: string) {
   return /^https?:\/\//i.test(value) || /^data:image\//i.test(value) || value.startsWith("/api/avatars/");
@@ -54,6 +64,17 @@ function compactProfileText(value: string | null | undefined, fallback = "") {
   const trimmed = value?.trim();
   if (!trimmed) return fallback;
   return trimmed.length > 110 ? `${trimmed.slice(0, 107).trimEnd()}...` : trimmed;
+}
+
+/** Suppresses default boilerplate role/description strings so hover headers stay clean. */
+function customRoleText(value: string | null | undefined) {
+  const text = compactProfileText(value);
+  return text && text.toLowerCase() !== "agent" ? text : "";
+}
+
+function customDescriptionText(value: string | null | undefined) {
+  const text = compactProfileText(value);
+  return text && text.toLowerCase() !== "local agent" ? text : "";
 }
 
 function clamp(value: number, min: number, max: number) {
@@ -135,6 +156,12 @@ function effortDisplayLabel(runtime: string | undefined, effort: string | undefi
   return list.find((item) => item.value === normalized)?.label ?? normalized;
 }
 
+function serviceTierDisplayLabel(tier: string | undefined) {
+  const normalized = tier?.trim().toLowerCase() ?? "";
+  if (!normalized) return "";
+  return CODEX_SERVICE_TIERS.find((item) => item.value === normalized)?.label ?? tier?.trim() ?? "";
+}
+
 function executionModeDisplayLabel(mode: string | undefined) {
   const normalized = mode?.trim().toLowerCase() ?? "";
   if (!normalized) return "";
@@ -160,8 +187,8 @@ function statusDisplayLabel(status: string) {
 export function AgentAvatar(props: AgentAvatarProps) {
   const { agent } = props;
   // Real agents carry the subscription_status field even before any provider snapshot;
-  // owner avatars and form previews omit it. Enable hover profile cards for every
-  // active runtime (Codex, Claude, Antigravity, etc.), not only subscription-tracked ones.
+  // owner avatars and form previews omit it. Enable unified hover profile cards for
+  // every active runtime (Codex, Claude Code, Antigravity, etc.).
   const hasProfileCard = "subscription_status" in agent
     && Boolean(agent.runtime)
     && agent.status !== "deleted";
@@ -253,21 +280,52 @@ const AgentAvatarImage = memo(function AgentAvatarImage({ agent, size = "md", cl
   && previous.agent.avatar === next.agent.avatar && previous.agent.status === next.agent.status
 ));
 
-/** The size of the agent's context, read when the card opens and kept current while it is open. */
-function AgentProfileContext({
+/** Live context meter card, subscribed to AgentContextStore while the hover card is open. */
+function AgentHoverContextCard({
   agentId,
+  runtime,
   limitTokens,
 }: {
   agentId: string;
+  runtime: string | undefined;
   limitTokens?: number | null;
 }) {
   const tokens = useAgentContextTokens(agentId);
   if (tokens === null) return null;
+  const hasExplicitCap = Boolean(limitTokens && limitTokens > 0);
+  const guideCap = hasExplicitCap
+    ? (limitTokens as number)
+    : runtime === "antigravity"
+      ? ANTIGRAVITY_DEFAULT_CONTEXT_WINDOW
+      : DEFAULT_HIGH_CONTEXT_WARN_TOKENS;
+  const fillPercent = guideCap > 0 ? Math.min(100, Math.round((tokens / guideCap) * 100)) : 0;
   const tone = contextWatermarkTone(tokens, limitTokens);
+  const cardTone = tone === "critical" ? "danger" : tone === "warn" ? "warning" : "available";
+
   return (
-    <span className="agent-avatar-profile-context" data-tone={tone}>
-      Context {formatContextSummary(tokens, limitTokens)}
-    </span>
+    <div className={`subscription-card agent-hover-context-card tone-${cardTone}`} data-tone={tone}>
+      <div className="subscription-card-head">
+        <span>Context</span>
+        <strong className="agent-avatar-profile-context" data-tone={tone}>
+          {formatContextSummary(tokens, limitTokens)}
+        </strong>
+      </div>
+      <div
+        className="subscription-meter"
+        role="progressbar"
+        aria-label="Context usage"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={fillPercent}
+      >
+        <span style={{ width: `${Math.max(tokens > 0 ? 3 : 0, fillPercent)}%` }} />
+      </div>
+      <div className="subscription-card-meta">
+        <span>
+          {fillPercent}% of {formatTokenCount(guideCap)} {hasExplicitCap ? "cap" : "window"}
+        </span>
+      </div>
+    </div>
   );
 }
 
@@ -285,10 +343,9 @@ export function AgentAvatarWithProfile({
   const profilePopoverEnabled = useProfilePopoverEnabled();
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [profilePosition, setProfilePosition] = useState<ProfilePopoverPosition | null>(null);
-  const hasSubscription = (agent.runtime === "codex" || agent.runtime === "claude")
-    && agent.status !== "deleted";
-  const hasRuntimeSummary = !hasSubscription && Boolean(agent.runtime) && agent.status !== "deleted";
+
   const isAntigravity = agent.runtime === "antigravity";
+  const isCliCheckedRuntime = agent.runtime === "codex" || agent.runtime === "claude";
   const splitAgy = isAntigravity && agent.model ? splitAntigravityLegacyModel(agent.model) : null;
   const resolvedModel = splitAgy ? splitAgy.model : (agent.model ?? "");
   const resolvedModelLabel = resolvedModel ? modelLabel(resolvedModel) : "";
@@ -297,10 +354,20 @@ export function AgentAvatarWithProfile({
     agent.reasoning_effort?.trim() || splitAgy?.effort || "",
   );
   const resolvedMode = isAntigravity ? executionModeDisplayLabel(agent.execution_mode) : "";
-  const role = compactProfileText(agent.role);
-  const description = compactProfileText(
-    agent.status === "deleted" ? "This agent has been deleted." : agent.description,
-  );
+  const resolvedTier = agent.runtime === "codex" ? serviceTierDisplayLabel(agent.service_tier) : "";
+  const hasModelConfig = Boolean(resolvedModelLabel || resolvedEffort || resolvedMode || resolvedTier);
+
+  const subscription = agent.subscription_status ?? null;
+  const showQuota = hasActionableQuota(subscription);
+  const runtimeHeaderLabel = subscription?.plan
+    ? `${runtimeDisplayLabel(subscription.provider || agent.runtime)} · ${titleCaseIdentifier(subscription.plan)}`
+    : runtimeDisplayLabel(agent.runtime);
+
+  const role = customRoleText(agent.role);
+  const description = agent.status === "deleted"
+    ? "This agent has been deleted."
+    : customDescriptionText(agent.description);
+
   const updateProfilePosition = useCallback(() => {
     const rect = anchorRef.current?.getBoundingClientRect();
     if (!rect) return;
@@ -381,50 +448,70 @@ export function AgentAvatarWithProfile({
           >
             <AgentAvatarImage agent={agent} size="md" className="agent-avatar-profile-image" />
             <span className="agent-avatar-profile-copy">
-              <span className="agent-avatar-profile-name">{agent.display_name}</span>
+              <span className="agent-avatar-profile-title-row">
+                <span className="agent-avatar-profile-name">{agent.display_name}</span>
+                <span className={`agent-avatar-status-pill status-${agent.status}`}>
+                  {statusDisplayLabel(agent.status)}
+                </span>
+              </span>
               <span className="agent-avatar-profile-handle">@{agent.handle}</span>
-              {agent.id && agent.status !== "deleted" ? (
-                <AgentProfileContext agentId={agent.id} limitTokens={agent.context_limit_tokens} />
-              ) : null}
-              {!hasSubscription && role ? <span className="agent-avatar-profile-role">{role}</span> : null}
-              {!hasSubscription && description ? <span className="agent-avatar-profile-description">{description}</span> : null}
+              {role ? <span className="agent-avatar-profile-role">{role}</span> : null}
+              {description ? <span className="agent-avatar-profile-description">{description}</span> : null}
             </span>
-            {hasSubscription && <AgentCliUpdateHint agent={agent} />}
-            {hasSubscription && <AgentSubscriptionUsage agent={{ ...agent, runtime: agent.runtime ?? "" }} compact />}
-            {hasRuntimeSummary && (
-              <section className="detail-section agent-avatar-runtime">
-                <div className="detail-section-head">
-                  <h4>Runtime</h4>
-                  <span>{runtimeDisplayLabel(agent.runtime)}</span>
+
+            {isCliCheckedRuntime && <AgentCliUpdateHint agent={agent} />}
+
+            <section className="detail-section agent-avatar-unified">
+              <div className="detail-section-head">
+                <h4>Runtime</h4>
+                <span>{runtimeHeaderLabel}</span>
+              </div>
+
+              {showQuota && subscription && (subscription.status === "limited" || subscription.status === "warning") && (
+                <div className="subscription-summary">
+                  <span className={`subscription-status status-${subscription.status}`}>
+                    {subscriptionStatusLabel(subscription.status)}
+                  </span>
                 </div>
-                <div className="agent-avatar-runtime-rows">
-                  {resolvedModelLabel && (
-                    <div className="agent-avatar-runtime-row">
+              )}
+
+              <div className="agent-hover-stack">
+                {hasModelConfig && (
+                  <div className="subscription-card agent-hover-model-card">
+                    <div className="subscription-card-head">
                       <span>Model</span>
-                      <strong>{resolvedModelLabel}</strong>
+                      <strong>{resolvedModelLabel || runtimeDisplayLabel(agent.runtime)}</strong>
                     </div>
-                  )}
-                  {resolvedEffort && (
-                    <div className="agent-avatar-runtime-row">
-                      <span>Thinking</span>
-                      <strong>{resolvedEffort}</strong>
-                    </div>
-                  )}
-                  {resolvedMode && (
-                    <div className="agent-avatar-runtime-row">
-                      <span>Mode</span>
-                      <strong>{resolvedMode}</strong>
-                    </div>
-                  )}
-                  <div className="agent-avatar-runtime-row">
-                    <span>Status</span>
-                    <strong className={`agent-avatar-runtime-status status-${agent.status}`}>
-                      {statusDisplayLabel(agent.status)}
-                    </strong>
+                    {(resolvedEffort || resolvedMode || resolvedTier) && (
+                      <div className="agent-hover-model-chips">
+                        {resolvedEffort && <span className="agent-hover-chip">Thinking: {resolvedEffort}</span>}
+                        {resolvedMode && <span className="agent-hover-chip">Mode: {resolvedMode}</span>}
+                        {resolvedTier && <span className="agent-hover-chip">{resolvedTier}</span>}
+                      </div>
+                    )}
                   </div>
-                </div>
-              </section>
-            )}
+                )}
+
+                {agent.id && (
+                  <AgentHoverContextCard
+                    agentId={agent.id}
+                    runtime={agent.runtime}
+                    limitTokens={agent.context_limit_tokens}
+                  />
+                )}
+
+                {showQuota && subscription && (
+                  <AgentQuotaCards subscription={subscription} showMeta />
+                )}
+
+                {agent.id && (
+                  <AgentRecentActivityCard
+                    agentId={agent.id}
+                    refreshKey={`${agent.status}:${subscription?.observed_at ?? ""}`}
+                  />
+                )}
+              </div>
+            </section>
           </div>,
           document.body,
         )
