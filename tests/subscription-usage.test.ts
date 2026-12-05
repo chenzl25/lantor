@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { creditsSummary, formatSpend } from "../src/components/AgentSubscriptionUsage";
+import { creditsSummary, formatActivityCount, hasActionableQuota } from "../src/components/AgentSubscriptionUsage";
 
-test("spend shows dollars and cents, and tiny amounts as under a cent", () => {
-  assert.equal(formatSpend(0), "$0.00");
-  assert.equal(formatSpend(4_000), "<$0.01");
-  assert.equal(formatSpend(113_160_000), "$113.16");
-  assert.equal(formatSpend(1_234_567_890), "$1,234.57");
+test("activity counts format non-negative integers cleanly", () => {
+  assert.equal(formatActivityCount(0), "0");
+  assert.equal(formatActivityCount(42), "42");
+  assert.equal(formatActivityCount(1_234), "1,234");
+  assert.equal(formatActivityCount(-5), "0");
 });
 
 test("an account without windows names its credits or per-use billing", () => {
@@ -23,4 +23,26 @@ test("an account without windows names its credits or per-use billing", () => {
     creditsSummary({ status: "available", credits: null }),
     { label: "Billing", value: "Pay as you go", note: "No usage windows" },
   );
+});
+
+test("hasActionableQuota keeps real credits/windows/limits and omits plain pay-as-you-go", () => {
+  const base = {
+    provider: "claude",
+    plan: "enterprise",
+    status: "available",
+    windows: [],
+    observed_at: "2026-12-05T12:00:00Z",
+    billing: "metered",
+    credits: null,
+    account_id: null,
+  };
+  assert.equal(hasActionableQuota(null), false);
+  assert.equal(hasActionableQuota(base), false);
+  assert.equal(hasActionableQuota({ ...base, status: "limited" }), true);
+  assert.equal(hasActionableQuota({ ...base, credits: { unlimited: false, balance: "3971.79" } }), true);
+  assert.equal(hasActionableQuota({ ...base, credits: { unlimited: true, balance: null } }), true);
+  assert.equal(hasActionableQuota({
+    ...base,
+    windows: [{ id: "5h", label: "5-hour", used_percent: 32, resets_at: null }],
+  }), true);
 });
