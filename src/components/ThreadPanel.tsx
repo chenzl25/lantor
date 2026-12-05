@@ -1586,7 +1586,7 @@ function ThreadReplyComposer({
               ) : (
                 <>
                   <span className="mention-picker-channel-icon" aria-hidden="true">
-                    <Hash size={16} />
+                    <Hash size={14} />
                   </span>
                   <span className="mention-picker-copy">
                     <strong>#{candidate.channel.name}</strong>

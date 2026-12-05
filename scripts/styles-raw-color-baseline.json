@@ -567,12 +567,6 @@
       "n": 0
     },
     {
-      "selector": ".mention-picker-copy em",
-      "prop": "color",
-      "literal": "#667085",
-      "n": 0
-    },
-    {
       "selector": ".message-action-menu",
       "prop": "background",
       "literal": "rgba(255, 255, 255, 0.96)",

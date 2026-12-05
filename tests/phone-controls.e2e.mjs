@@ -10,8 +10,8 @@
 // Run npm run build first. No live workspace data is read or mutated.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { mkdir, readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { chromium, webkit } from "playwright";
 
 const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -20,9 +20,18 @@ const agent = { id: id(800), handle: "Hancock", display_name: "Hancock", role: "
   model: "gpt-6-sol", reasoning_effort: "high", service_tier: "", avatar: "H", description: "", launch_command: "", environment_variables: "",
   working_directory: "", workspace_exists: false, workspace_memory_path: "", workspace_memory_exists: false,
   workspace_entries: [], details_loaded: true, daily_budget_micros: 0, subscription_status: null };
-const channelAgents = [agent, ...Array.from({ length: 12 }, (_, index) => ({
-  ...agent, id: id(801 + index), handle: `reviewer-${index + 1}`, display_name: `Reviewer ${index + 1}`, avatar: "R",
-}))];
+const channelAgents = [
+  { ...agent, display_name: "Air-Hancock", description: "product/code agent" },
+  ...Array.from({ length: 12 }, (_, index) => ({
+    ...agent,
+    id: id(801 + index),
+    handle: `reviewer-${index + 1}`,
+    display_name: `Reviewer ${index + 1}`,
+    avatar: "R",
+    description: index % 2 === 0 ? "systems and performance reviewer" : "",
+  })),
+];
+const sevenAgents = channelAgents.slice(0, 7);
 const lastAgent = channelAgents.at(-1);
 const message = (n, extra = {}) => ({ id: id(n), seq: n, channel_id: channelId, thread_root_id: null, sender_agent_id: null,
   sender_name: "Dylan", sender_role: "owner", body: `Discussion ${n}`, is_task: false, thread_followed: false,
@@ -50,7 +59,10 @@ const githubInbox = { enabled: true, account_login: "octo", synced_at: now, erro
   items: [notification(101, "org/repo"), notification(102, "org/docs"), notification(103, "org/repo")] };
 const freshState = () => ({ db_url: "synthetic://phone-controls", web_base_url: null, owner_profile: { display_name: "Dylan", avatar: "D", description: "" },
   channels, messages: [root, ...replies, ...notes], channel_message_history: [{ channel_id: channelId, before_seq: null, has_more: false }],
-  agents: channelAgents, channel_members: channelAgents.map(member => ({ channel_id: channelId, agent_id: member.id })),
+  agents: channelAgents, channel_members: [
+    ...channelAgents.map(member => ({ channel_id: channelId, agent_id: member.id })),
+    ...sevenAgents.map(member => ({ channel_id: notesId, agent_id: member.id })),
+  ],
   // A task in review puts a count on Needs you and a status menu in the Tasks tab.
   tasks: [{ id: id(900), number: 1, message_id: root.id, channel_id: channelId, title: "Review the toolbar", status: "in_review", version: 1,
     channel_name: "ui-review", assignee_id: agent.id, assignee_name: "Hancock", created_at: now, updated_at: now }],
@@ -584,6 +596,38 @@ try {
   await page.goto(origin, { waitUntil: "domcontentloaded" });
   const rootRow = page.locator(`.conversation [data-message-id="${root.id}"]`);
   await rootRow.waitFor();
+
+  // A 7-agent channel fits every @ mention candidate at once without scrolling, in both channel and split-thread composers.
+  await page.locator(".sidebar").getByRole("button", { name: /ui-notes/ }).click();
+  await page.locator(".conversation .composer textarea").waitFor();
+  const notesComposer = page.locator(".conversation .composer textarea");
+  const notesMentions = page.locator(".conversation .mention-picker");
+  await notesComposer.fill("@");
+  await notesMentions.waitFor();
+  assert.equal(await notesMentions.getByRole("button").count(), sevenAgents.length, "all 7 channel agents appear in @ picker");
+  const sevenMetrics = await notesMentions.evaluate(list => ({
+    scrollHeight: list.scrollHeight,
+    clientHeight: list.clientHeight,
+    scrollWidth: list.scrollWidth,
+    clientWidth: list.clientWidth,
+    maxOptionHeight: Math.max(...Array.from(list.querySelectorAll("button"), el => el.getBoundingClientRect().height)),
+  }));
+  assert.ok(sevenMetrics.scrollHeight <= sevenMetrics.clientHeight + 1, `7 agents must fit without vertical scroll: ${JSON.stringify(sevenMetrics)}`);
+  assert.ok(sevenMetrics.scrollWidth <= sevenMetrics.clientWidth + 1, `mention picker must not overflow horizontally: ${JSON.stringify(sevenMetrics)}`);
+  assert.ok(sevenMetrics.maxOptionHeight <= 44, `compact single-line option height <= 44px: ${JSON.stringify(sevenMetrics)}`);
+  if (process.env.LANTOR_UI_SCREENSHOTS) {
+    await mkdir(process.env.LANTOR_UI_SCREENSHOTS, { recursive: true });
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate(t => { document.documentElement.dataset.theme = t; }, theme);
+      await page.waitForTimeout(50);
+      await page.screenshot({ animations: "disabled", path: join(process.env.LANTOR_UI_SCREENSHOTS, `mention-picker-7agents-channel-${theme}.png`) });
+    }
+    await page.evaluate(() => { delete document.documentElement.dataset.theme; });
+  }
+  await notesComposer.fill("");
+  await page.locator(".sidebar").getByRole("button", { name: /ui-review/ }).click();
+  await rootRow.waitFor();
+
   const composer = page.locator(".conversation .composer textarea");
   const mentions = page.locator(".conversation .mention-picker");
   await composer.fill("@");
@@ -603,7 +647,12 @@ try {
   await mentions.getByRole("button").click();
   assert.equal(await composer.inputValue(), `@${lastAgent.handle} `);
   await composer.fill("");
-  if (!(await page.locator(".thread").count())) { await rootRow.hover(); await rootRow.getByRole("button", { name: "View replies", exact: true }).click(); }
+  if (!(await page.locator(".thread").count())) {
+    await rootRow.hover();
+    await rootRow.getByRole("button", { name: "View replies", exact: true }).click();
+    const split = page.getByRole("button", { name: /Split/ });
+    if (await split.count()) await split.first().click();
+  }
   const row = page.locator(`.thread [data-message-id="${target.id}"]`);
   await row.locator(".markdown-body").click();
   await page.locator(`.thread [data-message-id="${target.id}"].tap-focused`).waitFor();
@@ -621,6 +670,32 @@ try {
       .catch(async () => assert.fail(`desktop hover still highlights the reply summary: ${await look()}`));
   }
   assert.equal(await page.locator(".conversation .message-list").evaluate(element => getComputedStyle(element).animationName), "none", "desktop channels open without the phone's rise");
+
+  // Also verify 7 agents fit without scrolling inside a desktop Split-mode thread composer.
+  await page.locator(".sidebar").getByRole("button", { name: /ui-notes/ }).click();
+  const notesMsg = page.locator(`.conversation [data-message-id="${notes.at(-1).id}"]`);
+  await notesMsg.waitFor();
+  await notesMsg.hover();
+  await notesMsg.getByRole("button", { name: /Reply in thread|View replies/ }).click();
+  const splitButton = page.getByRole("button", { name: /Split/ });
+  if (await splitButton.count()) await splitButton.first().click();
+  const threadReply = page.locator(".thread .reply-composer textarea");
+  await threadReply.waitFor();
+  await page.mouse.move(1, 1);
+  await threadReply.fill("@");
+  const threadMentions = page.locator(".thread .mention-picker");
+  await threadMentions.waitFor();
+  assert.equal(await threadMentions.getByRole("button").count(), sevenAgents.length);
+  assert.ok(await threadMentions.evaluate(list => list.scrollHeight <= list.clientHeight + 1), "7 agents fit without scrolling in split-thread composer");
+  assert.ok(await threadMentions.evaluate(list => list.scrollWidth <= list.clientWidth + 1), "split-thread mention picker has no horizontal overflow");
+  if (process.env.LANTOR_UI_SCREENSHOTS) {
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate(t => { document.documentElement.dataset.theme = t; }, theme);
+      await page.waitForTimeout(50);
+      await page.screenshot({ animations: "disabled", path: join(process.env.LANTOR_UI_SCREENSHOTS, `mention-picker-7agents-split-thread-${theme}.png`) });
+    }
+    await page.evaluate(() => { delete document.documentElement.dataset.theme; });
+  }
   console.log("phone controls: ok");
 } finally {
   await browser?.close();
