@@ -471,6 +471,8 @@ export type GithubInbox = {
   synced_at: string | null;
   error: string | null;
   items: GithubInboxItem[];
+  /** Cached rich details already in local SQLite for visible inbox items. */
+  details?: GithubInboxDetail[];
 };
 
 export type GithubActorSummary = {
@@ -506,11 +508,15 @@ export type GithubInboxDetail = {
   last_activity_at: string;
   last_activity_author: string;
   updated_at: string;
+  /** True when served from local SQLite cache past TTL or behind newer activity. */
+  stale?: boolean;
 };
 
 export type GithubInboxDetailLookup = {
   items: GithubInboxDetail[];
   error: string | null;
+  /** True when cached items were returned immediately while refreshing in background. */
+  revalidating?: boolean;
 };
 
 export type GithubReferences = {
@@ -533,6 +539,8 @@ export type GithubChannelOverview = {
   binding: GithubRepositoryBinding | null;
   review_requests: GithubPullRequest[];
   issues: GithubIssue[];
+  /** Cached rich details already in local SQLite for this channel's PRs and issues. */
+  details?: GithubInboxDetail[];
 };
 
 export type ChannelWikiRevision = {

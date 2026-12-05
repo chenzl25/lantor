@@ -254,7 +254,10 @@ export type ApiContract = {
     result: GithubReferenceLookup;
   };
   lookup_github_inbox_details: {
-    args: { items: { nameWithOwner: string; number: number; updatedAt?: string }[] };
+    args: {
+      items: { nameWithOwner: string; number: number; updatedAt?: string }[];
+      staleWhileRevalidate?: boolean;
+    };
     result: GithubInboxDetailLookup;
   };
   set_github_reference_alias: {

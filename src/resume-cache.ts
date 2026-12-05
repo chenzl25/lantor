@@ -1,4 +1,4 @@
-import type { Bootstrap, Message } from "./types";
+import type { Bootstrap, GithubChannelOverview, GithubInboxDetail, Message } from "./types";
 import type { ChannelReadingPosition } from "./channel-reading-position";
 
 // iOS discards a Home Screen app's page while it sits in the background, and
@@ -38,6 +38,10 @@ export type ResumeSnapshot = {
   recent: ResumeRecent;
   view: ResumeView;
   positions: [string, ChannelReadingPosition][];
+  /** Cached rich GitHub notification/PR/issue details shown on the phone. */
+  githubDetails?: GithubInboxDetail[];
+  /** Cached channel GitHub tab overviews for recently opened channels. */
+  githubOverviews?: [string, GithubChannelOverview][];
 };
 
 /** Most recent first, without repeats, at most `RESUME_RECENT_LIMIT`. */

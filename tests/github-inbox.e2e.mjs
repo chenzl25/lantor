@@ -42,6 +42,8 @@ let state;
 let requests = [];
 let cursor = 0;
 let releaseRefresh = null;
+let detailMode = "normal";
+let detailRevalidated = false;
 const clients = new Set();
 const publish = event => { cursor++; for (const client of clients) client.write(`id: ${cursor}\nevent: lantor\ndata: ${JSON.stringify(event)}\n\n`); };
 // As the backend counts a bound channel's GitHub unread state.
@@ -68,13 +70,17 @@ const overview = () => ({ account: { login: "octo", host: "github.com" },
   issues: [issue(106, "Spill files leak")] });
 
 /** `linked`: the channel is bound to org/repo and counts the inbox's unread threads. */
-function resetState({ linked = false, holdRefresh = false } = {}) {
+function resetState({ linked = false, holdRefresh = false, inlineDetails = false, swr = false } = {}) {
   const items = initialItems();
   if (linked) {
     items.push(notification("106", "mention", true, { subject_type: "Issue", title: "Spill files leak",
       url: "https://github.com/org/repo/issues/106" }));
     for (const entry of items) if (entry.repository === "org/repo") entry.channel_id = channelId;
   }
+  const fixtures = detailFixtures();
+  const seededDetails = inlineDetails ? Object.values(fixtures) : [];
+  detailMode = swr ? "swr" : "normal";
+  detailRevalidated = false;
   state = { linked, db_url: "synthetic://github-inbox", web_base_url: null, owner_profile: { display_name: "Dylan", avatar: "D", description: "" },
     channels: [{ id: channelId, name: "repo", kind: "channel", dm_agent_id: null, description: "", unread_count: 0, github_unread_count: 0,
       github_unread_from_inbox: linked, github_review_synced_at: null, github_issue_synced_at: null }],
@@ -86,7 +92,8 @@ function resetState({ linked = false, holdRefresh = false } = {}) {
     agent_work_items: [], agent_activities: [], supervisor: { pid: null, status: "stopped", updated_at: null },
     launch_agent: { label: "", plist_path: "", installed: false, loaded: false }, ui_event_cursor: 0,
     // Synced long enough ago that opening the panel checks GitHub again.
-    github_inbox: { enabled: true, account_login: "octo", synced_at: linked ? new Date().toISOString() : minutesAgo(10), error: null, items } };
+    github_inbox: { enabled: true, account_login: "octo", synced_at: linked ? new Date().toISOString() : minutesAgo(10), error: null, items,
+      ...(seededDetails.length ? { details: seededDetails } : {}) } };
   requests = [];
   releaseRefresh = holdRefresh ? null : "released";
 }
@@ -192,6 +199,24 @@ const api = createServer(async (req, res) => {
       break;
     case "/api/lookup_github_inbox_details": {
       const fixtures = detailFixtures();
+      if (detailMode === "swr" && !detailRevalidated) {
+        const items = (args.items ?? [])
+          .map(entry => {
+            const base = fixtures[`${entry.nameWithOwner.toLowerCase()}#${entry.number}`];
+            if (!base) return null;
+            return base.number === 101
+              ? { ...base, review_decision: "", approvers: [], stale: true }
+              : base;
+          })
+          .filter(Boolean);
+        result = { error: null, items, revalidating: true };
+        detailRevalidated = true;
+        setTimeout(() => {
+          state.github_inbox.details = Object.values(detailFixtures());
+          publish({ type: "refresh", reason: "github_inbox_details_updated" });
+        }, 80);
+        break;
+      }
       result = {
         error: null,
         items: (args.items ?? [])
@@ -520,6 +545,65 @@ async function runLongNames(engine, name) {
   }
 }
 
+// Inline cached details avoid lookup round-trips on open, and stale-while-revalidate
+// renders cached data immediately then updates smoothly on SSE `github_inbox_details_updated`.
+async function runCacheAndSwr(engine, name, contextOptions) {
+  // 1. Fresh inline details in bootstrap render immediately with zero lookup requests for those items.
+  resetState({ linked: true, inlineDetails: true });
+  const browser = await engine.launch();
+  try {
+    const context = await browser.newContext({ serviceWorkers: "block", ...contextOptions });
+    const page = await context.newPage(); page.setDefaultTimeout(8000);
+    const errors = []; page.on("pageerror", error => errors.push(error.message));
+    const mobile = Boolean(contextOptions.isMobile);
+    await page.goto(origin);
+    const panel = await openInbox(page, mobile);
+    const row101 = panel.locator('.github-inbox-row[data-thread-id="101"]');
+    await row101.locator(".github-inbox-author", { hasText: "@alice" }).waitFor();
+    await row101.locator(".github-inbox-review-badge.approved", { hasText: "2 approved" }).waitFor();
+    await page.waitForTimeout(120);
+    const requested101 = calls("/api/lookup_github_inbox_details")
+      .flatMap(args => args.items ?? [])
+      .filter(entry => entry.number === 101);
+    assert.equal(requested101.length, 0, `${name}: fresh inline detail skips lookup round-trip`);
+
+    // Pointer-down on the channel GitHub tab prefetches and deduplicates with tab mount.
+    await page.keyboard.press("Escape");
+    await panel.waitFor({ state: "detached" });
+    const githubTab = page.locator(".tabs button", { hasText: "GitHub" });
+    if (mobile && !(await githubTab.isVisible())) {
+      await page.locator(".sidebar .channel-block").getByText("repo", { exact: true }).tap();
+    }
+    await githubTab.waitFor({ state: "visible" });
+    const beforeLoads = calls("/api/load_github_review_queue").length;
+    await githubTab.click();
+    await page.locator(".github-pull-card", { hasText: "Assigned pull request" }).waitFor();
+    assert.equal(calls("/api/load_github_review_queue").length - beforeLoads, 1, `${name}: pointer-down prefetch deduplicates with mount`);
+    assert.deepEqual(errors, []);
+    await context.close();
+
+    // 2. SWR returns stale cache immediately, then SSE pushes the refreshed approval badge.
+    resetState({ linked: true, swr: true });
+    const swrContext = await browser.newContext({ serviceWorkers: "block", ...contextOptions });
+    const swrPage = await swrContext.newPage(); swrPage.setDefaultTimeout(8000);
+    const swrErrors = []; swrPage.on("pageerror", error => swrErrors.push(error.message));
+    await swrPage.goto(origin);
+    const swrPanel = await openInbox(swrPage, mobile);
+    const swrRow101 = swrPanel.locator('.github-inbox-row[data-thread-id="101"]');
+    // First renders author from SWR stale response, then updates to "2 approved" after SSE.
+    await swrRow101.locator(".github-inbox-author", { hasText: "@alice" }).waitFor();
+    await swrRow101.locator(".github-inbox-review-badge.approved", { hasText: "2 approved" }).waitFor();
+    assert.ok(
+      calls("/api/lookup_github_inbox_details").some(args => args.staleWhileRevalidate === true),
+      `${name}: lookup opts into staleWhileRevalidate`,
+    );
+    assert.deepEqual(swrErrors, []);
+    console.log(`ok - ${name}: cache & swr`);
+  } finally {
+    await browser.close();
+  }
+}
+
 try {
   await runLongNames(chromium, "chromium desktop");
   await runLongNames(webkit, "webkit desktop");
@@ -529,6 +613,8 @@ try {
   await runLinked(chromium, "chromium desktop", { viewport: { width: 1280, height: 820 } });
   await runLinked(webkit, "webkit desktop", { viewport: { width: 1280, height: 820 } });
   await runLinked(webkit, "webkit iphone", { ...devices["iPhone 13"] });
+  await runCacheAndSwr(chromium, "chromium desktop", { viewport: { width: 1280, height: 820 } });
+  await runCacheAndSwr(webkit, "webkit iphone", { ...devices["iPhone 13"] });
 } finally {
   api.close();
 }

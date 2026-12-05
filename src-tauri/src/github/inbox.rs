@@ -21,6 +21,10 @@ use tokio::{sync::Mutex, time::sleep};
 use uuid::Uuid;
 
 use super::{
+    inbox_details::{
+        load_cached_github_inbox_details, spawn_github_inbox_detail_prewarm, GithubInboxDetail,
+        GithubInboxDetailKey,
+    },
     parse_json, refresh_github_channel_overview, refresh_github_issue_overview, run_github_cli,
 };
 use crate::{
@@ -79,6 +83,9 @@ pub(crate) struct GithubInbox {
     pub(crate) synced_at: Option<String>,
     pub(crate) error: Option<String>,
     pub(crate) items: Vec<GithubInboxItem>,
+    /// Cached rich details already in local SQLite for visible inbox items.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) details: Vec<GithubInboxDetail>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -313,14 +320,41 @@ where
         .collect())
 }
 
+fn detail_keys_for_inbox_items(items: &[GithubInboxItem]) -> Vec<GithubInboxDetailKey> {
+    let to_key = |item: &GithubInboxItem| {
+        if !matches!(item.subject_type.as_str(), "PullRequest" | "Issue") {
+            return None;
+        }
+        let number = item.number?;
+        Some(GithubInboxDetailKey {
+            name_with_owner: item.repository.clone(),
+            number,
+            updated_at: (!item.updated_at.is_empty()).then(|| item.updated_at.clone()),
+        })
+    };
+    items
+        .iter()
+        .filter(|item| item.unread)
+        .filter_map(to_key)
+        .chain(items.iter().filter(|item| !item.unread).filter_map(to_key))
+        .collect()
+}
+
 pub(crate) async fn load_github_inbox(pool: &SqlitePool) -> CommandResult<GithubInbox> {
     let state = load_state(pool).await?;
+    let items = load_items(pool).await?;
+    let details = if items.is_empty() {
+        Vec::new()
+    } else {
+        load_cached_github_inbox_details(pool, detail_keys_for_inbox_items(&items)).await?
+    };
     Ok(GithubInbox {
         enabled: state.enabled,
         account_login: state.account_login,
         synced_at: state.synced_at,
         error: state.error,
-        items: load_items(pool).await?,
+        items,
+        details,
     })
 }
 
@@ -329,7 +363,9 @@ pub(crate) async fn load_github_inbox(pool: &SqlitePool) -> CommandResult<Github
 pub(crate) async fn refresh_github_inbox(pool: &SqlitePool) -> CommandResult<GithubInbox> {
     let activity = sync_with(pool, Utc::now(), run_github_cli).await?;
     spawn_channel_queue_refreshes(pool.clone(), activity);
-    load_github_inbox(pool).await
+    let inbox = load_github_inbox(pool).await?;
+    spawn_github_inbox_detail_prewarm(pool.clone(), detail_keys_for_inbox_items(&inbox.items));
+    Ok(inbox)
 }
 
 /// Repositories whose pull requests or issues have new activity since the
@@ -916,6 +952,12 @@ pub(crate) fn spawn_github_inbox_poller(pool: SqlitePool) {
                     // Failures are stored on the inbox and shown there.
                     if let Ok(activity) = sync_with(&pool, Utc::now(), run_github_cli).await {
                         spawn_channel_queue_refreshes(pool.clone(), activity);
+                        if let Ok(items) = load_items(&pool).await {
+                            spawn_github_inbox_detail_prewarm(
+                                pool.clone(),
+                                detail_keys_for_inbox_items(&items),
+                            );
+                        }
                     }
                 }
                 Ok(false) => {}

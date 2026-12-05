@@ -15042,6 +15042,41 @@ body.resizing-column * {
   margin-top: 0;
 }
 
+.github-card-meta-slot {
+  min-height: 18px;
+}
+
+.github-inbox-detail-placeholder {
+  min-height: 18px;
+  pointer-events: none;
+}
+
+.github-inbox-placeholder-avatar {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--bg-recessed);
+  border: 1px solid var(--border-subtle);
+}
+
+.github-inbox-placeholder-pill {
+  height: 12px;
+  border-radius: 999px;
+  background: var(--bg-recessed);
+}
+
+.github-inbox-placeholder-pill.short {
+  width: 56px;
+}
+
+.github-inbox-placeholder-pill.medium {
+  width: 76px;
+}
+
+.github-inbox-placeholder-pill.long {
+  width: 96px;
+}
+
 .github-inbox-activity-updated {
   color: var(--ink-muted);
   font-size: var(--type-size-caption);

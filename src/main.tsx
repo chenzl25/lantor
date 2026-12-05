@@ -113,6 +113,19 @@ import { clearWebSignInMarker, isWebSessionExpired, isWebSigningOut, signOutWebA
 import { followVisualViewport } from "./visual-viewport";
 import { ThreadPagePrefetches } from "./thread-page-prefetch";
 import {
+  clearGithubInboxDetails,
+  notifyGithubInboxDetailsUpdated,
+  seedGithubInboxDetails,
+  snapshotGithubInboxDetails,
+  subscribeGithubInboxDetails,
+} from "./github-inbox-details";
+import {
+  clearGithubOverviewCache,
+  restoreGithubOverviews,
+  snapshotGithubOverviews,
+  subscribeGithubOverviewCache,
+} from "./github-overview-cache";
+import {
   appShellVersion, clearResumeSnapshot, isHomeScreenApp, loadResumeSnapshot, rememberRecent, saveResumeSnapshot,
   workspaceForResume,
   type ResumeRecent,
@@ -1640,13 +1653,36 @@ function App() {
       recent,
       view: { activeChannelId, activeThreadId, threadOpen: showThread, homeOpen: showMobileSidebar },
       positions: channelPositionsSnapshot().filter(([channelId]) => recentChannels.has(channelId)),
+      githubDetails: snapshotGithubInboxDetails(),
+      githubOverviews: snapshotGithubOverviews(recentChannels),
     }).catch(() => {});
   };
+  useEffect(() => {
+    if (!data?.github_inbox?.details?.length) return;
+    seedGithubInboxDetails(data.github_inbox.details, {
+      fromResumeCopy: showingResumeCopy && !bootstrappedRef.current,
+    });
+  }, [data?.github_inbox, showingResumeCopy]);
   useEffect(() => {
     if (!data || !bootstrappedRef.current) return;
     const timer = window.setTimeout(() => saveResumeCopyRef.current(), 2_000);
     return () => window.clearTimeout(timer);
   }, [data, activeChannelId, activeThreadId, showThread, showMobileSidebar]);
+  useEffect(() => {
+    let timer: number | undefined;
+    const schedule = () => {
+      if (!bootstrappedRef.current) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => saveResumeCopyRef.current(), 2_000);
+    };
+    const unsubDetails = subscribeGithubInboxDetails(schedule);
+    const unsubOverviews = subscribeGithubOverviewCache(schedule);
+    return () => {
+      window.clearTimeout(timer);
+      unsubDetails();
+      unsubOverviews();
+    };
+  }, []);
   useEffect(() => {
     const saveWhenHidden = () => {
       if (document.visibilityState === "hidden") saveResumeCopyRef.current();
@@ -1663,6 +1699,8 @@ function App() {
   // if it still shows only the copy.
   useEffect(() => subscribeWebSession(() => {
     if (!isWebSessionExpired()) return;
+    clearGithubInboxDetails();
+    clearGithubOverviewCache();
     clearResumeSnapshot().catch(() => {});
     if (!bootstrappedRef.current) {
       setData(null);
@@ -2221,6 +2259,9 @@ function App() {
         const changedScope = changedScopes[event.type];
         if (changedScope && uiStateLoadingScopesRef.current.has(changedScope)) queueUiState([changedScope]);
         if (event.type === "refresh") {
+          if (event.reason === "github_inbox_details_updated") {
+            notifyGithubInboxDetailsUpdated();
+          }
           const scopes = scopesForRefresh(event.reason);
           if (scopes) requestUiState(scopes);
           else requestRefresh(`Failed to recover ${APP_DISPLAY_NAME} state (${event.reason ?? "unknown event"})`);
@@ -2340,6 +2381,9 @@ function App() {
         threadIds: snapshot.recent.threadIds,
       };
       resumeCopyMessageIdsRef.current = new Set(snapshot.data.messages.map((message) => message.id));
+      seedGithubInboxDetails(snapshot.githubDetails, { fromResumeCopy: true });
+      seedGithubInboxDetails(snapshot.data.github_inbox?.details, { fromResumeCopy: true });
+      restoreGithubOverviews(snapshot.githubOverviews);
       setData((current) => current ?? snapshot.data);
       setShowingResumeCopy(true);
       if (!reopenView || !snapshot.view.activeChannelId) return;
@@ -5816,7 +5860,11 @@ function App() {
           !isTauriRuntime() && data.web_access
             ? () => signOutWebAccess(data.web_access?.logout_url, {
               disablePush,
-              clearResumeCache: clearResumeSnapshot,
+              clearResumeCache: () => {
+                clearGithubInboxDetails();
+                clearGithubOverviewCache();
+                return clearResumeSnapshot();
+              },
               clearDrafts: () => clearAllComposerDrafts({ suspendFutureWrites: true }),
             })
             : undefined

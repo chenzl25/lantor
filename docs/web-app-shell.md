@@ -120,8 +120,9 @@ returning to it reloads the page. The app installed on a phone's Home Screen
 (standalone display mode, phone breakpoint, production build) therefore keeps
 a copy of the workspace it showed last in IndexedDB (`src/resume-cache.ts`):
 
-- **What it keeps:** every bootstrap collection, but messages only for the ten
-  channels and ten threads opened most recently (a channel's newest 30
+- **What it keeps:** every bootstrap collection, cached rich GitHub notification
+  details and recently visited channel GitHub overviews, plus messages only for
+  the ten channels and ten threads opened most recently (a channel's newest 30
   top-level messages, a thread's root and newest 50 replies). Unsent messages
   and local file previews are left out. It also keeps the view (channel,
   thread, Home) and those channels' reading positions.

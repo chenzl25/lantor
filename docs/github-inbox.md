@@ -106,6 +106,24 @@ count it; `github_repository_bound` does the same, and a new review or issue
 task also reloads the inbox for its thread link. The panel's actions return the
 stored inbox, so the panel updates without waiting for the event.
 
+Rich PR and issue details (author avatar and repo PR count, review decision and
+approvers, reactions, and recent comment/activity) are cached locally in SQLite
+(`github_inbox_detail_cache` and `github_author_repo_pr_cache`):
+
+- `load_github_inbox` and `load_github_review_queue` inline already-cached
+  details straight from SQLite (no network calls) so opening notifications or a
+  channel's GitHub tab paints rich metadata immediately.
+- Background inbox syncs and channel queue refreshes asynchronously pre-warm
+  the top 20 items and publish `github_inbox_details_updated` when cache rows
+  change.
+- Missing or stale visible rows request `lookup_github_inbox_details` with
+  `staleWhileRevalidate: true` in viewport-prioritized, concurrency-bounded
+  batches: cached entries return at once while stale/missing keys refresh in
+  the background (with per-key in-flight deduplication and failure cooldown).
+- Pressing a channel's **GitHub** tab prefetches `load_github_review_queue` on
+  pointer-down (deduplicated with tab mount), and phone Home Screen apps persist
+  cached details and recent channel overviews inside `lantor-resume-cache`.
+
 `npm run test:github-inbox` checks the panel, and a bound channel's GitHub
 tab, in Chromium, WebKit and an iPhone viewport against a synthetic API;
 `cargo test github::inbox` covers sync, marks, channel counts, background

@@ -46,6 +46,7 @@ import { TaskBoard } from "./TaskBoard";
 
 const GithubPanel = lazy(() => import("./GithubPanel").then((module) => ({ default: module.GithubPanel })));
 const WikiPanel = lazy(() => import("./WikiPanel").then((module) => ({ default: module.WikiPanel })));
+import { prefetchGithubOverview } from "../github-overview-cache";
 import { UnreadBadge } from "./UnreadBadge";
 
 type WritingSuggestionsTextareaAttrs = TextareaHTMLAttributes<HTMLTextAreaElement> & { "writingsuggestions": "false" };
@@ -516,6 +517,9 @@ export function Conversation({
             </button>
             <button
               className={`${activeTab === "github" ? "active" : ""} ${channel?.github_unread_count ? "has-unread" : ""}`}
+              onPointerDown={() => {
+                if (channel?.id) prefetchGithubOverview(channel.id);
+              }}
               onClick={() => setActiveTab("github")}
             >
               <Github size={16} />

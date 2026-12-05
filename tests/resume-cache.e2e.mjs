@@ -32,8 +32,20 @@ const channels = [{ id: channelId, name: "ui-review", kind: "channel", dm_agent_
 const notification = (threadId, repository) => ({ thread_id: String(threadId), repository, subject_type: "PullRequest",
   title: `Pull request ${threadId}`, number: threadId, url: `https://github.com/${repository}/pull/${threadId}`, reason: "review_requested",
   unread: true, updated_at: now, thread_root_id: null, channel_id: null });
+const githubDetail101 = {
+  name_with_owner: "org/repo", number: 101, kind: "pull", state: "open", is_draft: false,
+  author_login: "alice", author_avatar_url: "", author_association: "CONTRIBUTOR",
+  author_pr_count: 14, author_merged_pr_count: 11, review_decision: "APPROVED",
+  approvers: [{ login: "bob", avatar_url: "" }], changes_requested_by: [],
+  reactions: [{ content: "THUMBS_UP", count: 3 }],
+  comments_count: 2, reviews_count: 1,
+  last_comment_at: now, last_comment_author: "bob",
+  last_activity_kind: "approved", last_activity_at: now, last_activity_author: "bob",
+  updated_at: now,
+};
 const githubInbox = { enabled: true, account_login: "octo", synced_at: now, error: null,
-  items: [notification(101, "org/repo"), notification(102, "org/docs"), notification(103, "org/repo")] };
+  items: [notification(101, "org/repo"), notification(102, "org/docs"), notification(103, "org/repo")],
+  details: [githubDetail101] };
 const freshState = () => ({ db_url: "synthetic://resume-cache", web_base_url: null, owner_profile: { display_name: "Dylan", avatar: "D", description: "" },
   channels, messages: [root, ...replies], channel_message_history: [{ channel_id: channelId, before_seq: null, has_more: false }],
   agents: [agent], channel_members: [{ channel_id: channelId, agent_id: agent.id }],
@@ -69,7 +81,12 @@ const api = createServer(async (req, res) => {
   try { for await (const chunk of req) raw += chunk; }
   catch (error) { if (req.aborted && error.code === "ECONNRESET") return; throw error; }
   const args = raw ? JSON.parse(raw) : {};
-  if (url.pathname === "/api/bootstrap" && holdBootstrap) await new Promise(done => { releaseBootstrap = done; });
+  if ((url.pathname === "/api/bootstrap" || url.pathname === "/api/lookup_github_inbox_details") && holdBootstrap) {
+    await new Promise(done => {
+      const prev = releaseBootstrap;
+      releaseBootstrap = () => { prev(); done(); };
+    });
+  }
   let result = { ok: true };
   switch (url.pathname) {
     case "/api/bootstrap": result = state; break;
@@ -81,6 +98,7 @@ const api = createServer(async (req, res) => {
     case "/api/load_ui_state": result = Object.fromEntries(args.scopes.map(scope => [scope, state[scope] ?? []])); break;
     case "/api/replay_ui_events": result = { cursor: 0, replayGap: false, events: [] }; break;
     case "/api/load_github_inbox": case "/api/refresh_github_inbox": result = state.github_inbox; break;
+    case "/api/lookup_github_inbox_details": result = { error: null, items: [githubDetail101] }; break;
     case "/api/check_runtime": result = { runtime: args.runtime, command: args.runtime, available: true, detail: "" }; break;
   }
   res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result));
@@ -96,7 +114,11 @@ const stored = page => page.evaluate(() => new Promise(done => {
   request.onsuccess = () => {
     const database = request.result;
     const get = database.transaction("snapshots").objectStore("snapshots").get("phone");
-    get.onsuccess = () => { database.close(); done(get.result ? { savedAt: get.result.savedAt, version: get.result.version, view: get.result.view, messages: get.result.data.messages.map(m => m.id) } : null); };
+    get.onsuccess = () => { database.close(); done(get.result ? {
+      savedAt: get.result.savedAt, version: get.result.version, view: get.result.view,
+      messages: get.result.data.messages.map(m => m.id),
+      githubDetails: (get.result.githubDetails ?? []).map(d => `${d.name_with_owner}#${d.number}`),
+    } : null); };
   };
 }));
 const editStored = (page, change) => page.evaluate(change => new Promise(done => {
@@ -149,13 +171,15 @@ try {
     await page.locator(".mobile-bottom-nav").waitFor();
     await openThread(page);
 
-    // 1. Hiding the page keeps the open thread, its channel and the view.
+    // 1. Hiding the page keeps the open thread, its channel, the view, and cached GitHub details.
     const copy = await savedOnHide(page);
     assert.deepEqual(copy.view, { activeChannelId: channelId, activeThreadId: root.id, threadOpen: true, homeOpen: false }, `${name}: the view is kept`);
     assert.ok(copy.messages.includes(root.id) && copy.messages.includes(replies.at(-1).id), `${name}: the thread is kept`);
+    assert.ok(copy.githubDetails.includes("org/repo#101"), `${name}: cached GitHub details are persisted in resume snapshot`);
 
     // 2. A reload draws the copy with the thread open before the bootstrap
-    //    answers; the bootstrap then replaces it.
+    //    answers (and GitHub notifications already have rich details on frame 1);
+    //    the bootstrap then replaces it.
     const removed = replies[5];
     state.messages = state.messages.filter(m => m.id !== removed.id);
     holdBootstrap = true;
@@ -163,6 +187,16 @@ try {
     await page.locator(`.thread [data-message-id="${replies.at(-1).id}"]`).waitFor()
       .catch(() => assert.fail(`${name}: the thread is not on screen while the bootstrap is pending`));
     assert.equal(await page.locator(`.thread [data-message-id="${removed.id}"]`).count(), 1, `${name}: the copy is what the phone showed`);
+    // Even while /api/bootstrap is still pending, opening GitHub shows cached rich details immediately.
+    await page.getByRole("button", { name: "Back to channel" }).click();
+    await page.getByRole("navigation", { name: "Primary mobile navigation" }).getByRole("button", { name: /GitHub/ }).click();
+    const ghDialog = page.getByRole("dialog", { name: "GitHub notifications" });
+    await ghDialog.locator('.github-inbox-row[data-thread-id="101"] .github-inbox-author', { hasText: "@alice" }).waitFor();
+    await ghDialog.locator('.github-inbox-row[data-thread-id="101"] .github-inbox-pr-count', { hasText: "14 PRs" }).waitFor();
+    await ghDialog.locator('.github-inbox-row[data-thread-id="101"] .github-inbox-review-badge.approved', { hasText: "1 approved" }).waitFor();
+    await ghDialog.getByRole("button", { name: "Close GitHub notifications" }).click();
+    await page.locator(`.conversation [data-message-id="${root.id}"] .thread-reply-summary`).tap();
+    await page.locator(`.thread [data-message-id="${removed.id}"]`).waitFor();
     holdBootstrap = false; releaseBootstrap();
     await page.locator(`.thread [data-message-id="${removed.id}"]`).waitFor({ state: "detached" })
       .catch(() => assert.fail(`${name}: the bootstrap did not replace the copy`));
