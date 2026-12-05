@@ -136,7 +136,7 @@ function activityTitle(activity: AgentActivity) {
   return (activity.summary || activity.title || phaseLabel(activity.phase || activity.kind)).trim();
 }
 
-function userFacingActivityTitle(activity: AgentActivity) {
+export function userFacingActivityTitle(activity: AgentActivity) {
   const title = activityTitle(activity);
   const lowered = title.toLowerCase();
   if (
@@ -152,7 +152,7 @@ function statusForActivity(activity: AgentActivity) {
   return ACTIVITY_STATUS_LABELS[activity.status] ?? activity.status;
 }
 
-function phaseLabel(phase: string) {
+export function phaseLabel(phase: string) {
   switch (phase) {
     case "thinking":
       return "Thinking";
@@ -177,7 +177,7 @@ function phaseLabel(phase: string) {
   }
 }
 
-function activityCategory(activity: AgentActivity) {
+export function activityCategory(activity: AgentActivity) {
   if (activity.status === "error") return "Error";
   switch (activity.phase || activity.kind) {
     case "thinking":
@@ -228,7 +228,7 @@ function isProviderRetryActivity(activity: AgentActivity | null) {
   return activity?.kind === "run_retry" || activity?.phase === "run_retry";
 }
 
-function activityDetail(activity: AgentActivity) {
+export function activityDetail(activity: AgentActivity) {
   const metadata = activity.metadata ?? {};
   const preferred = [
     metadata.command,
@@ -267,7 +267,7 @@ function compact(value: string, limit: number) {
   return `${normalized.slice(0, Math.max(0, limit - 1)).trim()}...`;
 }
 
-function isUsefulActivity(activity: AgentActivity) {
+export function isUsefulActivity(activity: AgentActivity) {
   const title = activityTitle(activity);
   if (!title || HIDDEN_ACTIVITY_TITLES.has(title)) return false;
   if (activity.kind === "event" && title === "Activity accepted") return false;
@@ -322,7 +322,7 @@ function activityAgentHandle(activity: AgentActivity | null) {
   return activity?.agent_handle?.replace(/^@/, "").trim() || "";
 }
 
-function isTerminalProgressActivity(activity: AgentActivity | null) {
+export function isTerminalProgressActivity(activity: AgentActivity | null) {
   if (!activity) return false;
   const title = activityTitle(activity).toLowerCase();
   if (activity.phase === "runtime") {
@@ -566,7 +566,7 @@ function subscribeClock(listener: () => void) {
   };
 }
 
-function useSecondClock() {
+export function useSecondClock() {
   return useSyncExternalStore(subscribeClock, () => clockNow, () => clockNow);
 }
 

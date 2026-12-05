@@ -274,6 +274,7 @@ export function Sidebar({
         <button
           type="button"
           className={`channel quick-action-row ${needsYouCount ? "has-unread" : ""}`}
+          title="Needs you (⌘J)"
           onClick={openNeedsYou}
         >
           <Hand size={17} />
