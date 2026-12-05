@@ -16394,6 +16394,29 @@ body.resizing-column * {
   max-width: min(380px, 44cqi);
 }
 
+.fleet-island.placement-topbar.has-subtext {
+  flex: 0 0 auto;
+  width: min(340px, 38cqi);
+}
+
+.fleet-island.placement-topbar .fleet-island-bar {
+  min-width: 168px;
+}
+
+.fleet-island.placement-topbar.has-subtext .fleet-island-bar,
+.fleet-island.placement-topbar .fleet-island-pill {
+  width: 100%;
+}
+
+.fleet-island.placement-topbar .fleet-island-copy {
+  flex: 1 1 auto;
+}
+
+.fleet-island.placement-topbar .fleet-elapsed {
+  min-width: 6ch;
+  text-align: right;
+}
+
 .fleet-island + .channel-header-actions {
   margin-left: 0;
 }
@@ -16403,7 +16426,21 @@ body.resizing-column * {
     display: none;
   }
 
-  .fleet-island {
+  .fleet-island,
+  .fleet-island.placement-topbar.has-subtext {
+    width: auto;
+    max-width: 220px;
+  }
+}
+
+@container thread (max-width: 820px) {
+  .fleet-island-sub {
+    display: none;
+  }
+
+  .fleet-island,
+  .fleet-island.placement-topbar.has-subtext {
+    width: auto;
     max-width: 220px;
   }
 }
@@ -16525,6 +16562,14 @@ body.resizing-column * {
 @container conversation (max-width: 640px) {
   .fleet-island.placement-topbar {
     flex-shrink: 0;
+  }
+
+  .fleet-island.placement-topbar .fleet-island-bar {
+    min-width: 0;
+  }
+
+  .fleet-island.placement-topbar .fleet-island-copy {
+    flex: 0 1 auto;
   }
 
   .fleet-island.placement-topbar .fleet-island-copy strong {

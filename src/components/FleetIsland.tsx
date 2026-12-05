@@ -176,7 +176,7 @@ export function FleetIsland({
   return (
     <div
       ref={rootRef}
-      className={`fleet-island is-${tone} placement-${placement} ${expanded ? "is-expanded" : ""} ${surfaceSummary.allOnCurrentSurface ? "is-local-only" : ""}`}
+      className={`fleet-island is-${tone} placement-${placement} ${expanded ? "is-expanded" : ""} ${surfaceSummary.allOnCurrentSurface ? "is-local-only" : ""} ${pillSubtext ? "has-subtext" : ""}`}
       data-fleet-island="true"
       data-fleet-placement={placement}
     >
