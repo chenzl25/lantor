@@ -1,0 +1,488 @@
+// Production App against an isolated synthetic API: verifies the Needs-you
+// Triage Deck (keyboard flow, queue rail, defer, approve/send-back, All Clear,
+// mobile swipe) and the Live Fleet Dynamic Island (hidden when idle, live
+// working popover, direct thread jump, compositor-only dot pulse, mobile dock).
+// Run npm run build first. No live workspace data is read or mutated.
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { mkdir, readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { chromium, webkit } from "playwright";
+
+const captureDir = process.env.LANTOR_CAPTURE_DIR ? resolve(process.env.LANTOR_CAPTURE_DIR) : null;
+const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const minutesAgo = (m) => new Date(Date.now() - m * 60_000).toISOString();
+const hoursAgo = (h) => new Date(Date.now() - h * 3_600_000).toISOString();
+
+const chLantor = id(100);
+const chVllm = id(101);
+const agentTheo = {
+  id: id(201), handle: "Theo", display_name: "Theo", role: "agent", status: "running",
+  runtime: "antigravity", model: "gemini-3", reasoning_effort: "high", service_tier: "",
+  avatar: "dicebear:dylan:Theo", description: "Frontend & mobile performance", launch_command: "",
+  environment_variables: "", working_directory: "", workspace_exists: true,
+  workspace_memory_path: "", workspace_memory_exists: true, workspace_entries: [],
+  details_loaded: true, daily_budget_micros: 0, subscription_status: null,
+};
+const agentNeon = {
+  id: id(202), handle: "Neon", display_name: "Neon", role: "agent", status: "running",
+  runtime: "claude", model: "opus", reasoning_effort: "high", service_tier: "",
+  avatar: "dicebear:dylan:Neon", description: "Runtime & ACP systems", launch_command: "",
+  environment_variables: "", working_directory: "", workspace_exists: true,
+  workspace_memory_path: "", workspace_memory_exists: true, workspace_entries: [],
+  details_loaded: true, daily_budget_micros: 0, subscription_status: null,
+};
+const agentArch = {
+  id: id(203), handle: "arch", display_name: "arch", role: "agent", status: "idle",
+  runtime: "codex", model: "gpt-6-sol", reasoning_effort: "high", service_tier: "",
+  avatar: "dicebear:dylan:arch", description: "Architecture reviewer", launch_command: "",
+  environment_variables: "", working_directory: "", workspace_exists: true,
+  workspace_memory_path: "", workspace_memory_exists: true, workspace_entries: [],
+  details_loaded: true, daily_budget_micros: 0, subscription_status: null,
+};
+
+const msg = (n, extra = {}) => ({
+  id: id(n), seq: n, channel_id: chLantor, thread_root_id: null, sender_agent_id: null,
+  sender_name: "Dylan", sender_role: "owner", body: `Message ${n}`, is_task: false,
+  thread_followed: false, delivery_state: "complete", stream_key: "", task_number: null,
+  task_status: null, attachments: [], artifacts: [], created_at: minutesAgo(20 - n),
+  updated_at: minutesAgo(20 - n), ...extra,
+});
+
+let state;
+let requests = [];
+let cursor = 0;
+const clients = new Set();
+const publish = (event) => {
+  cursor++;
+  for (const client of clients) client.write(`id: ${cursor}\nevent: lantor\ndata: ${JSON.stringify(event)}\n\n`);
+};
+
+function makeState({ idle = false } = {}) {
+  const rootDec = msg(1, { body: "@Theo Ship the Triage Deck + Fleet Island MVP?" });
+  const decMsg = msg(2, {
+    thread_root_id: rootDec.id, sender_agent_id: agentTheo.id, sender_name: "Theo",
+    sender_role: "agent", body: "**Decision needed:** Ready to merge PR #324?",
+  });
+  const rootTask1 = msg(3, {
+    body: "Improve mobile GitHub cache with inline SQLite hydration and SWR",
+    is_task: true, task_number: 42, task_status: "in_review",
+  });
+  const replyTask1 = msg(4, {
+    thread_root_id: rootTask1.id, sender_agent_id: agentTheo.id, sender_name: "Theo",
+    sender_role: "agent",
+    body: "All 554 Rust tests, 257 TypeScript tests, and 10 Playwright scenarios (Chromium + iPhone WebKit) passed. Inline SQLite hydration returns 100 cached details in 4.4ms.",
+    created_at: minutesAgo(6), updated_at: minutesAgo(6),
+  });
+  const rootTask2 = msg(5, {
+    channel_id: chVllm, body: "Audit Rust frontend zero-copy tokenizer path on GB200",
+    is_task: true, task_number: 43, task_status: "in_review",
+  });
+  const replyTask2 = msg(6, {
+    channel_id: chVllm, thread_root_id: rootTask2.id, sender_agent_id: agentNeon.id,
+    sender_name: "Neon", sender_role: "agent",
+    body: "Benchmarked batch tokenization with pinned staging buffers: p99 latency dropped 28% at 64 concurrent requests.",
+    created_at: minutesAgo(4), updated_at: minutesAgo(4),
+  });
+  const rootWorkVllm = msg(7, {
+    channel_id: chVllm, body: "@Neon Verify KV-cache prefix reuse metrics on PR #71599",
+  });
+
+  const agents = idle
+    ? [
+      { ...agentTheo, status: "idle" },
+      { ...agentNeon, status: "idle" },
+      agentArch,
+    ]
+    : [agentTheo, agentNeon, agentArch];
+
+  return {
+    db_url: "synthetic://triage-deck",
+    web_base_url: null,
+    owner_profile: { display_name: "Dylan", avatar: "D", description: "" },
+    channels: [
+      { id: chLantor, name: "lantor-dev", kind: "channel", dm_agent_id: null, description: "Lantor core engineering & UX", unread_count: 1, github_unread_count: 2, github_review_synced_at: null },
+      { id: chVllm, name: "vllm-dev", kind: "channel", dm_agent_id: null, description: "vLLM Rust frontend & inference", unread_count: 0, github_unread_count: 0, github_review_synced_at: null },
+    ],
+    messages: [rootDec, decMsg, rootTask1, replyTask1, rootTask2, replyTask2, rootWorkVllm],
+    channel_message_history: [
+      { channel_id: chLantor, before_seq: null, has_more: false },
+      { channel_id: chVllm, before_seq: null, has_more: false },
+    ],
+    agents,
+    channel_members: [
+      { channel_id: chLantor, agent_id: agentTheo.id },
+      { channel_id: chLantor, agent_id: agentNeon.id },
+      { channel_id: chVllm, agent_id: agentNeon.id },
+    ],
+    tasks: idle ? [] : [
+      {
+        id: id(501), number: 42, message_id: rootTask1.id, channel_id: chLantor, channel_name: "lantor-dev",
+        title: "Improve mobile GitHub cache with inline SQLite hydration & SWR", status: "in_review", version: 1,
+        assignee_id: agentTheo.id, assignee_name: "Theo", created_at: hoursAgo(3), updated_at: minutesAgo(6),
+      },
+      {
+        id: id(502), number: 43, message_id: rootTask2.id, channel_id: chVllm, channel_name: "vllm-dev",
+        title: "Audit Rust frontend zero-copy tokenizer path on GB200", status: "in_review", version: 1,
+        assignee_id: agentNeon.id, assignee_name: "Neon", created_at: hoursAgo(2), updated_at: minutesAgo(4),
+      },
+    ],
+    thread_activities: [
+      { thread_root_id: rootDec.id, channel_id: chLantor, unread_count: 1, reply_count: 2, latest_message_id: decMsg.id, latest_activity_at: minutesAgo(2) },
+      { thread_root_id: rootTask1.id, channel_id: chLantor, unread_count: 1, reply_count: 5, latest_message_id: replyTask1.id, latest_activity_at: minutesAgo(6) },
+      { thread_root_id: rootTask2.id, channel_id: chVllm, unread_count: 0, reply_count: 3, latest_message_id: replyTask2.id, latest_activity_at: minutesAgo(4) },
+    ],
+    saved_messages: [],
+    dismissed_inbox_items: {},
+    read_inbox_items: {},
+    artifacts: idle ? [] : [
+      {
+        id: id(601), channel_id: chLantor, thread_root_id: rootTask1.id, message_id: replyTask1.id,
+        kind: "markdown", title: "Mobile Cache Benchmark Report", summary: "p95 open latency dropped from 620ms to 18ms",
+        content: "# Benchmark\n", metadata: {}, created_at: minutesAgo(6),
+      },
+    ],
+    reminders: [],
+    decisions: idle ? [] : [
+      {
+        id: id(701), message_id: decMsg.id, channel_id: chLantor, channel_name: "lantor-dev",
+        thread_root_id: rootDec.id, task_number: 44, requester_agent_id: agentTheo.id,
+        requester_handle: "Theo", title: "How should we roll out Triage Deck + Fleet Island?",
+        context: "All unit tests and Chromium/WebKit iPhone E2E checks passed. Ready to merge to `main` and rebuild `dist/`.",
+        options: [
+          { id: "merge_deploy", label: "Squash merge and deploy to main", detail: "Merges PR #324 once CI is green, runs npm run build, and reloads desktop + mobile PWA.", recommended: true },
+          { id: "review_pr", label: "Keep PR open for manual diff review", detail: "Leaves main untouched so you can inspect the diff and screenshots first.", recommended: false },
+          { id: "iterate_mobile", label: "Tweak mobile card density before merging", detail: "Stays on the feature branch for another visual polish pass.", recommended: false },
+        ],
+        status: "open", answer_option_id: null, answer_note: "", resolved_at: null, created_at: minutesAgo(2),
+      },
+    ],
+    github_inbox: { enabled: false, account_login: null, synced_at: null, error: null, items: [] },
+    agent_runs: idle ? [] : [
+      { id: id(801), agent_id: agentTheo.id, provider: "antigravity", status: "running", summary: "", started_at: minutesAgo(2), stopped_at: null },
+      { id: id(802), agent_id: agentNeon.id, provider: "claude", status: "running", summary: "", started_at: minutesAgo(1), stopped_at: null },
+    ],
+    agent_work_items: idle ? [] : [
+      {
+        id: id(811), agent_id: agentTheo.id, agent_handle: "Theo", channel_id: chLantor, thread_root_id: rootDec.id,
+        source_message_id: rootDec.id, source_kind: "mention", title: "Verify Triage Deck Playwright E2E",
+        status: "running", priority: 80, task_number: 44, run_id: id(801),
+        created_at: minutesAgo(2), updated_at: minutesAgo(0.2),
+      },
+      {
+        id: id(812), agent_id: agentNeon.id, agent_handle: "Neon", channel_id: chVllm, thread_root_id: rootWorkVllm.id,
+        source_message_id: rootWorkVllm.id, source_kind: "mention", title: "Verify KV-cache prefix reuse metrics",
+        status: "running", priority: 80, task_number: null, run_id: id(802),
+        created_at: minutesAgo(1), updated_at: minutesAgo(0.1),
+      },
+      {
+        id: id(813), agent_id: agentArch.id, agent_handle: "arch", channel_id: chLantor, thread_root_id: null,
+        source_message_id: rootTask1.id, source_kind: "mention", title: "Post-merge architecture audit",
+        status: "queued", priority: 50, task_number: null, run_id: null,
+        created_at: minutesAgo(0.5), updated_at: minutesAgo(0.5),
+      },
+    ],
+    agent_activities: idle ? [] : [
+      {
+        id: id(821), agent_id: agentTheo.id, agent_handle: "Theo", run_id: id(801),
+        kind: "command", phase: "command", status: "active",
+        title: "Running Playwright E2E suite", summary: "", detail: "npm run test:triage-deck",
+        metadata: { run_command_count: 6, run_file_edit_count: 4 }, created_at: minutesAgo(0.2),
+      },
+      {
+        id: id(822), agent_id: agentNeon.id, agent_handle: "Neon", run_id: id(802),
+        kind: "file_edit", phase: "file_edit", status: "active",
+        title: "Updating prefix cache metrics parser", summary: "", detail: "crates/vllm-frontend/src/metrics.rs",
+        metadata: { run_command_count: 3, run_file_edit_count: 2 }, created_at: minutesAgo(0.1),
+      },
+    ],
+    supervisor: { pid: 42, status: "running", updated_at: minutesAgo(0), started_at: hoursAgo(4) },
+    launch_agent: { label: "", plist_path: "", installed: false, loaded: false },
+    ui_event_cursor: 0,
+  };
+}
+
+const api = createServer(async (req, res) => {
+  const url = new URL(req.url, "http://localhost");
+  if (!url.pathname.startsWith("/api/")) {
+    const file = resolve("dist", url.pathname === "/" ? "index.html" : url.pathname.slice(1));
+    if (!file.startsWith(resolve("dist") + "/")) { res.writeHead(404).end(); return; }
+    try {
+      const mime = { html: "text/html", js: "application/javascript", css: "text/css", png: "image/png", woff2: "font/woff2", svg: "image/svg+xml" };
+      res.writeHead(200, { "content-type": mime[file.split(".").pop()] || "application/octet-stream" }).end(await readFile(file));
+    } catch { res.writeHead(404).end(); }
+    return;
+  }
+  if (url.pathname === "/api/events") {
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write(": ready\n\n");
+    clients.add(res);
+    res.on("close", () => clients.delete(res));
+    return;
+  }
+  let raw = "";
+  for await (const chunk of req) raw += chunk;
+  const args = raw ? JSON.parse(raw) : {};
+  requests.push({ path: url.pathname, args });
+  let result = { ok: true };
+  switch (url.pathname) {
+    case "/api/bootstrap":
+      result = { ...state, ui_event_cursor: cursor };
+      break;
+    case "/api/load_channel_previews":
+    case "/api/load_activity_messages":
+    case "/api/search_messages":
+    case "/api/search_channel_wikis":
+    case "/api/load_github_references":
+      result = [];
+      break;
+    case "/api/load_channel_messages":
+      result = { messages: state.messages.filter((m) => m.channel_id === args.channelId && (!args.rootsOnly || !m.thread_root_id)), next_before_seq: null, has_more: false };
+      break;
+    case "/api/load_thread_page":
+      result = { messages: state.messages.filter((m) => m.id === args.threadRootId || m.thread_root_id === args.threadRootId), next_before_seq: null, has_more: false };
+      break;
+    case "/api/load_ui_state":
+      result = Object.fromEntries(args.scopes.map((scope) => [scope, state[scope] ?? []]));
+      break;
+    case "/api/replay_ui_events":
+      result = { cursor, replayGap: false, events: [] };
+      break;
+    case "/api/answer_decision": {
+      const target = state.decisions.find((d) => d.message_id === args.messageId || d.id === args.decisionId);
+      if (target) {
+        target.status = "answered";
+        target.answer_option_id = args.optionId ?? null;
+        target.answer_note = args.note ?? "";
+        target.resolved_at = new Date().toISOString();
+      }
+      result = target ?? { ok: true };
+      publish({ type: "refresh", reason: "decision_resolved" });
+      break;
+    }
+    case "/api/dismiss_decision": {
+      const target = state.decisions.find((d) => d.message_id === args.messageId || d.id === args.decisionId);
+      if (target) target.status = "dismissed";
+      result = target ?? { ok: true };
+      publish({ type: "refresh", reason: "decision_resolved" });
+      break;
+    }
+    case "/api/update_task_status":
+      state.tasks = state.tasks.map((t) => (t.id === args.taskId ? { ...t, status: args.status } : t));
+      publish({ type: "refresh", reason: "task_status_updated" });
+      break;
+  }
+  res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result));
+});
+
+await new Promise((done) => api.listen(0, "127.0.0.1", done));
+const origin = `http://127.0.0.1:${api.address().port}`;
+if (captureDir) await mkdir(captureDir, { recursive: true });
+
+let browser;
+try {
+  // 1. Idle workspace: Fleet Island renders nothing at all.
+  state = makeState({ idle: true });
+  browser = await chromium.launch();
+  {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: "block" });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    await page.goto(origin, { waitUntil: "domcontentloaded" });
+    await page.locator(".conversation").waitFor();
+    assert.equal(await page.locator("[data-fleet-island]").count(), 0, "idle workspace hides Fleet Island");
+    await context.close();
+  }
+  await browser.close();
+  browser = null;
+
+  // 2. Desktop full flow across Chromium & WebKit (+ showcase screenshots on Chromium).
+  for (const [name, engine] of Object.entries({ chromium, webkit })) {
+    state = makeState({ idle: false });
+    requests = [];
+    browser = await engine.launch();
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      deviceScaleFactor: name === "chromium" && captureDir ? 2 : 1,
+      serviceWorkers: "block",
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+
+    await page.goto(origin, { waitUntil: "domcontentloaded" });
+    const island = page.locator("[data-fleet-island]");
+    await island.waitFor();
+    assert.ok(await island.locator(".fleet-island-pill").textContent().then((t) => t.includes("2 working")), `${name}: pill shows working count`);
+    assert.equal(await island.locator(".fleet-island-needs-chip").textContent(), "3", `${name}: inline needs chip shows 3`);
+
+    // Verify compositor-only animation on the live dot.
+    const dotAnims = await page.evaluate(() => document.getAnimations()
+      .filter((a) => a.playState === "running")
+      .map((a) => [...new Set(a.effect.getKeyframes().flatMap((f) => Object.keys(f)
+        .filter((k) => !["offset", "computedOffset", "easing", "composite"].includes(k))))]));
+    const offMainThread = new Set(["opacity", "transform"]);
+    assert.deepEqual(dotAnims.filter((props) => props.some((p) => !offMainThread.has(p))), [], `${name}: Fleet dot only animates opacity/transform`);
+
+    // Expand Fleet Island popover.
+    await island.locator(".fleet-island-pill").click();
+    const popover = page.getByRole("region", { name: "Agent fleet" });
+    await popover.waitFor();
+    assert.equal(await popover.locator(".fleet-entry-row.is-working").count(), 2, `${name}: shows both working agents`);
+    assert.equal(await popover.locator(".fleet-entry-row.is-queued").count(), 1, `${name}: shows queued agent`);
+
+    if (name === "chromium" && captureDir) {
+      await page.screenshot({ path: join(captureDir, "01-desktop-fleet-island.png") });
+    }
+
+    // Escape closes ONLY the Fleet popover.
+    await page.keyboard.press("Escape");
+    await popover.waitFor({ state: "detached" });
+
+    // Re-expand and jump directly to @Neon's #vllm-dev thread.
+    await island.locator(".fleet-island-pill").click();
+    await popover.waitFor();
+    await popover.locator(".fleet-entry-main").filter({ hasText: "@Neon" }).click();
+    await popover.waitFor({ state: "detached" });
+    await page.locator(".conversation .channel-title h1", { hasText: "vllm-dev" }).waitFor();
+    await page.locator(".thread").waitFor();
+
+    // Open Triage Deck with Mod+J.
+    const mod = process.platform === "darwin" ? "Meta" : "Control";
+    await page.keyboard.press(`${mod}+j`);
+    const dialog = page.getByRole("dialog", { name: "Needs you", exact: true });
+    await dialog.waitFor();
+    assert.equal(await dialog.locator(".triage-deck-counter").textContent(), "1 / 3", `${name}: starts on card 1 / 3`);
+    assert.equal(await dialog.locator(".triage-queue-row").count(), 3, `${name}: queue rail lists all 3 items`);
+    assert.equal(await island.count(), 0, `${name}: Fleet Island hides while Triage Deck modal is open`);
+
+    if (name === "chromium" && captureDir) {
+      await page.screenshot({ path: join(captureDir, "02-desktop-triage-deck-light.png") });
+    }
+
+    // Navigate with J / K, inspect review card with 3-second context slice, capture Dark screenshot.
+    await page.keyboard.press("j");
+    assert.equal(await dialog.locator(".triage-deck-counter").textContent(), "2 / 3", `${name}: J moves to card 2 / 3`);
+    await dialog.locator(".triage-context-slice", { hasText: "554 Rust tests" }).waitFor();
+
+    if (name === "chromium" && captureDir) {
+      await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+      await page.waitForTimeout(80);
+      await page.screenshot({ path: join(captureDir, "03-desktop-triage-deck-dark.png") });
+      await page.evaluate(() => document.documentElement.removeAttribute("data-theme"));
+    }
+
+    // Defer card 2 to back with S, then jump back to card 1 with K / queue click.
+    await page.keyboard.press("s");
+    await dialog.locator(".triage-task-title", { hasText: "Audit Rust frontend" }).waitFor();
+    await dialog.locator(".triage-queue-select").first().click();
+    assert.equal(await dialog.locator(".triage-deck-counter").textContent(), "1 / 3");
+
+    // Keyboard answer decision: press 1 to pick option 1, Enter to submit.
+    await page.keyboard.press("1");
+    await dialog.locator(".decision-option.selected").waitFor();
+    await page.keyboard.press("Enter");
+    await dialog.locator(".triage-deck-counter", { hasText: "1 / 2" }).waitFor();
+    assert.ok(requests.some((r) => r.path === "/api/answer_decision" && r.args.optionId === "merge_deploy"), `${name}: keyboard 1+Enter answered decision`);
+
+    // Keyboard approve first review task with D, and Send back on the second review task.
+    await page.keyboard.press("d");
+    await dialog.locator(".triage-deck-counter", { hasText: "1 / 1" }).waitFor();
+    await dialog.getByRole("button", { name: "Send back" }).click();
+
+    // Zero-inbox All Clear state with running agents strip!
+    await dialog.locator(".triage-all-clear").waitFor();
+    await dialog.locator(".triage-all-clear-chip", { hasText: "@Theo" }).waitFor();
+    assert.ok(requests.some((r) => r.path === "/api/update_task_status" && r.args.status === "done"), `${name}: D marked review done`);
+    assert.ok(requests.some((r) => r.path === "/api/update_task_status" && r.args.status === "in_progress"), `${name}: Send back reopened task`);
+
+    // Close via Escape and ensure no page errors.
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(errors, [], `${name}: no page errors`);
+    await browser.close();
+    browser = null;
+    console.log(`ok - ${name} desktop`);
+  }
+
+  // 3. Mobile WebKit iPhone (393x852): Fleet Island above bottom nav + Triage Deck swipe + screenshots.
+  state = makeState({ idle: false });
+  requests = [];
+  browser = await webkit.launch();
+  {
+    const context = await browser.newContext({
+      viewport: { width: 393, height: 852 },
+      deviceScaleFactor: captureDir ? 2 : 1,
+      isMobile: true,
+      hasTouch: true,
+      serviceWorkers: "block",
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(origin, { waitUntil: "domcontentloaded" });
+
+    const island = page.locator("[data-fleet-island].on-mobile-home");
+    await island.waitFor();
+    // Verify zero backdrop-filter blur and stays cleanly above mobile-bottom-nav.
+    const geometry = await page.evaluate(() => {
+      const bar = document.querySelector(".mobile-bottom-nav").getBoundingClientRect();
+      const pill = document.querySelector(".fleet-island-bar").getBoundingClientRect();
+      const blur = getComputedStyle(document.querySelector(".fleet-island-bar")).backdropFilter;
+      return { aboveBar: pill.bottom <= bar.top + 1, fitsWidth: pill.right <= window.innerWidth && pill.left >= 0, blur };
+    });
+    assert.equal(geometry.aboveBar, true, `iphone: Fleet Island sits above bottom nav (${JSON.stringify(geometry)})`);
+    assert.equal(geometry.fitsWidth, true, `iphone: Fleet Island fits viewport width (${JSON.stringify(geometry)})`);
+    assert.equal(geometry.blur, "none", "iphone: Fleet Island has no backdrop blur");
+
+    await island.locator(".fleet-island-pill").tap();
+    const popover = page.getByRole("region", { name: "Agent fleet" });
+    await popover.waitFor();
+
+    if (captureDir) {
+      await page.waitForTimeout(200);
+      await page.screenshot({ path: join(captureDir, "04-iphone-fleet-island.png") });
+    }
+
+    // Open Triage Deck from the popover button.
+    await popover.locator(".fleet-island-triage-btn").tap();
+    const dialog = page.getByRole("dialog", { name: "Needs you", exact: true });
+    await dialog.waitFor();
+    assert.equal(await dialog.locator(".triage-deck-counter").textContent(), "1 / 3");
+
+    if (captureDir) {
+      await page.screenshot({ path: join(captureDir, "05-iphone-triage-deck.png") });
+    }
+
+    // Horizontal swipe left defers card 1 to the back of the deck.
+    await page.evaluate(() => {
+      const card = document.querySelector(".triage-card");
+      const fire = (type, x) => {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "touches", { value: type === "touchend" ? [] : [{ clientX: x, clientY: 320 }] });
+        card.dispatchEvent(event);
+      };
+      fire("touchstart", 300);
+      fire("touchmove", 220);
+      fire("touchmove", 150);
+      fire("touchend", 150);
+    });
+    await dialog.locator(".triage-task-title", { hasText: "Improve mobile GitHub cache" }).waitFor();
+
+    // Switch to List mode and back to Deck mode.
+    await dialog.getByRole("button", { name: "List", exact: true }).tap();
+    await dialog.getByRole("region", { name: "Decisions" }).waitFor();
+    await dialog.getByRole("button", { name: "Deck", exact: true }).tap();
+    await dialog.locator(".triage-card").waitFor();
+
+    assert.deepEqual(errors, [], "webkit iphone: no page errors");
+    await browser.close();
+    browser = null;
+    console.log("ok - webkit iphone");
+  }
+} finally {
+  await browser?.close();
+  await new Promise((done) => { api.closeAllConnections?.(); api.close(done); });
+}

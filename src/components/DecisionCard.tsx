@@ -1,6 +1,7 @@
 import { Check, CheckCircle2, ChevronDown, Hand, MessageSquareText, Star, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { decisionStatusLabel, useDecisionActions } from "../decisions";
+import { isDomImeComposing, isEditableTarget } from "../input-utils";
 import type { Decision } from "../types";
 import { formatTime } from "../ui-utils";
 import { MessageMarkdown } from "./MessageMarkdown";
@@ -9,6 +10,10 @@ type DecisionCardProps = {
   decision: Decision;
   /** Needs-you list rendering: the list row already shows requester and place. */
   compact?: boolean;
+  /** Enables Triage Deck keyboard shortcuts (1-6 pick option, Enter submit, N note). */
+  keyboardActive?: boolean;
+  /** Notifies the host (for example Triage Deck) once the decision is answered or dismissed. */
+  onResolved?: () => void;
 };
 
 /** Short key shown on each option: single-letter ids as-is, otherwise A, B, C… by position. */
@@ -21,7 +26,7 @@ function errorText(err: unknown) {
   return typeof err === "string" ? err : "Couldn’t send your answer";
 }
 
-export function DecisionCard({ decision, compact = false }: DecisionCardProps) {
+export function DecisionCard({ decision, compact = false, keyboardActive = false, onResolved }: DecisionCardProps) {
   const actions = useDecisionActions();
   const [selected, setSelected] = useState<string | null>(null);
   const [noteOpen, setNoteOpen] = useState(false);
@@ -29,6 +34,8 @@ export function DecisionCard({ decision, compact = false }: DecisionCardProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const noteRef = useRef<HTMLTextAreaElement | null>(null);
   const open = decision.status === "open" && actions !== null;
   // Resolved cards stay short in the conversation: the chosen option (or just
   // the title) plus the note. The full question is one click away.
@@ -42,6 +49,13 @@ export function DecisionCard({ decision, compact = false }: DecisionCardProps) {
   const selectedOption = selectedIndex >= 0 ? decision.options[selectedIndex] : null;
   const canSend = open && !busy && (selectedOption !== null || note.trim().length > 0);
 
+  useEffect(() => {
+    setSelected(null);
+    setNoteOpen(false);
+    setNote("");
+    setError(null);
+  }, [decision.id]);
+
   async function run(action: () => Promise<void>) {
     setBusy(true);
     setError(null);
@@ -50,6 +64,7 @@ export function DecisionCard({ decision, compact = false }: DecisionCardProps) {
       setSelected(null);
       setNoteOpen(false);
       setNote("");
+      onResolved?.();
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -67,9 +82,58 @@ export function DecisionCard({ decision, compact = false }: DecisionCardProps) {
     void run(() => actions.dismiss(decision));
   }
 
+  useEffect(() => {
+    if (!keyboardActive || !open) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented || isDomImeComposing(event)) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key === "Escape" && composing) {
+        event.preventDefault();
+        event.stopPropagation();
+        setSelected(null);
+        setNoteOpen(false);
+        setNote("");
+        setError(null);
+        return;
+      }
+      if (isEditableTarget(event.target)) return;
+      if (/^[1-6]$/.test(event.key)) {
+        const optionIndex = Number(event.key) - 1;
+        const option = decision.options[optionIndex];
+        if (!option || busy) return;
+        event.preventDefault();
+        const next = selected === option.id ? null : option.id;
+        setSelected(next);
+        if (next !== null) {
+          cardRef.current?.querySelectorAll<HTMLButtonElement>(".decision-option")[optionIndex]?.focus();
+        }
+        return;
+      }
+      if (event.key.toLowerCase() === "n" && !busy) {
+        event.preventDefault();
+        setNoteOpen(true);
+        window.requestAnimationFrame(() => noteRef.current?.focus());
+        return;
+      }
+      if (event.key === "Enter" && !event.shiftKey && canSend) {
+        const target = event.target as HTMLElement | null;
+        const onOtherControl = Boolean(
+          target?.closest("button, a, [role='button'], [role='menuitem'], summary")
+          && !target.closest(".decision-option"),
+        );
+        if (onOtherControl) return;
+        event.preventDefault();
+        event.stopPropagation();
+        send();
+      }
+    }
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [keyboardActive, open, composing, busy, canSend, decision.options, selected, selectedOption, note]);
+
   const statusClass = `decision-card status-${decision.status}${compact ? " compact" : ""}`;
   return (
-    <div className={statusClass} role="group" aria-label={`Decision: ${decision.title}`}>
+    <div ref={cardRef} className={statusClass} role="group" aria-label={`Decision: ${decision.title}`}>
       <div className="decision-card-head">
         <span className="decision-card-kicker">
           {decision.status === "open" ? <Hand size={14} /> : <CheckCircle2 size={14} />}
@@ -104,8 +168,8 @@ export function DecisionCard({ decision, compact = false }: DecisionCardProps) {
               disabled={!open || busy}
               onClick={() => setSelected(isSelected ? null : option.id)}
             >
-              <span className="decision-option-key" aria-hidden="true">
-                {chosen || isSelected ? <Check size={14} /> : decisionOptionKey(option.id, index)}
+              <span className="decision-option-key" aria-hidden="true" title={keyboardActive ? `Press ${index + 1}` : undefined}>
+                {chosen || isSelected ? <Check size={14} /> : keyboardActive ? String(index + 1) : decisionOptionKey(option.id, index)}
               </span>
               <span className="decision-option-text">
                 <strong>
@@ -135,6 +199,7 @@ export function DecisionCard({ decision, compact = false }: DecisionCardProps) {
         <div className="decision-card-actions">
           {composing && (
             <textarea
+              ref={noteRef}
               className="decision-note"
               value={note}
               placeholder={selectedOption ? "Add a note (optional)" : "Write your answer"}

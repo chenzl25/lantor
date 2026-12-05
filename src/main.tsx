@@ -79,6 +79,8 @@ import { OwnerProfileModal, ownerProfileToForm, type OwnerProfileForm } from "./
 import { DEFAULT_WATCHED_APPS } from "./components/AgentTools";
 import { SavedMessagesModal } from "./components/SavedMessagesModal";
 import { NeedsYouModal } from "./components/NeedsYouModal";
+import { FleetIsland } from "./components/FleetIsland";
+import { deriveFleetSnapshot, type FleetEntry } from "./fleet-status";
 
 const AgentDetailDrawer = lazy(() =>
   import("./components/AgentDetailDrawer").then((module) => ({ default: module.AgentDetailDrawer })),
@@ -2941,6 +2943,13 @@ function App() {
         return;
       }
 
+      if (modifier && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "j") {
+        event.preventDefault();
+        if (showNeedsYouModal) closeAppModal("needs", () => dismissAppModal("needs"));
+        else openNeedsYouModal();
+        return;
+      }
+
       // Cmd+F finds in the open thread; without one the browser keeps its own find.
       if (modifier && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f") {
         const surface = appSurfaceStateRef.current;
@@ -3624,6 +3633,17 @@ function App() {
     () => deriveNeedsYou(data?.decisions, data?.tasks ?? [], data?.thread_activities ?? [], Date.now()),
     // Opening the view re-derives idle ages against the current clock.
     [data?.decisions, data?.tasks, data?.thread_activities, showNeedsYouModal],
+  );
+  const fleet = useMemo(
+    () => deriveFleetSnapshot({
+      agents: data?.agents ?? [],
+      runs: data?.agent_runs ?? [],
+      workItems: data?.agent_work_items ?? [],
+      activities: data?.agent_activities ?? [],
+      channels: data?.channels ?? [],
+      needsYou,
+    }),
+    [data?.agents, data?.agent_runs, data?.agent_work_items, data?.agent_activities, data?.channels, needsYou],
   );
   const hasData = Boolean(data);
   useEffect(() => {
@@ -5281,6 +5301,26 @@ function App() {
     return result;
   }
 
+  function openFleetEntry(entry: FleetEntry) {
+    if (entry.channelId) {
+      dispatchNavigation({ type: "hideHome" });
+      selectChannel(entry.channelId);
+      dispatchNavigation({ type: "switchTab", tab: "chat" });
+      if (entry.threadRootId) {
+        revealThread(entry.threadRootId, entry.channelId);
+      }
+      if (entry.workItem?.source_message_id) {
+        void loadReferencedMessage(entry.workItem.source_message_id)
+          .then(() => setFocusedMessageId(entry.workItem?.source_message_id ?? null))
+          .catch(() => {});
+      }
+      return;
+    }
+    const fromHome = isMobileHomeOpen();
+    dispatchNavigation({ type: "hideHome" });
+    dispatchNavigation({ type: "openAgent", agentId: entry.agent.id, fromHome });
+  }
+
   async function openWorkItem(item: AgentWorkItem, focusedMessageIdOverride?: string | null) {
     if (item.channel_id) dispatchNavigation({ type: "goToChannel", channelId: item.channel_id });
     if (item.thread_root_id) {
@@ -5906,9 +5946,15 @@ function App() {
           mobileNavigation={mobileBottomNavigation}
           needsYou={needsYou}
           agents={data.agents}
+          messages={data.messages}
+          threadActivities={data.thread_activities}
+          artifacts={data.artifacts}
+          fleet={fleet}
           onOpenDecision={openDecision}
           onOpenTask={openNeedsYouTask}
           onMarkTaskDone={(task) => updateTaskStatus(task, "done")}
+          onReopenTask={(task) => updateTaskStatus(task, "in_progress")}
+          onOpenFleetEntry={openFleetEntry}
           onClose={() => closeAppModal("needs", () => dismissAppModal("needs"))}
         />
       )}
@@ -6124,6 +6170,31 @@ function App() {
           antigravitySlashCommands={antigravityCapabilities?.commands ?? []}
         />
       )}
+
+      <FleetIsland
+        fleet={fleet}
+        needsYou={needsYou}
+        mobileHomeOpen={showMobileSidebar}
+        hidden={Boolean(
+          activeAppModal
+          || showCreateChannelModal
+          || showCreateAgentModal
+          || showChannelSettingsModal
+          || showChannelAgentsModal
+          || showOwnerProfileModal
+          || showSettingsModal
+          || artifactViewer
+          || editingAgentId
+          || mobileComposerFocused,
+        )}
+        onOpenEntry={openFleetEntry}
+        onOpenAgent={(agent) => {
+          const fromHome = isMobileHomeOpen();
+          dispatchNavigation({ type: "hideHome" });
+          dispatchNavigation({ type: "openAgent", agentId: agent.id, fromHome });
+        }}
+        onOpenNeedsYou={openNeedsYouModal}
+      />
 
       {!activeAppModal && mobileBottomNavigation}
 

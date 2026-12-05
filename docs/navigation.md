@@ -25,7 +25,11 @@ Mod+] all walk the same list.
 
 - Opening a thread, switching channel or tab, opening an agent or a panel
   pushes an entry. Switching channel can also reopen that channel's thread;
-  that stays one entry.
+  that stays one entry. `Mod+J` toggles **Needs you** (the Triage Deck).
+- A floating **Fleet Island** pill appears when agents are actively working,
+  queued, errored, or waiting on a decision/review (hidden when everything is
+  idle or a dialog/mobile keyboard is open). Expanding it jumps straight to any
+  working agent's channel/thread or opens the Triage Deck.
 - Closing a thread replaces the current entry.
 - Closing a panel or the agent panel (Close or Escape) goes back one entry,
   so Forward reopens it.
