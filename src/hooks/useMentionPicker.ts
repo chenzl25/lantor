@@ -26,6 +26,7 @@ export function useMentionPicker({ agents, channels = [], value, setValue, texta
   const [mentionState, setMentionState] = useState<TokenMentionState | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const mentionPickerRef = useRef<HTMLDivElement>(null);
+  const pendingCursorRef = useRef<number | null>(null);
   const mentionCandidates = useMemo<MentionPickerCandidate[]>(() => {
     if (!mentionState) return [];
     if (mentionState.kind === "channel") {
@@ -57,6 +58,16 @@ export function useMentionPicker({ agents, channels = [], value, setValue, texta
       picker.scrollTop += bottom - visibleBottom;
     }
   }, [mentionIndex, mentionState]);
+
+  useLayoutEffect(() => {
+    const cursor = pendingCursorRef.current;
+    if (cursor === null) return;
+    pendingCursorRef.current = null;
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    if (document.activeElement !== textarea) textarea.focus();
+    textarea.setSelectionRange(cursor, cursor);
+  }, [textareaRef, value]);
 
   function focusComposer(cursor?: number) {
     window.requestAnimationFrame(() => {
@@ -95,9 +106,17 @@ export function useMentionPicker({ agents, channels = [], value, setValue, texta
     const { nextText, nextCursor } = candidate.kind === "agent"
       ? insertAgentMention(value, mentionState, candidate.agent.handle)
       : insertChannelMention(value, mentionState, candidate.channel.name);
+    pendingCursorRef.current = nextCursor;
     setValue(nextText);
     closeMentionPicker();
-    focusComposer(nextCursor);
+    if (nextText === value) {
+      pendingCursorRef.current = null;
+      const textarea = textareaRef.current;
+      if (textarea) {
+        if (document.activeElement !== textarea) textarea.focus();
+        textarea.setSelectionRange(nextCursor, nextCursor);
+      }
+    }
   }
 
   function handleMentionKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {

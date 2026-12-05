@@ -7877,12 +7877,12 @@ body.resizing-column * {
 
 .mention-picker {
   display: grid;
-  gap: 6px;
-  max-height: min(20rem, calc(var(--visual-viewport-height, 100dvh) * 0.4));
+  gap: 2px;
+  max-height: min(26rem, calc(var(--visual-viewport-height, 100dvh) * 0.5));
   overflow-y: auto;
   overscroll-behavior-y: contain;
   margin-bottom: 8px;
-  padding: 8px;
+  padding: 6px;
   border: 1px solid rgba(10, 132, 255, 0.16);
   border-radius: 14px;
   background: rgba(255, 255, 255, 0.96);
@@ -7891,11 +7891,11 @@ body.resizing-column * {
 
 .mention-picker button {
   display: grid;
-  grid-template-columns: 30px minmax(0, 1fr);
-  gap: 10px;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 9px;
   align-items: center;
-  padding: 8px 10px;
-  border-radius: 11px;
+  padding: 6px 9px;
+  border-radius: 9px;
   background: transparent;
   color: var(--ink);
   text-align: left;
@@ -7907,17 +7907,29 @@ body.resizing-column * {
 }
 
 .mention-picker .agent-avatar {
-  align-self: start;
-  margin-top: 1px;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  font-size: var(--type-size-meta);
+  --avatar-pixel-inset: 4px;
+  align-self: center;
+  margin-top: 0;
+}
+
+.mention-picker .agent-avatar::after {
+  right: 0;
+  bottom: 0;
+  width: 7px;
+  height: 7px;
 }
 
 .mention-picker-channel-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
   background: rgba(10, 132, 255, 0.1);
   color: #0a84ff;
 }
@@ -7926,50 +7938,57 @@ body.resizing-column * {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
   background: var(--accent-soft);
   color: var(--accent-soft-ink);
   font-family: var(--font-mono);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: var(--type-weight-semibold);
   flex-shrink: 0;
 }
 
 .mention-picker-copy {
-  display: grid;
+  display: flex;
+  align-items: baseline;
   min-width: 0;
-  gap: 2px;
+  gap: 6px;
 }
 
 .mention-picker-copy strong {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   color: var(--ink);
   font-size: var(--type-size-body);
   font-weight: var(--type-weight-semibold);
-  line-height: 17px;
+  line-height: 18px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .mention-picker-copy small {
+  flex: 0 0 auto;
+  max-width: 45%;
   overflow: hidden;
   color: var(--muted);
   font-size: var(--type-size-caption);
   font-weight: var(--type-weight-semibold);
-  line-height: 14px;
+  line-height: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .mention-picker-copy em {
-  display: block;
+  display: inline-block;
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
-  color: #667085;
+  color: var(--ink-muted);
   font-size: var(--type-size-caption);
   font-style: normal;
-  line-height: 1.35;
+  line-height: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -13192,6 +13211,7 @@ body.resizing-column * {
   .composer .mention-picker,
   .reply-composer .mention-picker {
     grid-area: picker;
+    max-height: min(20rem, calc(var(--visual-viewport-height, 100dvh) * 0.42));
     margin-bottom: 0;
   }
 
