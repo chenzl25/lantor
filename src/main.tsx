@@ -5184,6 +5184,32 @@ function App() {
     }
   }
 
+  /** Sends a memory distillation prompt to the agent's DM while keeping AgentDetailDrawer open. */
+  async function distillAgentMemory(agent: Agent, body: string) {
+    let channelId: string;
+    try {
+      channelId = await apiInvoke("open_dm_with_agent", { agentId: agent.id });
+      await reloadUiState(["channels", "channel_members"]);
+    } catch (err) {
+      const message = errorMessage(err, "Couldn’t open agent DM");
+      setAppError(message);
+      throw err;
+    }
+    const optimisticId = addOptimisticOwnerMessage(channelId, null, body, false);
+    try {
+      const persistedMessage = await sendMessage(
+        { messageId: optimisticId, channelId, threadRootId: null, body, asTask: false },
+        [],
+      );
+      settleOptimisticMessage(optimisticId, persistedMessage);
+    } catch (err) {
+      removeOptimisticMessage(optimisticId);
+      const message = errorMessage(err, "Distillation request not sent");
+      setAppError(message);
+      throw err;
+    }
+  }
+
   /** Opens the agent's DM and sends the owner's request there. */
   async function sendOwnerMessageToAgent(agentId: string, body: string) {
     let channelId: string;
@@ -6143,6 +6169,7 @@ function App() {
             activeRun={selectedAgentRun}
             phase={selectedAgentPhase}
             activities={selectedAgentActivities}
+            runs={data.agent_runs}
             performance={selectedAgentPerformance}
             workItems={selectedAgentWorkItems}
             reminders={data.reminders}
@@ -6155,6 +6182,7 @@ function App() {
             }}
             onRestart={restartAgent}
             onResetSession={resetAgentSession}
+            onDistillMemory={distillAgentMemory}
             watchedApps={data.owner_profile.watched_apps ?? DEFAULT_WATCHED_APPS}
             onSaveWatchedApps={async (apps) => {
               await mutate("update_watched_apps", { apps });

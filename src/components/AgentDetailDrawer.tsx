@@ -1,7 +1,8 @@
-import { ArrowLeft, ArrowRight, Pencil, RotateCcw, Trash2, X } from "lucide-react";
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { ArrowLeft, ArrowRight, Check, FileText, Pencil, RotateCcw, Sparkles, Trash2, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { apiInvoke } from "../apiClient";
 import { APP_DISPLAY_NAME } from "../branding";
+import { buildDistillPrompt, deriveContextXray, MEMORY_SNAPSHOT_CHAR_LIMIT } from "../distill-reset";
 import {
   Agent,
   AgentActivity,
@@ -65,6 +66,7 @@ const LATEST_ACTIVITY_RUN_COLLAPSED_STEP_COUNT = 5;
 type AgentDetailDrawerProps = {
   agent: Agent;
   activeRun: AgentRun | null;
+  runs?: AgentRun[];
   phase: AgentPhase | null;
   activities: AgentActivity[];
   performance: AgentPerformance;
@@ -77,6 +79,7 @@ type AgentDetailDrawerProps = {
   onEdit: (agent: Agent) => void;
   onRestart: (agent: Agent) => void;
   onResetSession: (agent: Agent) => void;
+  onDistillMemory?: (agent: Agent, prompt: string) => Promise<void>;
   antigravityCapabilities?: AntigravityCapabilities | null;
   onQuickUpdateAntigravity?: (
     agent: Agent,
@@ -516,6 +519,7 @@ function isMarkdownWorkspaceFile(file: AgentWorkspaceFile) {
 export function AgentDetailDrawer({
   agent,
   activeRun,
+  runs = [],
   phase,
   activities,
   performance,
@@ -528,6 +532,7 @@ export function AgentDetailDrawer({
   onEdit,
   onRestart,
   onResetSession,
+  onDistillMemory,
   antigravityCapabilities,
   onQuickUpdateAntigravity,
   watchedApps,
@@ -546,6 +551,16 @@ export function AgentDetailDrawer({
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [quickSaving, setQuickSaving] = useState(false);
   const [activeDetailTab, setActiveDetailTab] = useState<AgentDetailTab>("activity");
+  const [distillOpen, setDistillOpen] = useState(false);
+  const [distillUpdateMemory, setDistillUpdateMemory] = useState(true);
+  const [distillWikiChannel, setDistillWikiChannel] = useState("");
+  const [distillFocus, setDistillFocus] = useState("");
+  const [distillBusy, setDistillBusy] = useState(false);
+  const [distillSent, setDistillSent] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [memoryLoading, setMemoryLoading] = useState(false);
+  const [memoryText, setMemoryText] = useState<string | null>(null);
+  const [memoryLoadError, setMemoryLoadError] = useState<string | null>(null);
   const activityRunRefs = useRef(new Map<string, HTMLElement>());
   const contextTokens = useAgentContextTokens(agent.id);
   const deleteDisabled = Boolean(activeRun);
@@ -580,7 +595,64 @@ export function AgentDetailDrawer({
     setWorkspaceLoadingPath(null);
     setWorkspacePreview(null);
     setWorkspaceError(null);
+    setDistillOpen(false);
+    setDistillUpdateMemory(true);
+    setDistillWikiChannel("");
+    setDistillFocus("");
+    setDistillSent(false);
+    setMemoryOpen(false);
+    setMemoryText(null);
+    setMemoryLoadError(null);
   }, [agent.id]);
+
+  const contextXray = useMemo(
+    () => deriveContextXray({
+      agent,
+      contextTokens,
+      runs,
+      activities,
+      workItems,
+      channels,
+      memoryContent: memoryText,
+    }),
+    [agent, contextTokens, runs, activities, workItems, channels, memoryText],
+  );
+  const normalChannels = useMemo(
+    () => channels.filter((channel) => channel.kind !== "dm"),
+    [channels],
+  );
+
+  async function toggleMemoryPreview() {
+    const next = !memoryOpen;
+    setMemoryOpen(next);
+    if (!next || memoryText !== null || memoryLoading) return;
+    setMemoryLoading(true);
+    setMemoryLoadError(null);
+    try {
+      const file = await apiInvoke("agent_workspace_read_file", { agentId: agent.id, path: "MEMORY.md" });
+      setMemoryText(file.content);
+    } catch (err) {
+      setMemoryLoadError(err instanceof Error ? err.message : "Couldn’t read MEMORY.md");
+    } finally {
+      setMemoryLoading(false);
+    }
+  }
+
+  async function handleRunDistill() {
+    if (!onDistillMemory || distillBusy) return;
+    const prompt = buildDistillPrompt({
+      updateMemory: distillUpdateMemory,
+      channelWikiName: distillWikiChannel || null,
+      focusNote: distillFocus,
+    });
+    setDistillBusy(true);
+    try {
+      await onDistillMemory(agent, prompt);
+      setDistillSent(true);
+    } finally {
+      setDistillBusy(false);
+    }
+  }
 
   useEffect(() => {
     setWorkspaceNodes((current) => ({ ...current, "": agent.workspace_entries ?? [] }));
@@ -884,6 +956,186 @@ export function AgentDetailDrawer({
             <code>{agent.description || "No description"}</code>
           </div>
         </section>
+        {(isCodex || isClaude || isAntigravity) && (
+          <section className="detail-section context-xray-section" aria-label="Context and Memory X-Ray">
+            <div className="detail-section-head">
+              <h4>Context &amp; Memory X-Ray</h4>
+              <span className="context-xray-pct" data-tone={contextXray.tone}>
+                {contextXray.contextTokens > 0
+                  ? `${contextXray.fillPercent}% of ${formatTokenCount(contextXray.capTokens)}${contextXray.hasExplicitCap ? " cap" : " guide"}`
+                  : "Fresh session"}
+              </span>
+            </div>
+
+            <div
+              className="context-xray-meter"
+              role="progressbar"
+              aria-label="Context usage"
+              aria-valuenow={contextXray.fillPercent}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <div
+                className="context-xray-meter-fill"
+                data-tone={contextXray.tone}
+                style={{ width: `${Math.max(contextXray.contextTokens > 0 ? 3 : 0, contextXray.fillPercent)}%` }}
+              />
+            </div>
+
+            <div className="context-xray-stats">
+              <div className="context-xray-stat">
+                <span>Session turns</span>
+                <strong>{contextXray.sessionRuns}</strong>
+              </div>
+              <div className="context-xray-stat">
+                <span>Tool ops</span>
+                <strong>{contextXray.sessionCommands} cmd · {contextXray.sessionEdits} edits</strong>
+              </div>
+              <div className="context-xray-stat">
+                <span>MEMORY.md</span>
+                <strong>
+                  {contextXray.memoryChars !== null
+                    ? `${contextXray.memoryChars} / ${MEMORY_SNAPSHOT_CHAR_LIMIT} chars`
+                    : agent.workspace_memory_exists
+                      ? "Ready (<8k cap)"
+                      : "Not created"}
+                </strong>
+              </div>
+            </div>
+
+            {contextXray.activeChannels.length > 0 && (
+              <div className="context-xray-surfaces">
+                <span>Active surfaces</span>
+                <div className="context-xray-surface-chips">
+                  {contextXray.activeChannels.slice(0, 6).map((ch) => (
+                    <span key={ch.id} className="context-xray-surface-chip">#{ch.name}</span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="context-xray-actions">
+              {onDistillMemory && (
+                <button
+                  type="button"
+                  className={`context-xray-distill-btn ${distillOpen ? "active" : ""}`}
+                  aria-expanded={distillOpen}
+                  onClick={() => {
+                    setDistillOpen((current) => !current);
+                    if (!distillWikiChannel && contextXray.activeChannels[0]) {
+                      setDistillWikiChannel(contextXray.activeChannels[0].name);
+                    }
+                  }}
+                >
+                  <Sparkles size={14} aria-hidden="true" />
+                  <span>Distill &amp; Reset</span>
+                </button>
+              )}
+              {agent.workspace_memory_exists && (
+                <button
+                  type="button"
+                  className={`context-xray-memory-btn ${memoryOpen ? "active" : ""}`}
+                  aria-expanded={memoryOpen}
+                  onClick={() => void toggleMemoryPreview()}
+                >
+                  <FileText size={14} aria-hidden="true" />
+                  <span>{memoryOpen ? "Hide MEMORY.md" : "Inspect MEMORY.md"}</span>
+                </button>
+              )}
+            </div>
+
+            {distillOpen && (
+              <div className="distill-reset-panel" role="region" aria-label="Distill and reset session">
+                <p className="distill-reset-intro">
+                  Save durable conclusions before wiping warm session history so @{agent.handle} starts fresh without amnesia.
+                </p>
+                <label className="distill-check-row">
+                  <input
+                    type="checkbox"
+                    checked={distillUpdateMemory}
+                    onChange={(event) => setDistillUpdateMemory(event.target.checked)}
+                  />
+                  <span>Update workspace <code>MEMORY.md</code> (preferences, key facts &amp; resume point)</span>
+                </label>
+                {normalChannels.length > 0 && (
+                  <div className="distill-wiki-row">
+                    <label className="distill-check-row">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(distillWikiChannel)}
+                        onChange={(event) => {
+                          if (event.target.checked) {
+                            setDistillWikiChannel(contextXray.activeChannels[0]?.name ?? normalChannels[0].name);
+                          } else {
+                            setDistillWikiChannel("");
+                          }
+                        }}
+                      />
+                      <span>Also update channel wiki</span>
+                    </label>
+                    {distillWikiChannel && (
+                      <select
+                        aria-label="Channel wiki to update"
+                        value={distillWikiChannel}
+                        onChange={(event) => setDistillWikiChannel(event.target.value)}
+                      >
+                        {normalChannels.map((ch) => (
+                          <option key={ch.id} value={ch.name}>#{ch.name}</option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                )}
+                <input
+                  type="text"
+                  className="distill-focus-input"
+                  value={distillFocus}
+                  placeholder="Optional: specific decision, branch, or takeaway to preserve…"
+                  onChange={(event) => setDistillFocus(event.target.value)}
+                />
+                {distillSent && (
+                  <div className="distill-sent-notice" role="status">
+                    <Check size={13} aria-hidden="true" />
+                    <span>Distillation request sent to @{agent.handle}&rsquo;s DM. Once saved, click Reset session below.</span>
+                  </div>
+                )}
+                <div className="distill-reset-buttons">
+                  <button
+                    type="button"
+                    className="distill-primary-btn"
+                    disabled={distillBusy || (!distillUpdateMemory && !distillWikiChannel)}
+                    onClick={() => void handleRunDistill()}
+                  >
+                    <Sparkles size={13} aria-hidden="true" />
+                    <span>{distillBusy ? "Sending…" : "1. Distill to memory"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="distill-reset-now-btn"
+                    disabled={restartDisabled}
+                    title={restartDisabledReason || "Reset warm session context now"}
+                    onClick={() => onResetSession(agent)}
+                  >
+                    <RotateCcw size={13} aria-hidden="true" />
+                    <span>2. Reset session now</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {memoryOpen && (
+              <div className="context-xray-memory-box" role="region" aria-label="MEMORY.md preview">
+                {memoryLoading ? (
+                  <p className="empty-mini">Reading MEMORY.md…</p>
+                ) : memoryLoadError ? (
+                  <p className="workspace-error">{memoryLoadError}</p>
+                ) : (
+                  <pre className="context-xray-memory-pre">{memoryText || "(empty)"}</pre>
+                )}
+              </div>
+            )}
+          </section>
+        )}
         <section className="detail-section performance-section">
           <div className="detail-section-head">
             <h4>Stats</h4>
