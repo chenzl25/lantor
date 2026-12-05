@@ -495,18 +495,81 @@ async function runIphone(captureScreenshots) {
     page.on("pageerror", (err) => errors.push(err.message));
 
     await page.goto(appUrl, { waitUntil: "domcontentloaded" });
+    await page.locator(".sidebar .workspace").waitFor();
+
+    // Mobile Home, Channel, and Thread headers stay sticky + 100% opaque with
+    // synced theme-color & root background so iOS 26 WebKit skips its top blur.
+    const topChrome = (selector) => page.evaluate((sel) => {
+      const metas = [...document.head.querySelectorAll('meta[name="theme-color"]')];
+      const header = document.querySelector(sel);
+      const style = header ? getComputedStyle(header) : null;
+      return {
+        metaCount: metas.length,
+        themeColor: metas[0]?.content ?? null,
+        rootBg: getComputedStyle(document.documentElement).backgroundColor,
+        position: style?.position ?? null,
+        top: style?.top ?? null,
+        headerBg: style?.backgroundColor ?? null,
+      };
+    }, selector);
+
+    const homeLight = await topChrome(".workspace");
+    assert.equal(homeLight.metaCount, 1, "webkit iphone: single authoritative theme-color meta");
+    assert.equal(homeLight.themeColor, "#f3f5f8", "webkit iphone: light Home theme-color matches sidebar");
+    assert.equal(homeLight.position, "sticky", "webkit iphone: Home header is sticky");
+    assert.equal(homeLight.top, "0px", "webkit iphone: Home header pins to top: 0");
+    assert.equal(homeLight.headerBg, "rgb(243, 245, 248)", "webkit iphone: light Home header is opaque");
+    assert.equal(homeLight.rootBg, "rgb(243, 245, 248)", "webkit iphone: root bg matches light Home header");
+    if (captureScreenshots) {
+      await page.waitForTimeout(200);
+      await saveCapture(page, "01-iphone-home-light.png");
+    }
+
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
+    const homeDark = await topChrome(".workspace");
+    assert.equal(homeDark.themeColor, "#242b35", "webkit iphone: dark Home theme-color matches sidebar");
+    assert.equal(homeDark.headerBg, "rgb(36, 43, 53)", "webkit iphone: dark Home header is opaque");
+    assert.equal(homeDark.rootBg, "rgb(36, 43, 53)", "webkit iphone: root bg matches dark Home header");
+    if (captureScreenshots) {
+      await page.waitForTimeout(200);
+      await saveCapture(page, "02-iphone-home-dark.png");
+    }
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
+
     await page.locator(".sidebar .channel").filter({ hasText: "lantor-dev" }).first().click();
     const row = page.locator(`.conversation [data-message-id="${lantorRootA.id}"]`);
     await row.waitFor();
+    const channelLight = await topChrome(".topbar");
+    assert.equal(channelLight.themeColor, "#f7f8fa", "webkit iphone: light Channel theme-color matches topbar");
+    assert.equal(channelLight.position, "sticky", "webkit iphone: Channel topbar is sticky");
+    assert.equal(channelLight.headerBg, "rgb(247, 248, 250)", "webkit iphone: light Channel topbar is opaque");
+    if (captureScreenshots) {
+      await page.waitForTimeout(350);
+      await saveCapture(page, "03-iphone-channel-light.png");
+    }
+
     await row.locator(".markdown-body").first().click();
     await page.locator(".thread").waitFor();
     await page.locator(".thread").getByRole("button", { name: "Back to channel", exact: true }).waitFor();
+    const threadLight = await topChrome(".thread header");
+    assert.equal(threadLight.themeColor, "#f7f8fa", "webkit iphone: light Thread theme-color matches header");
+    assert.equal(threadLight.position, "sticky", "webkit iphone: Thread header is sticky");
+    assert.equal(threadLight.headerBg, "rgb(247, 248, 250)", "webkit iphone: light Thread header is opaque");
     assert.equal(await page.locator(".thread .thread-channel-back").count(), 0, "webkit iphone: mobile uses compact arrow header, not desktop breadcrumb pill");
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), true, "webkit iphone: no horizontal overflow");
 
     if (captureScreenshots) {
-      await page.waitForTimeout(380);
-      await saveCapture(page, "04-iphone-thread-focus.png");
+      await page.emulateMedia({ colorScheme: "dark" });
+      await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
+      const threadDark = await topChrome(".thread header");
+      assert.equal(threadDark.themeColor, "#303844", "webkit iphone: dark Thread theme-color matches header");
+      assert.equal(threadDark.headerBg, "rgb(48, 56, 68)", "webkit iphone: dark Thread header is opaque");
+      await page.waitForTimeout(350);
+      await saveCapture(page, "04-iphone-thread-dark.png");
+      await page.emulateMedia({ colorScheme: "light" });
+      await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
     }
 
     // Mobile Find + floating Progress dock stack full-width with identical left/right edges (no diagonal stagger).

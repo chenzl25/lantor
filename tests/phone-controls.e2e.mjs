@@ -176,10 +176,39 @@ try {
     for (const badge of badges) assert.ok(badge.covered < 0.3, `${name}: the ${badge.label} badge covers ${Math.round(badge.covered * 100)}% of its icon`);
 
     //    The bar and Home are opaque, so nothing is blurred behind them while
-    //    the list scrolls under the bar or Home slides.
+    //    the list scrolls under the bar or Home slides. Mobile top headers stay
+    //    opaque and sticky at top: 0 with a synced theme-color so iOS 26 WebKit
+    //    does not inject its Liquid Glass top scroll-pocket blur.
     const blur = selector => page.locator(selector).first().evaluate(element => getComputedStyle(element).backdropFilter);
     assert.equal(await blur(".mobile-bottom-nav"), "none", `${name}: the bottom bar blurs nothing behind it`);
     assert.equal(await blur(".sidebar"), "none", `${name}: Home blurs nothing behind it`);
+    const topChrome = (selector) => page.evaluate((sel) => {
+      const metas = [...document.head.querySelectorAll('meta[name="theme-color"]')];
+      const header = document.querySelector(sel);
+      const style = header ? getComputedStyle(header) : null;
+      return {
+        metaCount: metas.length,
+        themeColor: metas[0]?.content ?? null,
+        rootBg: getComputedStyle(document.documentElement).backgroundColor,
+        position: style?.position ?? null,
+        top: style?.top ?? null,
+        headerBg: style?.backgroundColor ?? null,
+      };
+    }, selector);
+    const homeLightChrome = await topChrome(".workspace");
+    assert.equal(homeLightChrome.metaCount, 1, `${name}: single authoritative theme-color meta`);
+    assert.equal(homeLightChrome.themeColor, "#f3f5f8", `${name}: light Home theme-color matches sidebar`);
+    assert.equal(homeLightChrome.position, "sticky", `${name}: Home header is sticky at top: 0`);
+    assert.equal(homeLightChrome.top, "0px", `${name}: Home header pins to top: 0`);
+    assert.equal(homeLightChrome.headerBg, "rgb(243, 245, 248)", `${name}: Home header has opaque light background`);
+    assert.equal(homeLightChrome.rootBg, "rgb(243, 245, 248)", `${name}: root background matches Home light header`);
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
+    const homeDarkChrome = await topChrome(".workspace");
+    assert.equal(homeDarkChrome.themeColor, "#242b35", `${name}: dark Home theme-color matches sidebar`);
+    assert.equal(homeDarkChrome.headerBg, "rgb(36, 43, 53)", `${name}: dark Home header is opaque`);
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
 
     //    A pressed control dims at once and comes back on release, instead of
     //    the browser's gray tap flash.
@@ -214,6 +243,11 @@ try {
     await page.locator(".sidebar .channel-block").getByText("ui-review", { exact: true }).tap();
     const rootRow = page.locator(`.conversation [data-message-id="${root.id}"]`);
     await rootRow.waitFor();
+    const channelLightChrome = await topChrome(".topbar");
+    assert.equal(channelLightChrome.themeColor, "#f7f8fa", `${name}: light Channel theme-color matches topbar`);
+    assert.equal(channelLightChrome.position, "sticky", `${name}: Channel topbar is sticky`);
+    assert.equal(channelLightChrome.top, "0px", `${name}: Channel topbar pins to top: 0`);
+    assert.equal(channelLightChrome.headerBg, "rgb(247, 248, 250)", `${name}: Channel topbar is 100% opaque on mobile`);
     //    Hover styles are for pointers that can hover: a touch screen applies
     //    :hover on tap and would keep the tapped row highlighted.
     {

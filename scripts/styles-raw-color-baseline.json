@@ -3,18 +3,6 @@
   "description": "Snapshot of raw color literals tolerated in src/styles.css. Each entry is a (selector, property, literal, occurrence_index) tuple. CI fails when an entry not in this list appears in src/styles.css. Shrink this list as components migrate to semantic tokens (see docs/theme-tokens.md). Regenerate via: npm run lint:css-tokens -- --update-baseline",
   "fingerprints": [
     {
-      "selector": ":root",
-      "prop": "background",
-      "literal": "#e9eaec",
-      "n": 0
-    },
-    {
-      "selector": ":root",
-      "prop": "color",
-      "literal": "#121316",
-      "n": 0
-    },
-    {
       "selector": ":root[data-theme=\"dark\"] .artifact-icon",
       "prop": "background",
       "literal": "rgba(52, 199, 89, 0.14)",

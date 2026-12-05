@@ -4,8 +4,8 @@
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#070d1f",
-  "theme_color": "#070d1f",
+  "background_color": "#f3f5f8",
+  "theme_color": "#f3f5f8",
   "icons": [
     {
       "src": "https://raw.githubusercontent.com/chenzl25/lantor/main/public/lantor-icon-192-v2.png",
