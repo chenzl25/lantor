@@ -15,8 +15,9 @@ use crate::app::{to_string, CommandResult};
 use crate::events::{
     activity::record_agent_activity,
     control::{
-        control_event_hides_empty_streaming_reply, handle_streaming_agent_event_json,
-        silent_reply_reason, split_terminal_streaming_agent_event_lines, StreamControlGate,
+        control_event_hides_empty_streaming_reply, control_event_is_silent_reply,
+        handle_streaming_agent_event_json, silent_reply_reason,
+        split_terminal_streaming_agent_event_lines, StreamControlGate,
     },
 };
 use crate::freshness::{
@@ -37,6 +38,7 @@ struct PendingStream {
     agent_id: Uuid,
     channel_id: Uuid,
     thread_root_id: Option<Uuid>,
+    silent_reply: bool,
     hide_empty_reply: bool,
     has_visible_text: bool,
     has_persisted_visible: bool,
@@ -206,7 +208,8 @@ pub(crate) async fn flush_streaming_visible_buffer(
                 return Ok(None);
             };
             state.flush_scheduled = false;
-            if state.pending_visible.is_empty() {
+            if state.silent_reply || state.pending_visible.is_empty() {
+                state.pending_visible.clear();
                 return Ok(state.message_id);
             }
             let visible = std::mem::take(&mut state.pending_visible);
@@ -290,7 +293,32 @@ async fn append_streaming_agent_message_inner(
         }
     }
 
+    let already_silent = if cached_state.is_none() {
+        match control_context {
+            Some((_, run_id, work_item_id)) => {
+                run_consumed_silent_reply(pool, run_id, work_item_id).await?
+            }
+            None => false,
+        }
+    } else {
+        false
+    };
+
     if delta.is_empty() {
+        if already_silent {
+            if let Some(id) =
+                sqlx::query_scalar::<_, Uuid>("select id from messages where stream_key = $1")
+                    .bind(stream_key)
+                    .fetch_optional(pool)
+                    .await
+                    .map_err(to_string)?
+            {
+                return Ok(id);
+            }
+            return Ok(cached_state
+                .and_then(|(id, _, _)| id)
+                .unwrap_or_else(Uuid::nil));
+        }
         return ensure_streaming_agent_message(
             pool,
             agent_id,
@@ -301,13 +329,21 @@ async fn append_streaming_agent_message_inner(
         .await;
     }
 
-    let (events, hide_empty_reply, should_flush_now, should_schedule_timer, cached_message_id) = {
+    let (
+        events,
+        silent_reply,
+        hide_empty_reply,
+        should_flush_now,
+        should_schedule_timer,
+        cached_message_id,
+    ) = {
         let mut buffers = stream_buffers().lock().unwrap();
         let state = buffers.entry(key.clone()).or_insert_with(|| PendingStream {
             gate: StreamControlGate::new(true),
             agent_id,
             channel_id,
             thread_root_id,
+            silent_reply: already_silent,
             hide_empty_reply: false,
             has_visible_text: false,
             has_persisted_visible: false,
@@ -327,6 +363,10 @@ async fn append_streaming_agent_message_inner(
         if !state.has_visible_text {
             output.visible.clear();
         }
+        state.silent_reply |= output
+            .events
+            .iter()
+            .any(|json| control_event_is_silent_reply(json));
         state.hide_empty_reply |= output
             .events
             .iter()
@@ -336,27 +376,56 @@ async fn append_streaming_agent_message_inner(
         } else {
             output.events.splice(..0, state.queued_events.drain(..));
         }
-        if !output.visible.is_empty() {
+        if state.silent_reply {
+            output.visible.clear();
+            state.pending_visible.clear();
+        } else if !output.visible.is_empty() {
             state.pending_visible.push_str(&output.visible);
         }
         let has_events = !output.events.is_empty();
         let has_pending_visible = !state.pending_visible.is_empty();
-        let flush_now = !batched
-            || has_events
-            || (!state.has_persisted_visible && has_pending_visible)
-            || state.pending_visible.len() >= STREAM_DELTA_FLUSH_BYTES;
-        let schedule_timer = !flush_now && has_pending_visible && !state.flush_scheduled;
+        let flush_now = !state.silent_reply
+            && (!batched
+                || has_events
+                || (!state.has_persisted_visible && has_pending_visible)
+                || state.pending_visible.len() >= STREAM_DELTA_FLUSH_BYTES);
+        let schedule_timer =
+            !state.silent_reply && !flush_now && has_pending_visible && !state.flush_scheduled;
         if schedule_timer {
             state.flush_scheduled = true;
         }
         (
             output.events,
+            state.silent_reply,
             state.hide_empty_reply,
             flush_now,
             schedule_timer,
             state.message_id,
         )
     };
+
+    if silent_reply && control_context.is_some() {
+        if let Some((control_agent_id, run_id, _)) = control_context {
+            for json in events {
+                handle_streaming_agent_event_json(pool, control_agent_id, run_id, &json).await?;
+            }
+        }
+        // Serialize against any in-flight coalesced delta timer before deleting
+        // so a late timer flush cannot resurrect the retracted message.
+        let flush_lock = flush_lock_for(pool, stream_key);
+        let _guard = flush_lock.lock().await;
+        let existing_id: Option<Uuid> =
+            sqlx::query_scalar("select id from messages where stream_key = $1")
+                .bind(stream_key)
+                .fetch_optional(pool)
+                .await
+                .map_err(to_string)?;
+        if let Some(id) = existing_id {
+            delete_streaming_agent_message_inner(pool, id, "silent_reply", false).await?;
+            return Ok(id);
+        }
+        return Ok(cached_message_id.unwrap_or_else(Uuid::nil));
+    }
 
     // Persist and broadcast only visible text. Pending controls never touch the
     // message body or message outbox, even when split across arbitrary deltas.
@@ -618,6 +687,13 @@ pub(crate) async fn reconcile_streaming_agent_message(
         }
     }
 
+    let already_silent = match context {
+        Some((_, run_id, work_item_id)) => {
+            run_consumed_silent_reply(pool, run_id, work_item_id).await?
+        }
+        None => false,
+    };
+
     // Serialize against any in-flight coalesced delta timer before replacing
     // the buffered state and overwriting the message body.
     let flush_lock = flush_lock_for(pool, stream_key);
@@ -631,6 +707,7 @@ pub(crate) async fn reconcile_streaming_agent_message(
         agent_id,
         channel_id,
         thread_root_id,
+        silent_reply: already_silent,
         hide_empty_reply: false,
         has_visible_text: false,
         has_persisted_visible: false,
@@ -664,12 +741,43 @@ pub(crate) async fn reconcile_streaming_agent_message(
         }
         events.extend(output.events);
     }
+    state.silent_reply |= events
+        .iter()
+        .any(|event| control_event_is_silent_reply(event));
     state.hide_empty_reply = events
         .iter()
         .any(|event| control_event_hides_empty_streaming_reply(event));
+    let silent_reply = state.silent_reply;
     let hide_empty_reply = state.hide_empty_reply;
+    if silent_reply {
+        visible.clear();
+    }
     if context.is_none() {
         state.queued_events.append(&mut events);
+    }
+
+    if silent_reply && context.is_some() {
+        stream_buffers()
+            .lock()
+            .unwrap()
+            .insert(stream_buffer_key(pool, stream_key), state);
+        drop(_guard);
+        if let Some((agent_id, run_id, _)) = context {
+            for event in events {
+                handle_streaming_agent_event_json(pool, agent_id, run_id, &event).await?;
+            }
+        }
+        let _guard = flush_lock.lock().await;
+        if let Some(message_id) =
+            sqlx::query_scalar::<_, Uuid>("select id from messages where stream_key = $1")
+                .bind(stream_key)
+                .fetch_optional(pool)
+                .await
+                .map_err(to_string)?
+        {
+            delete_streaming_agent_message_inner(pool, message_id, "silent_reply", false).await?;
+        }
+        return Ok(());
     }
 
     let message_id =
@@ -756,7 +864,14 @@ pub(crate) async fn start_streaming_agent_text_block(
     stream_key: &str,
 ) -> CommandResult<()> {
     let context = load_streaming_control_context(pool, stream_key).await?;
-    flush_stream_control_buffer(pool, context, stream_key).await?;
+    if flush_stream_control_buffer(pool, context, stream_key).await? {
+        return Ok(());
+    }
+    if let Some((_, run_id, work_item_id)) = context {
+        if run_consumed_silent_reply(pool, run_id, work_item_id).await? {
+            return Ok(());
+        }
+    }
     if !stored_streaming_message_body_is_empty(pool, stream_key).await? {
         let _ = append_visible_streaming_agent_message(
             pool,
@@ -934,8 +1049,23 @@ async fn delete_streaming_agent_message(
     message_id: Uuid,
     reason: &str,
 ) -> CommandResult<()> {
+    delete_streaming_agent_message_inner(
+        pool,
+        message_id,
+        reason,
+        reason != "stream_event_consumed",
+    )
+    .await
+}
+
+async fn delete_streaming_agent_message_inner(
+    pool: &SqlitePool,
+    message_id: Uuid,
+    reason: &str,
+    clear_buffer: bool,
+) -> CommandResult<()> {
     let mut key_to_clean = None;
-    if reason != "stream_event_consumed" {
+    if clear_buffer {
         if let Some(key) =
             sqlx::query_scalar::<_, String>("select stream_key from messages where id=$1")
                 .bind(message_id)
@@ -956,16 +1086,19 @@ async fn delete_streaming_agent_message(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(to_string)?;
-    sqlx::query("delete from messages where id = $1")
+    let affected = sqlx::query("delete from messages where id = $1")
         .bind(message_id)
         .execute(&mut *transaction)
         .await
-        .map_err(to_string)?;
-    enqueue_ui_event_in_tx(
-        &mut transaction,
-        &UiEvent::MessageDelete { reason, message_id },
-    )
-    .await?;
+        .map_err(to_string)?
+        .rows_affected();
+    if affected > 0 {
+        enqueue_ui_event_in_tx(
+            &mut transaction,
+            &UiEvent::MessageDelete { reason, message_id },
+        )
+        .await?;
+    }
     transaction.commit().await.map_err(to_string)?;
     if let Some(key) = key_to_clean {
         remove_flush_lock(pool, &key);
@@ -1463,6 +1596,84 @@ pub(crate) async fn mark_run_work_item_silent(
     Ok(())
 }
 
+async fn run_consumed_silent_reply(
+    pool: &SqlitePool,
+    run_id: Uuid,
+    work_item_id: Option<Uuid>,
+) -> CommandResult<bool> {
+    if let Some(work_item_id) = work_item_id {
+        let is_silent: bool = sqlx::query_scalar(
+            "select exists(select 1 from agent_work_items where id = $1 and status = 'silent')",
+        )
+        .bind(work_item_id)
+        .fetch_one(pool)
+        .await
+        .map_err(to_string)?;
+        if is_silent {
+            return Ok(true);
+        }
+    }
+    let receipts: Vec<String> =
+        sqlx::query_scalar("select event_json from agent_event_receipts where run_id = $1")
+            .bind(run_id)
+            .fetch_all(pool)
+            .await
+            .map_err(to_string)?;
+    Ok(receipts
+        .iter()
+        .any(|json| control_event_is_silent_reply(json)))
+}
+
+async fn ensure_legacy_work_item_silent_for_event(
+    pool: &SqlitePool,
+    agent_id: Uuid,
+    run_id: Uuid,
+    work_item_id: Option<Uuid>,
+    json: &str,
+) -> CommandResult<()> {
+    let Some(work_item_id) = work_item_id else {
+        return Ok(());
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Ok(());
+    };
+    if value.get("type").and_then(serde_json::Value::as_str) != Some("silent") {
+        return Ok(());
+    }
+    let already_silent: bool = sqlx::query_scalar(
+        "select exists(select 1 from agent_work_items where id = $1 and status = 'silent')",
+    )
+    .bind(work_item_id)
+    .fetch_one(pool)
+    .await
+    .map_err(to_string)?;
+    if !already_silent {
+        mark_work_item_silent(
+            pool,
+            agent_id,
+            run_id,
+            work_item_id,
+            value["reason"].as_str().unwrap_or(""),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+fn silent_reply_reason_in_body(body: &str) -> Option<String> {
+    if let Some(reason) = silent_reply_reason(body) {
+        return Some(reason);
+    }
+    let mut gate = StreamControlGate::new(true);
+    let mut events = gate.push(body).events;
+    events.extend(gate.finish(false).events);
+    events.into_iter().find_map(|json| {
+        let value: serde_json::Value = serde_json::from_str(&json).ok()?;
+        (value.get("type").and_then(serde_json::Value::as_str) == Some("silent"))
+            .then(|| value["reason"].as_str().unwrap_or("").to_owned())
+    })
+}
+
 pub(crate) async fn maybe_hide_silent_streaming_reply(
     pool: &SqlitePool,
     agent_id: Uuid,
@@ -1472,6 +1683,10 @@ pub(crate) async fn maybe_hide_silent_streaming_reply(
 ) -> CommandResult<bool> {
     if flush_stream_control_buffer(pool, Some((agent_id, run_id, work_item_id)), stream_key).await?
     {
+        return Ok(true);
+    }
+    if run_consumed_silent_reply(pool, run_id, work_item_id).await? {
+        delete_streaming_agent_message_by_key(pool, stream_key, "silent_reply").await?;
         return Ok(true);
     }
     let Some(row) = sqlx::query("select id, body from messages where stream_key = $1")
@@ -1484,7 +1699,7 @@ pub(crate) async fn maybe_hide_silent_streaming_reply(
     };
     let message_id: Uuid = row.get("id");
     let body: String = row.get("body");
-    let Some(reason) = silent_reply_reason(&body) else {
+    let Some(reason) = silent_reply_reason_in_body(&body) else {
         return Ok(false);
     };
 
@@ -1524,6 +1739,10 @@ async fn flush_stream_control_buffer(
     if !state.has_visible_text {
         output.visible.clear();
     }
+    state.silent_reply |= output
+        .events
+        .iter()
+        .any(|json| control_event_is_silent_reply(json));
     state.hide_empty_reply |= output
         .events
         .iter()
@@ -1532,7 +1751,7 @@ async fn flush_stream_control_buffer(
     if !output.visible.is_empty() {
         combined_visible.push_str(&output.visible);
     }
-    if !combined_visible.is_empty() {
+    if !combined_visible.is_empty() && !state.silent_reply {
         // Avoid recursively completing a capped message while flushing its gate.
         let _ = Box::pin(append_visible_streaming_agent_message(
             pool,
@@ -1551,25 +1770,13 @@ async fn flush_stream_control_buffer(
             handle_streaming_agent_event_json(pool, agent_id, run_id, &json).await?;
             // Legacy callers supply a work item explicitly even when the run
             // has no work_item_id link. Preserve that silent-reply contract.
-            if let Some(work_item_id) = work_item_id {
-                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) {
-                    if value["type"] == "silent" {
-                        let already_silent: bool = sqlx::query_scalar("select exists(select 1 from agent_work_items where id=$1 and status='silent')")
-                            .bind(work_item_id).fetch_one(pool).await.map_err(to_string)?;
-                        if !already_silent {
-                            mark_work_item_silent(
-                                pool,
-                                agent_id,
-                                run_id,
-                                work_item_id,
-                                value["reason"].as_str().unwrap_or(""),
-                            )
-                            .await?;
-                        }
-                    }
-                }
-            }
+            ensure_legacy_work_item_silent_for_event(pool, agent_id, run_id, work_item_id, &json)
+                .await?;
         }
+    }
+    if context.is_some() && state.silent_reply {
+        delete_streaming_agent_message_by_key(pool, stream_key, "silent_reply").await?;
+        return Ok(true);
     }
     if context.is_some()
         && state.hide_empty_reply
@@ -1614,6 +1821,16 @@ pub(crate) async fn consume_streaming_agent_control_lines(
 
     for json in &event_jsons {
         handle_streaming_agent_event_json(pool, agent_id, run_id, json).await?;
+        ensure_legacy_work_item_silent_for_event(pool, agent_id, run_id, work_item_id, json)
+            .await?;
+    }
+
+    if event_jsons
+        .iter()
+        .any(|json| control_event_is_silent_reply(json))
+    {
+        delete_streaming_agent_message(pool, message_id, "silent_reply").await?;
+        return Ok(true);
     }
 
     if visible_body.is_empty()

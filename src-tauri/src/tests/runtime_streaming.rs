@@ -5,7 +5,7 @@ use super::{
     ensure_streaming_agent_message, finish_streaming_agent_message,
     finish_streaming_agent_message_deferred_mentions, maybe_hide_silent_streaming_reply,
     reconcile_streaming_agent_message, settle_orphaned_streaming_messages,
-    streaming_message_body_is_empty,
+    start_streaming_agent_text_block, streaming_message_body_is_empty,
 };
 use crate::domain::reminders::load_reminders;
 use crate::message_store::load_messages;
@@ -1837,6 +1837,372 @@ async fn batched_streaming_deltas_flush_first_token_and_coalesce_follow_ups() {
             delta_events_after_finish, 1,
             "all 7 rapid deltas should coalesce into one SQLite delta event"
         );
+        Ok(())
+    }
+    .await;
+    drop_test_schema(pool, schema).await;
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn silent_reply_retracts_preceding_stray_streaming_text() {
+    let Some((pool, schema)) = test_pool().await else {
+        return;
+    };
+    let result: Result<(), String> = async {
+        let agent_id = insert_test_agent(&pool, "silent-retract-agent").await?;
+        let channel_id = insert_test_channel(&pool, "silent-retract-channel").await?;
+        let work_item_id: Uuid = sqlx::query_scalar(
+            r#"
+            insert into agent_work_items (agent_id, channel_id, title, context, status)
+            values ($1, $2, 'freshness retry', 'retry', 'running')
+            returning id
+            "#,
+        )
+        .bind(agent_id)
+        .bind(channel_id)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        let run_id: Uuid = sqlx::query_scalar(
+            r#"
+            insert into agent_runs (agent_id, work_item_id, command, status)
+            values ($1, $2, 'claude stream-json', 'running')
+            returning id
+            "#,
+        )
+        .bind(agent_id)
+        .bind(work_item_id)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        let stream_key = format!("{run_id}:claude-assistant");
+
+        let message_id = append_streaming_agent_message(
+            &pool,
+            agent_id,
+            channel_id,
+            None,
+            &stream_key,
+            "LANTOR_EVENT_SILENT_PLACEHOLDER\n",
+        )
+        .await?;
+        let drafted: String = sqlx::query_scalar("select body from messages where id = $1")
+            .bind(message_id)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+        assert_eq!(drafted, "LANTOR_EVENT_SILENT_PLACEHOLDER\n");
+
+        append_streaming_agent_message(
+            &pool,
+            agent_id,
+            channel_id,
+            None,
+            &stream_key,
+            "LANTOR_SILENT_REPLY: already covered",
+        )
+        .await?;
+
+        let hidden = consume_streaming_agent_control_lines(
+            &pool,
+            agent_id,
+            run_id,
+            Some(work_item_id),
+            &stream_key,
+        )
+        .await?;
+        assert!(hidden);
+
+        let remaining: i64 = sqlx::query_scalar("select count(*) from messages where id = $1")
+            .bind(message_id)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+        assert_eq!(remaining, 0);
+
+        let status: String =
+            sqlx::query_scalar("select status from agent_work_items where id = $1")
+                .bind(work_item_id)
+                .fetch_one(&pool)
+                .await
+                .map_err(|err| err.to_string())?;
+        assert_eq!(status, "silent");
+        Ok(())
+    }
+    .await;
+    drop_test_schema(pool, schema).await;
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn silent_reply_across_blocks_and_trailing_stray_text_stays_hidden() {
+    let Some((pool, schema)) = test_pool().await else {
+        return;
+    };
+    let result: Result<(), String> = async {
+        let agent_id = insert_test_agent(&pool, "silent-blocks-agent").await?;
+        let channel_id = insert_test_channel(&pool, "silent-blocks-channel").await?;
+        let work_item_id: Uuid = sqlx::query_scalar(
+            r#"
+            insert into agent_work_items (agent_id, channel_id, title, context, status)
+            values ($1, $2, 'freshness retry', 'retry', 'running')
+            returning id
+            "#,
+        )
+        .bind(agent_id)
+        .bind(channel_id)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        let run_id: Uuid = sqlx::query_scalar(
+            r#"
+            insert into agent_runs (agent_id, work_item_id, command, status)
+            values ($1, $2, 'claude stream-json', 'running')
+            returning id
+            "#,
+        )
+        .bind(agent_id)
+        .bind(work_item_id)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        let stream_key = format!("{run_id}:claude-assistant");
+
+        append_streaming_agent_message(
+            &pool,
+            agent_id,
+            channel_id,
+            None,
+            &stream_key,
+            "LANTOR_EVENT_SILENT_PLACEHOLDER",
+        )
+        .await?;
+        start_streaming_agent_text_block(&pool, agent_id, channel_id, None, &stream_key).await?;
+        append_streaming_agent_message(
+            &pool,
+            agent_id,
+            channel_id,
+            None,
+            &stream_key,
+            "LANTOR_SILENT_REPLY: already covered\n",
+        )
+        .await?;
+        start_streaming_agent_text_block(&pool, agent_id, channel_id, None, &stream_key).await?;
+        append_streaming_agent_message(
+            &pool,
+            agent_id,
+            channel_id,
+            None,
+            &stream_key,
+            "trailing stray text",
+        )
+        .await?;
+
+        let hidden = consume_streaming_agent_control_lines(
+            &pool,
+            agent_id,
+            run_id,
+            Some(work_item_id),
+            &stream_key,
+        )
+        .await?;
+        assert!(hidden);
+
+        let remaining: i64 =
+            sqlx::query_scalar("select count(*) from messages where stream_key = $1")
+                .bind(&stream_key)
+                .fetch_one(&pool)
+                .await
+                .map_err(|err| err.to_string())?;
+        assert_eq!(remaining, 0);
+
+        let status: String =
+            sqlx::query_scalar("select status from agent_work_items where id = $1")
+                .bind(work_item_id)
+                .fetch_one(&pool)
+                .await
+                .map_err(|err| err.to_string())?;
+        assert_eq!(status, "silent");
+        Ok(())
+    }
+    .await;
+    drop_test_schema(pool, schema).await;
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn reconciled_silent_reply_retracts_stray_visible_text() {
+    let Some((pool, schema)) = test_pool().await else {
+        return;
+    };
+    let result: Result<(), String> = async {
+        let agent_id = insert_test_agent(&pool, "silent-reconcile-agent").await?;
+        let channel_id = insert_test_channel(&pool, "silent-reconcile-channel").await?;
+        let work_item_id: Uuid = sqlx::query_scalar(
+            r#"
+            insert into agent_work_items (agent_id, channel_id, title, context, status)
+            values ($1, $2, 'freshness retry', 'retry', 'running')
+            returning id
+            "#,
+        )
+        .bind(agent_id)
+        .bind(channel_id)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        let run_id: Uuid = sqlx::query_scalar(
+            r#"
+            insert into agent_runs (agent_id, work_item_id, command, status)
+            values ($1, $2, 'claude stream-json', 'running')
+            returning id
+            "#,
+        )
+        .bind(agent_id)
+        .bind(work_item_id)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        let stream_key = format!("{run_id}:claude-assistant");
+
+        append_streaming_agent_message(
+            &pool,
+            agent_id,
+            channel_id,
+            None,
+            &stream_key,
+            "LANTOR_EVENT_SILENT_PLACEHOLDER",
+        )
+        .await?;
+        reconcile_streaming_agent_message(
+            &pool,
+            agent_id,
+            channel_id,
+            None,
+            &stream_key,
+            &[
+                "LANTOR_EVENT_SILENT_PLACEHOLDER".to_owned(),
+                "LANTOR_SILENT_REPLY: already covered\n".to_owned(),
+            ],
+        )
+        .await?;
+
+        let remaining_after_reconcile: i64 =
+            sqlx::query_scalar("select count(*) from messages where stream_key = $1")
+                .bind(&stream_key)
+                .fetch_one(&pool)
+                .await
+                .map_err(|err| err.to_string())?;
+        assert_eq!(remaining_after_reconcile, 0);
+
+        let hidden = consume_streaming_agent_control_lines(
+            &pool,
+            agent_id,
+            run_id,
+            Some(work_item_id),
+            &stream_key,
+        )
+        .await?;
+        assert!(hidden);
+
+        let status: String =
+            sqlx::query_scalar("select status from agent_work_items where id = $1")
+                .bind(work_item_id)
+                .fetch_one(&pool)
+                .await
+                .map_err(|err| err.to_string())?;
+        assert_eq!(status, "silent");
+        Ok(())
+    }
+    .await;
+    drop_test_schema(pool, schema).await;
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn non_silent_hide_empty_event_still_preserves_visible_text_and_fenced_silent_is_literal() {
+    let Some((pool, schema)) = test_pool().await else {
+        return;
+    };
+    let result: Result<(), String> = async {
+        let agent_id = insert_test_agent(&pool, "artifact-prose-agent").await?;
+        let channel_id = insert_test_channel(&pool, "artifact-prose-channel").await?;
+        let run_id: Uuid = sqlx::query_scalar(
+            r#"
+            insert into agent_runs (agent_id, command, status)
+            values ($1, 'claude stream-json', 'running')
+            returning id
+            "#,
+        )
+        .bind(agent_id)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+
+        // 1. Artifact control event + visible prose must keep the visible prose.
+        let artifact_key = format!("{run_id}:artifact-with-prose");
+        let artifact_event = json!({
+            "type": "artifact_create",
+            "channel_id": channel_id,
+            "kind": "markdown",
+            "title": "Report",
+            "content": "# Summary"
+        });
+        let artifact_msg_id = append_streaming_agent_message(
+            &pool,
+            agent_id,
+            channel_id,
+            None,
+            &artifact_key,
+            &format!("Here is the report.\nLANTOR_EVENT {artifact_event}"),
+        )
+        .await?;
+        let hidden =
+            consume_streaming_agent_control_lines(&pool, agent_id, run_id, None, &artifact_key)
+                .await?;
+        assert!(!hidden);
+        finish_streaming_agent_message(&pool, &artifact_key, "complete").await?;
+        let body: String = sqlx::query_scalar("select body from messages where id = $1")
+            .bind(artifact_msg_id)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+        assert_eq!(body.trim(), "Here is the report.");
+
+        // 2. A fenced code block showing LANTOR_SILENT_REPLY must stay literal.
+        let run_id_2: Uuid = sqlx::query_scalar(
+            r#"
+            insert into agent_runs (agent_id, command, status)
+            values ($1, 'claude stream-json', 'running')
+            returning id
+            "#,
+        )
+        .bind(agent_id)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        let fenced_key = format!("{run_id_2}:fenced-silent");
+        let fenced_body = "Use this marker:\n```\nLANTOR_SILENT_REPLY: reason\n```";
+        let fenced_msg_id = append_streaming_agent_message(
+            &pool,
+            agent_id,
+            channel_id,
+            None,
+            &fenced_key,
+            fenced_body,
+        )
+        .await?;
+        let hidden =
+            consume_streaming_agent_control_lines(&pool, agent_id, run_id_2, None, &fenced_key)
+                .await?;
+        assert!(!hidden);
+        finish_streaming_agent_message(&pool, &fenced_key, "complete").await?;
+        let saved_fenced: String = sqlx::query_scalar("select body from messages where id = $1")
+            .bind(fenced_msg_id)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+        assert_eq!(saved_fenced, fenced_body);
         Ok(())
     }
     .await;

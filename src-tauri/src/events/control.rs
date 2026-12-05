@@ -546,12 +546,15 @@ fn control_event_creates_visible_chat_message(json: &str) -> bool {
     }
 }
 
-pub(crate) fn control_event_hides_empty_streaming_reply(json: &str) -> bool {
+pub(crate) fn control_event_is_silent_reply(json: &str) -> bool {
     let Ok(value) = serde_json::from_str::<Value>(json) else {
         return false;
     };
     value.get("type").and_then(Value::as_str) == Some("silent")
-        || control_event_creates_visible_chat_message(json)
+}
+
+pub(crate) fn control_event_hides_empty_streaming_reply(json: &str) -> bool {
+    control_event_is_silent_reply(json) || control_event_creates_visible_chat_message(json)
 }
 
 pub(crate) async fn handle_streaming_agent_event_json(
