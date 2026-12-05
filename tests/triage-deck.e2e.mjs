@@ -333,6 +333,53 @@ try {
     assert.equal(dockGeometry.insideTopbar, true, `${name}: Fleet indicator sits inside .topbar`);
     assert.equal(dockGeometry.alignedWithControls, true, `${name}: Fleet indicator aligns with header buttons (${JSON.stringify(dockGeometry)})`);
 
+    // Fixed-width topbar Fleet pill: changing headline length must not shift left/right edges or width.
+    const measureFleetBar = (scope) => page.locator(`${scope} .fleet-island-bar`).first().evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return { left: r.left, right: r.right, width: r.width };
+    });
+    const initialBar = await measureFleetBar(".topbar");
+    const shortActivity = {
+      id: id(823), agent_id: agentNeon.id, agent_handle: "Neon", run_id: id(802),
+      kind: "thinking", phase: "thinking", status: "active",
+      title: "Thinking", summary: "", detail: "",
+      metadata: { run_command_count: 3, run_file_edit_count: 2 }, created_at: new Date(Date.now() + 1000).toISOString(),
+    };
+    state.agent_activities = [shortActivity, ...state.agent_activities];
+    publish({ type: "activity_upsert", activity: shortActivity });
+    await island.locator(".fleet-island-sub", { hasText: "Thinking" }).waitFor();
+    const shortBar = await measureFleetBar(".topbar");
+    assert.ok(
+      Math.abs(shortBar.width - initialBar.width) <= 0.5
+        && Math.abs(shortBar.left - initialBar.left) <= 0.5
+        && Math.abs(shortBar.right - initialBar.right) <= 0.5,
+      `${name}: short headline keeps Fleet pill width & edges fixed (${JSON.stringify({ initialBar, shortBar })})`,
+    );
+    if (name === "chromium" && captureDir) {
+      await page.waitForTimeout(120);
+      await page.screenshot({ path: join(captureDir, "01a-fleet-short-headline.png") });
+    }
+    const longActivity = {
+      id: id(824), agent_id: agentNeon.id, agent_handle: "Neon", run_id: id(802),
+      kind: "command", phase: "command", status: "active",
+      title: "Benchmarking prefix cache hit rate across 64 concurrent streams", summary: "", detail: "",
+      metadata: { run_command_count: 4, run_file_edit_count: 2 }, created_at: new Date(Date.now() + 2000).toISOString(),
+    };
+    state.agent_activities = [longActivity, ...state.agent_activities];
+    publish({ type: "activity_upsert", activity: longActivity });
+    await island.locator(".fleet-island-sub", { hasText: "Benchmarking prefix cache" }).waitFor();
+    const longBar = await measureFleetBar(".topbar");
+    assert.ok(
+      Math.abs(longBar.width - shortBar.width) <= 0.5
+        && Math.abs(longBar.left - shortBar.left) <= 0.5
+        && Math.abs(longBar.right - shortBar.right) <= 0.5,
+      `${name}: long headline keeps Fleet pill width & edges fixed (${JSON.stringify({ shortBar, longBar })})`,
+    );
+    if (name === "chromium" && captureDir) {
+      await page.waitForTimeout(120);
+      await page.screenshot({ path: join(captureDir, "01b-fleet-long-headline.png") });
+    }
+
     // Verify compositor-only animation on the live dot.
     const dotAnims = await page.evaluate(() => document.getAnimations()
       .filter((a) => a.playState === "running")
@@ -365,6 +412,27 @@ try {
     await popover.waitFor({ state: "detached" });
     await page.locator(".thread").waitFor();
     await page.locator(".thread .thread-channel-back", { hasText: "vllm-dev" }).waitFor();
+    const threadBarBefore = await measureFleetBar(".thread header");
+    const threadShortActivity = {
+      id: id(825), agent_id: agentNeon.id, agent_handle: "Neon", run_id: id(802),
+      kind: "thinking", phase: "thinking", status: "active",
+      title: "Done", summary: "", detail: "",
+      metadata: { run_command_count: 4, run_file_edit_count: 2 }, created_at: new Date(Date.now() + 3000).toISOString(),
+    };
+    state.agent_activities = [threadShortActivity, ...state.agent_activities];
+    publish({ type: "activity_upsert", activity: threadShortActivity });
+    await page.locator(".thread header .fleet-island-sub", { hasText: "Done" }).waitFor();
+    const threadBarAfter = await measureFleetBar(".thread header");
+    assert.ok(
+      Math.abs(threadBarAfter.width - threadBarBefore.width) <= 0.5
+        && Math.abs(threadBarAfter.left - threadBarBefore.left) <= 0.5
+        && Math.abs(threadBarAfter.right - threadBarBefore.right) <= 0.5,
+      `${name}: Focus thread header Fleet pill stays fixed width across headline updates (${JSON.stringify({ threadBarBefore, threadBarAfter })})`,
+    );
+    if (name === "chromium" && captureDir) {
+      await page.waitForTimeout(120);
+      await page.screenshot({ path: join(captureDir, "01c-thread-fleet-fixed.png") });
+    }
 
     // Open unified Needs you with Mod+J: Master-Detail split on desktop, no Deck/List toggle.
     const mod = process.platform === "darwin" ? "Meta" : "Control";
