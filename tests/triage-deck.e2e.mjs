@@ -506,6 +506,7 @@ try {
     const dialog = page.getByRole("dialog", { name: "Needs you", exact: true });
     await dialog.waitFor();
     assert.equal(await dialog.getByRole("button", { name: "Deck", exact: true }).count(), 0, "iphone: no Deck/List mode switcher");
+    assert.equal(await dialog.locator(".needs-you-push").count(), 0, "iphone: push notification settings moved out of Needs you");
     assert.equal(await dialog.locator(".triage-accordion-item").count(), 3, "iphone: accordion lists all 3 items");
     assert.equal(await dialog.locator(".triage-accordion-item.is-expanded").count(), 1, "iphone: first item expanded in place");
     assert.equal(await dialog.locator(".triage-accordion-item.is-collapsed").count(), 2, "iphone: remaining items collapsed below");
