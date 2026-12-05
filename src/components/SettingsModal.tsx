@@ -4,6 +4,7 @@ import { setAgentReplyMode, useAgentReplyMode } from "../hooks/useAgentReplyMode
 import { supervisorStatusLines } from "../supervisor-status";
 import type { SupervisorStatus, WebAccessSession } from "../types";
 import { Modal } from "./Modal";
+import { PushNotificationsRow } from "./PushNotificationsRow";
 
 export type ThemePreference = "auto" | "light" | "dark";
 export type ChatTextSize = "compact" | "default" | "large" | "xlarge";
@@ -175,6 +176,7 @@ export function SettingsModal({
             />
           </label>
         </fieldset>
+        <PushNotificationsRow />
         <div className="settings-section-head">
           <h4>Status</h4>
         </div>

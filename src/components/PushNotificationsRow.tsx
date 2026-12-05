@@ -65,27 +65,30 @@ export function PushNotificationsRow() {
   }
 
   return (
-    <section className={`needs-you-push is-${state}`} aria-label="Notifications on this device">
-      <span className="needs-you-push-icon" aria-hidden="true">{copy.icon}</span>
-      <span className="needs-you-push-text">
-        <strong>{copy.title}</strong>
-        <small>{note ?? copy.hint}</small>
-      </span>
-      {state === "off" && (
-        <button type="button" className="needs-you-push-action is-primary" disabled={busy} onClick={() => void run(enablePush)}>
-          Turn on
-        </button>
-      )}
-      {state === "on" && (
-        <span className="needs-you-push-actions">
-          <button type="button" className="needs-you-push-action" disabled={busy} onClick={() => void run(test)}>
-            Test
-          </button>
-          <button type="button" className="needs-you-push-action" disabled={busy} onClick={() => void run(disablePush)}>
-            Turn off
-          </button>
+    <fieldset className="settings-fieldset">
+      <legend>Notifications</legend>
+      <section className={`needs-you-push is-${state}`} aria-label="Notifications on this device">
+        <span className="needs-you-push-icon" aria-hidden="true">{copy.icon}</span>
+        <span className="needs-you-push-text">
+          <strong>{copy.title}</strong>
+          <small>{note ?? copy.hint}</small>
         </span>
-      )}
-    </section>
+        {state === "off" && (
+          <button type="button" className="needs-you-push-action is-primary" disabled={busy} onClick={() => void run(enablePush)}>
+            Turn on
+          </button>
+        )}
+        {state === "on" && (
+          <span className="needs-you-push-actions">
+            <button type="button" className="needs-you-push-action" disabled={busy} onClick={() => void run(test)}>
+              Test
+            </button>
+            <button type="button" className="needs-you-push-action" disabled={busy} onClick={() => void run(disablePush)}>
+              Turn off
+            </button>
+          </span>
+        )}
+      </section>
+    </fieldset>
   );
 }

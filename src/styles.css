@@ -14546,16 +14546,11 @@ body.resizing-column * {
     overflow: hidden;
     padding: 0;
   }
-
-  .needs-you-body.is-split .needs-you-push {
-    flex: 0 0 auto;
-    margin: 12px 16px 0;
-  }
 }
 
 .needs-you-push {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   padding: 10px 12px;
@@ -14581,6 +14576,7 @@ body.resizing-column * {
 
 .needs-you-push-text {
   display: grid;
+  flex: 1 1 160px;
   gap: 2px;
   min-width: 0;
 }

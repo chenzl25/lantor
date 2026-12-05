@@ -31,7 +31,6 @@ import { AgentAvatar } from "./AgentAvatar";
 import { DecisionCard } from "./DecisionCard";
 import { DialogHeader } from "./DialogHeader";
 import { DialogSurface } from "./DialogSurface";
-import { PushNotificationsRow } from "./PushNotificationsRow";
 
 type NeedsYouModalProps = {
   open: boolean;
@@ -528,8 +527,6 @@ export function NeedsYouModal({
       />
 
       <div className={`activity-feed-body needs-you-body ${!empty && !mobileViewport ? "is-split" : ""}`}>
-        <PushNotificationsRow />
-
         {empty && (
           <div className="triage-all-clear">
             <span className="triage-all-clear-icon" aria-hidden="true">
