@@ -387,6 +387,20 @@ try {
       .map((el) => el.className));
     assert.deepEqual(smallInputs, [], "iphone: all annotation controls are >= 16px");
 
+    // Verify mobile Thread header Fleet pill fits cleanly without clipping.
+    const threadFleetGeom = await page.evaluate(() => {
+      const header = document.querySelector(".thread header").getBoundingClientRect();
+      const pillEl = document.querySelector(".thread header .fleet-island-pill");
+      const pill = pillEl.getBoundingClientRect();
+      const chevron = pillEl.querySelector(".fleet-island-chevron").getBoundingClientRect();
+      return {
+        insideHeader: pill.top >= header.top && pill.bottom <= header.bottom + 2 && pill.right <= header.right + 1,
+        noClip: pillEl.scrollWidth <= pillEl.clientWidth + 1 && chevron.right <= pill.right + 1,
+      };
+    });
+    assert.equal(threadFleetGeom.insideHeader, true, `iphone thread: Fleet pill fits inside header (${JSON.stringify(threadFleetGeom)})`);
+    assert.equal(threadFleetGeom.noClip, true, `iphone thread: Fleet pill has zero horizontal clipping (${JSON.stringify(threadFleetGeom)})`);
+
     if (captureDir) {
       await page.waitForTimeout(120);
       await page.screenshot({ path: join(captureDir, "04-iphone-annotations-and-steer.png") });
