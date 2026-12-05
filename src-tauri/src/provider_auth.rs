@@ -1,4 +1,4 @@
-//! Login health of the provider CLIs (`claude`, `codex`).
+//! Login health of the provider CLIs (`claude`, `codex`, `antigravity`).
 //!
 //! Every agent of a runtime shares one CLI login. When a turn fails because
 //! that login expired, Lantor puts the work item back in the queue, stops
@@ -27,6 +27,8 @@ fn normalized_runtime(runtime: &str) -> Option<&'static str> {
         Some("claude")
     } else if runtime.eq_ignore_ascii_case("codex") {
         Some("codex")
+    } else if runtime.eq_ignore_ascii_case("antigravity") {
+        Some("antigravity")
     } else {
         None
     }
@@ -35,6 +37,7 @@ fn normalized_runtime(runtime: &str) -> Option<&'static str> {
 fn provider_label(runtime: &str) -> &'static str {
     match runtime {
         "claude" => "Claude",
+        "antigravity" => "Antigravity",
         _ => "Codex",
     }
 }
@@ -42,6 +45,7 @@ fn provider_label(runtime: &str) -> &'static str {
 fn login_command(runtime: &str) -> &'static str {
     match runtime {
         "claude" => "claude auth login",
+        "antigravity" => "agy acp --login",
         _ => "codex login",
     }
 }

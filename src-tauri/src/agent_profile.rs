@@ -278,17 +278,18 @@ fn normalize_reasoning_effort(
     Ok(String::new())
 }
 
-/// Claude Code and Antigravity's `agy` read `--model` and `--effort` only when
-/// their warm process starts, so changing either needs a fresh process; the
-/// restart resumes the stored session. Codex sends both with every turn and
-/// needs none.
+/// Claude Code reads `--model` and `--effort` only when its warm process
+/// starts, so changing either needs a fresh process; the restart resumes the
+/// stored session. Codex sends both with every turn and Antigravity ACP
+/// applies both live via `session/set_config_option`, so neither needs a
+/// restart.
 fn claude_launch_flags_changed(
     stored: &sqlx::sqlite::SqliteRow,
     runtime: &str,
     model: &str,
     reasoning_effort: &str,
 ) -> bool {
-    matches!(runtime, "claude" | "antigravity")
+    runtime == "claude"
         && stored.get::<String, _>("runtime") == runtime
         && (stored.get::<String, _>("model") != model
             || stored.get::<String, _>("reasoning_effort") != reasoning_effort)
@@ -1187,8 +1188,8 @@ mod tests {
             save_agent(&pool, agent_id, "claude", "fable", "max", "renamed").await?;
             assert!(take_restart_request(&pool, agent_id).await?);
 
-            // Switching to Antigravity starts its own process; later model or
-            // effort changes restart it so `agy` picks up the new launch flags.
+            // Antigravity ACP applies model and thinking level live via
+            // `session/set_config_option` without restarting the warm process.
             save_agent(
                 &pool,
                 agent_id,
@@ -1220,7 +1221,7 @@ mod tests {
                 "same flags",
             )
             .await?;
-            assert!(take_restart_request(&pool, agent_id).await?);
+            assert!(!take_restart_request(&pool, agent_id).await?);
 
             save_agent(
                 &pool,
@@ -1231,7 +1232,7 @@ mod tests {
                 "same flags",
             )
             .await?;
-            assert!(take_restart_request(&pool, agent_id).await?);
+            assert!(!take_restart_request(&pool, agent_id).await?);
             Ok(())
         }
         .await;

@@ -51,47 +51,50 @@ interrupts. The supervisor holds one registry per runtime in
 
 ### Antigravity
 
-Antigravity agents run Google's `agy` CLI in its headless stream-json mode
+Antigravity agents run Google's `agy` CLI over its Agent Client Protocol
 (`runtime/antigravity.rs`):
-`agy --input-format stream-json --output-format stream-json
---dangerously-skip-permissions --model <id> [--effort <level>] -p=`. Install
-`agy` and sign in to it once interactively; headless mode uses that cached
-login.
+`agy acp --stdio --dangerously-skip-permissions`. Install `agy` and sign in
+once interactively (or with `agy acp --login`); ACP silently reuses the cached
+keyring credentials.
 
-- **Turns.** Each turn is one `{"event":"user",...}` line on stdin. `agy`
-  answers with `step_update` events (the agent's text, each tool call) and a
-  `result` that ends the turn. Shell commands and file edits show as the same
-  activities as on the other runtimes.
-- **Reply.** Text streams into the reply as it arrives. The `result` carries
-  only the final answer, so when the agent wrote notes before a tool call,
-  the finished reply becomes that answer and the notes stay as progress.
-- **No follow-ups into a running turn, no interrupt.** `agy` takes a new
-  prompt only after the turn's `result`, so a message that arrives meanwhile
-  starts the next turn. A stop ends the process; the next start resumes the
-  conversation.
-- **Conversation.** The conversation id from `init` is stored as the
-  agent's runtime session, and a new process resumes it with
-  `--conversation`. When `agy` no longer has that conversation it starts a
-  new one, which Lantor notices from `init`, records, and treats as a new
-  session (an "Started a new Antigravity conversation" activity).
-- **Standing prompt.** `agy` has no system-prompt flag, but it loads
-  `AGENTS.md` and `GEMINI.md` from its working directory on every start.
-  Lantor writes its standing prompt to the workspace's `GEMINI.md`, marked
-  as its own on the first line, and rewrites it at each start; the owner's
-  instructions stay in `AGENTS.md`. A `GEMINI.md` without the marker is left
-  alone, and the first turn of a new conversation carries the standing
-  prompt instead.
+- **Turns.** After `initialize` and `session/new` (or `session/resume`), each
+  turn sends a `session/prompt` JSON-RPC request. `agy` streams
+  `session/update` notifications (`agent_message_chunk`, `agent_thought_chunk`,
+  `tool_call`, `tool_call_update`, `usage_update`) and finishes with the
+  prompt's JSON-RPC response. Shell commands, file edits, file reads, searches,
+  subagent calls, and tool failures show as structured activities.
+- **Reply.** Text streams into the reply as it arrives. When notes were written
+  before tool calls or a mid-turn steer, the finished reply keeps only the
+  final post-tool answer while earlier notes remain in activity progress.
+- **Live steering and graceful cancel.** A same-surface follow-up arriving
+  during a turn sends a steering `session/prompt` directly into the running ACP
+  session; the active run stays open until all in-flight prompts conclude. A
+  stop sends `session/cancel` to abort the active turn without killing the warm
+  process (falling back to terminating the process group if ignored).
+- **Conversation.** The ACP `sessionId` is stored as the agent's runtime
+  session, and a respawn resumes it with `session/resume`. When `agy` no longer
+  has that session, Lantor clears saved session context, falls back to
+  `session/new`, and logs a "Started a new Antigravity conversation" activity.
+- **Standing prompt.** Lantor passes its standing prompt through ACP's
+  `_meta.antigravity.systemPrompt.append` on both `session/new` and
+  `session/resume`, without touching `GEMINI.md` or `AGENTS.md`. Any legacy
+  Lantor-generated `GEMINI.md` (identified by Lantor's marker comment) is
+  automatically cleaned up on spawn so instructions are never duplicated.
 - **Model and effort.** Profiles pick a base model (`gemini-4-carbon`,
   `gemini-4-neon`, `gemini-4-hydrogen`, `gemini-4-argon`, `gemini-3.8-flash`,
-  `gemini-3.1-pro`) and a separate thinking effort (`--effort`), limited to
-  each model's supported range (`low` through `xhigh` for Neon, `low` and
+  `gemini-3.1-pro`) and a separate thinking effort (`thought_level`), limited
+  to each model's supported range (`low` through `xhigh` for Neon, `low` and
   `high` for 3.1 Pro, `low` through `high` for the rest). Legacy profiles
   saved with a suffixed id such as `gemini-4-neon-xhigh` are split into base
-  model and effort automatically. Changing either model or effort restarts the
-  process, which resumes the conversation.
-- **Usage.** Token counts come from each step and from the `result`: input,
-  cache reads, and output including thinking. `agy` reports no cost, so the
-  run's cost stays 0, and the plan usage card does not cover Antigravity.
+  model and effort automatically. Changing model or thinking effort applies
+  live via `session/set_config_option` without restarting the warm process.
+- **Usage, retries, and auth.** Per-turn token counts (`inputTokens`,
+  `cachedReadTokens`, `cachedWriteTokens`, `outputTokens`, where `outputTokens`
+  already includes `thoughtTokens`) come from each `session/prompt` response,
+  and context occupancy comes from `usage_update` (`used` / 1M window). `agy`
+  reports no cost, so run cost stays 0. Expired credentials (`-32000`) pause
+  Antigravity dispatch via `provider_auth` and raise a login card; transient
+  connection drops requeue with backoff via `network_retry`.
 
 Restart in the agent panel asks for a fresh process. The request is stored on
 the agent (`runtime_restart_requested_at`), so it survives the order in which
