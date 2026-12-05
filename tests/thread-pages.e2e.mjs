@@ -119,7 +119,7 @@ async function run(engine, name, contextOptions) {
       await page.locator(`.thread [data-message-id="${root.id}"]`).waitFor();
     };
     const closeThread = async () => {
-      await page.locator(".thread").getByRole("button", { name: mobile ? "Back to channel" : "Close thread", exact: true }).click();
+      await page.locator(".thread").getByRole("button", { name: "Back to channel", exact: true }).click();
       await page.locator(".thread .reply-list article").first().waitFor({ state: "detached" });
     };
     const ids = rows => rows.map(m => m.id);

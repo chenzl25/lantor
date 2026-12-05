@@ -235,7 +235,7 @@ async function run(engine, name, contextOptions) {
       await bar.waitFor({ state: "detached" });
 
       // A fully loaded thread never asks the server.
-      await page.locator(".thread").getByRole("button", { name: "Close thread", exact: true }).click();
+      await page.locator(".thread").getByRole("button", { name: "Back to channel", exact: true }).click();
       await openThread(shortRoot);
       requests = [];
       await page.keyboard.press("ControlOrMeta+f");

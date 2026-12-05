@@ -24,8 +24,14 @@ so browser Back/Forward, the header's Go back/Go forward buttons and Mod+[ /
 Mod+] all walk the same list.
 
 - Opening a thread, switching channel or tab, opening an agent or a panel
-  pushes an entry. Switching channel can also reopen that channel's thread;
-  that stays one entry. `Mod+J` toggles **Needs you** (the Triage Deck).
+  pushes an entry. On wide desktop, threads default to **Focus mode** (centered
+  920px reading column, channel feed hidden, with a top-left `← #channel`
+  breadcrumb, browser history arrows, docked Fleet indicator, and an optional
+  **Split** toggle to compare channel and thread side by side). Clicking a
+  channel in the sidebar in Focus mode always opens that channel's message feed
+  directly instead of hijacking into a remembered full-screen thread; switching
+  channel in Split mode can still reopen that channel's remembered thread in
+  the same entry. `Mod+J` toggles **Needs you**.
 - A floating **Fleet Island** pill appears when agents are actively working,
   queued, errored, or waiting on a decision/review (hidden when everything is
   idle or a dialog/mobile keyboard is open). Expanding it jumps straight to any

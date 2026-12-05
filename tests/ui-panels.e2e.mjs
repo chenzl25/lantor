@@ -140,37 +140,40 @@ try {
     for (const name of ["Expand all messages in this thread", "Fold all messages in this thread", "Reference this thread"]) {
       assert.equal(await threadHeader.getByRole("button", { name, exact: true }).count(), 0);
     }
-    // Expanded thread: takes the conversation column on wide desktop, remembered across reload, Locate restores the channel.
+    // Focus-first thread: takes the conversation column by default on wide desktop, with optional split mode remembered across reload.
     const conversation = page.locator(".conversation");
     const box = selector => page.locator(selector).first().evaluate(e => { const r = e.getBoundingClientRect(); return { left: r.left, width: r.width }; });
     const shot = async label => { if (process.env.LANTOR_UI_SCREENSHOTS) { await mkdir(process.env.LANTOR_UI_SCREENSHOTS, { recursive: true }); await page.screenshot({ path: join(process.env.LANTOR_UI_SCREENSHOTS, `${label}-${name}.png`) }); } };
-    const sideBySideThread = await box(".thread");
-    await threadHeader.getByRole("button", { name: "Full width", exact: true }).click();
     await page.locator("main.app.thread-expanded").waitFor();
-    assert.equal(await conversation.isVisible(), false, "expanded thread hides the conversation column");
-    assert.equal(await page.locator(".thread-resize-handle").isVisible(), false, "no resize handle while expanded");
+    assert.equal(await conversation.isVisible(), false, "focus thread hides the conversation column by default");
+    assert.equal(await page.locator(".thread-resize-handle").isVisible(), false, "no resize handle while focused");
+    assert.equal(await threadHeader.getByRole("button", { name: "Close thread", exact: true }).count(), 0, "focus header uses Back to channel instead of Close");
     const sidebarBox = await box(".sidebar"), expandedThread = await box(".thread"), content = await box(".thread-scroll-content");
-    assert.ok(Math.abs(expandedThread.left - (sidebarBox.left + sidebarBox.width)) <= 1 && expandedThread.width > sideBySideThread.width + 300, "thread fills the conversation column");
+    assert.ok(Math.abs(expandedThread.left - (sidebarBox.left + sidebarBox.width)) <= 1, "thread fills the conversation column");
     assert.ok(content.width <= 920 && Math.abs((content.left - expandedThread.left) - (expandedThread.left + expandedThread.width - content.left - content.width)) <= 20, "reading column is capped and centered");
     const textarea = await box(".reply-composer textarea");
     assert.ok(textarea.left >= content.left && textarea.left + textarea.width <= content.left + content.width + 1, "composer lines up with the reading column");
     await shot("thread-expanded");
-    await page.reload(); await row.waitFor();
-    assert.equal(await page.evaluate(() => localStorage.getItem("lantor.threadExpanded")), "true", "expanded state is remembered");
-    await openThread(); await page.locator("main.app.thread-expanded .thread").waitFor();
     await page.setViewportSize({ width: 1024, height: 960 });
-    assert.equal(await threadHeader.getByRole("button", { name: "Show channel", exact: true }).isVisible(), false, "compact layout has no expand toggle");
+    assert.equal(await threadHeader.getByRole("button", { name: "Split view", exact: true }).isVisible(), false, "compact layout has no split toggle");
     await page.setViewportSize({ width: 1440, height: 960 });
-    await threadHeader.getByRole("button", { name: "Show channel", exact: true }).click();
+    await threadHeader.getByRole("button", { name: "Split view", exact: true }).click();
     await page.locator("main.app.thread-expanded").waitFor({ state: "detached" });
     assert.equal(await conversation.isVisible(), true);
-    await threadHeader.getByRole("button", { name: "Full width", exact: true }).click();
+    const sideBySideThread = await box(".thread");
+    assert.ok(expandedThread.width > sideBySideThread.width + 300, "focus thread is wider than split thread");
+    assert.equal(await page.evaluate(() => localStorage.getItem("lantor.threadLayoutMode")), "split", "split state is remembered");
+    await page.reload(); await row.waitFor();
+    await openThread();
+    assert.equal(await conversation.isVisible(), true, "reopening a thread keeps remembered split layout");
+    await threadHeader.getByRole("button", { name: "Focus thread", exact: true }).click();
     await page.locator("main.app.thread-expanded").waitFor();
-    await threadHeader.getByRole("button", { name: "Show in channel", exact: true }).click();
+    assert.equal(await page.evaluate(() => localStorage.getItem("lantor.threadLayoutMode")), "focus", "focus state is remembered");
+    await threadHeader.getByRole("button", { name: "Split view", exact: true }).click();
     await page.locator("main.app.thread-expanded").waitFor({ state: "detached" });
-    assert.equal(await conversation.isVisible(), true, "Locate brings the channel back");
+    await threadHeader.getByRole("button", { name: "Show in channel", exact: true }).click();
+    assert.equal(await conversation.isVisible(), true, "Locate keeps the channel visible");
     assert.equal(await page.locator(".thread").count(), 1, "Locate keeps the thread open beside the channel");
-    assert.equal(await page.evaluate(() => localStorage.getItem("lantor.threadExpanded")), "false");
     // Export as SVG previews in the file sheet first; Close goes back to the thread, Download saves the file.
     const exportSheet = page.getByRole("dialog", { name: "thread-in-ui-review.svg", exact: true });
     await threadHeader.getByRole("button", { name: "Save as image", exact: true }).click();

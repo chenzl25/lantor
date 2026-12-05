@@ -123,23 +123,28 @@ async function desktop(page, name) {
   await alphaRow.hover(); await alphaRow.getByRole("button", { name: "View replies", exact: true }).click();
   await expectView(page, { channel: "alpha", thread: "alpha", index: 1, back: true }, "opening a thread");
   await sidebarRow("beta").click();
-  await expectView(page, { channel: "beta", thread: "beta", index: 2 }, "a first visit opens the channel's thread in the same entry");
-  await page.getByRole("button", { name: "Close thread", exact: true }).click();
-  await expectView(page, { channel: "beta", thread: null, index: 2, forward: false }, "closing a thread replaces its entry");
+  await expectView(page, { channel: "beta", thread: null, index: 2 }, "switching channels in focus mode opens the channel feed directly");
+  const betaRow = page.locator(`.conversation [data-message-id="${betaRoot.id}"]`);
+  await betaRow.hover(); await betaRow.getByRole("button", { name: "View replies", exact: true }).click();
+  await expectView(page, { channel: "beta", thread: "beta", index: 3 }, "opening beta's thread");
+  await page.getByRole("button", { name: "Back to channel", exact: true }).click();
+  await expectView(page, { channel: "beta", thread: null, index: 3, forward: false }, "returning to channel replaces the thread entry");
   await page.locator(".tabs").getByRole("button", { name: "Tasks" }).click();
-  await expectView(page, { tab: "tasks", index: 3 }, "switching tabs");
+  await expectView(page, { tab: "tasks", index: 4 }, "switching tabs");
   await page.locator(".sidebar").getByRole("button", { name: "@Hancock’s profile", exact: true }).click();
-  await expectView(page, { tab: "tasks", agent: true, index: 4 }, "opening an agent");
+  await expectView(page, { tab: "tasks", agent: true, index: 5 }, "opening an agent");
   await sidebarRow("Search").click();
-  await expectView(page, { agent: true, modal: "Search", index: 5, entries: entries + 5 }, "opening a panel");
+  await expectView(page, { agent: true, modal: "Search", index: 6, entries: entries + 6 }, "opening a panel");
 
   // Browser back, Go back and Mod+[ walk the same entries.
   await page.goBack();
-  await expectView(page, { agent: true, modal: null, index: 4, forward: true }, "back closes the panel");
+  await expectView(page, { agent: true, modal: null, index: 5, forward: true }, "back closes the panel");
   await goBackButton.click();
-  await expectView(page, { tab: "tasks", agent: false, index: 3 }, "back closes the agent");
+  await expectView(page, { tab: "tasks", agent: false, index: 4 }, "back closes the agent");
   await page.keyboard.press("ControlOrMeta+BracketLeft");
-  await expectView(page, { channel: "beta", tab: "chat", thread: null, index: 2 }, "back lands on the replaced entry");
+  await expectView(page, { channel: "beta", tab: "chat", thread: null, index: 3 }, "back lands on the replaced entry");
+  await page.goBack();
+  await expectView(page, { channel: "beta", tab: "chat", thread: null, index: 2 }, "back lands on beta channel entry");
   await page.goBack();
   await expectView(page, { channel: "alpha", thread: "alpha", index: 1 }, "back returns to the other channel's thread");
   await goBackButton.click();
@@ -147,45 +152,47 @@ async function desktop(page, name) {
   await page.goForward();
   await expectView(page, { channel: "alpha", thread: "alpha", index: 1 }, "forward reopens the thread");
   await goForwardButton.click();
-  await expectView(page, { channel: "beta", thread: null, index: 2 }, "forward to the replaced entry");
+  await expectView(page, { channel: "beta", thread: null, index: 2 }, "forward to beta channel entry");
+  await page.goForward();
+  await expectView(page, { channel: "beta", thread: null, index: 3 }, "forward to the replaced entry");
   await page.keyboard.press("ControlOrMeta+BracketRight");
-  await expectView(page, { tab: "tasks", index: 3 }, "forward to the tab");
+  await expectView(page, { tab: "tasks", index: 4 }, "forward to the tab");
   await page.goForward();
-  await expectView(page, { agent: true, modal: null, index: 4 }, "forward reopens the agent");
+  await expectView(page, { agent: true, modal: null, index: 5 }, "forward reopens the agent");
   await page.goForward();
-  await expectView(page, { agent: true, modal: "Search", index: 5, forward: false, entries: entries + 5 }, "forward to the last entry");
+  await expectView(page, { agent: true, modal: "Search", index: 6, forward: false, entries: entries + 6 }, "forward to the last entry");
 
   // Closing a panel or the agent (Close or Escape) steps back, so forward reopens it.
   await page.keyboard.press("Escape");
-  await expectView(page, { agent: true, modal: null, index: 4, forward: true }, "Escape closes the panel by going back");
+  await expectView(page, { agent: true, modal: null, index: 5, forward: true }, "Escape closes the panel by going back");
   await page.goForward();
-  await expectView(page, { modal: "Search", index: 5 }, "forward reopens the panel");
+  await expectView(page, { modal: "Search", index: 6 }, "forward reopens the panel");
   await search.getByRole("button", { name: "Close search", exact: true }).click();
-  await expectView(page, { agent: true, modal: null, index: 4, forward: true }, "the panel's Close goes back");
+  await expectView(page, { agent: true, modal: null, index: 5, forward: true }, "the panel's Close goes back");
   await page.locator(".agent-drawer").getByRole("button", { name: "Close", exact: true }).click();
-  await expectView(page, { agent: false, tab: "tasks", index: 3, forward: true }, "the agent's Close goes back");
+  await expectView(page, { agent: false, tab: "tasks", index: 4, forward: true }, "the agent's Close goes back");
   await page.locator(".sidebar").getByRole("button", { name: "@Hancock’s profile", exact: true }).click();
-  await expectView(page, { agent: true, index: 4, forward: false }, "reopening the agent");
+  await expectView(page, { agent: true, index: 5, forward: false }, "reopening the agent");
   await page.keyboard.press("Escape");
-  await expectView(page, { agent: false, tab: "tasks", index: 3, forward: true }, "Escape closes the agent by going back");
+  await expectView(page, { agent: false, tab: "tasks", index: 4, forward: true }, "Escape closes the agent by going back");
 
   // A new view drops the forward entries.
   await page.locator(".tabs").getByRole("button", { name: "Chat" }).click();
-  await expectView(page, { tab: "chat", index: 4, forward: false, entries: entries + 4 }, "a new view after going back");
+  await expectView(page, { tab: "chat", index: 5, forward: false, entries: entries + 5 }, "a new view after going back");
 
   // Reload keeps the position and adds nothing.
   await page.reload(); await page.locator(".conversation [data-message-id]").first().waitFor();
-  await expectView(page, { index: 4, back: true, entries: entries + 4 }, "reload keeps the history position");
+  await expectView(page, { index: 5, back: true, entries: entries + 5 }, "reload keeps the history position");
   await page.goBack();
-  await expectView(page, { channel: "beta", tab: "tasks", index: 3 }, "back after reload");
+  await expectView(page, { channel: "beta", tab: "tasks", index: 4 }, "back after reload");
 
   // Switching straight to another panel replaces the panel's entry.
   await sidebarRow("Activity").click();
-  await expectView(page, { modal: "Activity", index: 4, entries: entries + 4 }, "opening a panel after going back");
+  await expectView(page, { modal: "Activity", index: 5, entries: entries + 5 }, "opening a panel after going back");
   await page.keyboard.press("ControlOrMeta+k");
-  await expectView(page, { modal: "Search", index: 4, entries: entries + 4 }, "Mod+K swaps the panel in place");
+  await expectView(page, { modal: "Search", index: 5, entries: entries + 5 }, "Mod+K swaps the panel in place");
   await page.goBack();
-  await expectView(page, { modal: null, tab: "tasks", index: 3 }, "back closes the swapped panel");
+  await expectView(page, { modal: null, tab: "tasks", index: 4 }, "back closes the swapped panel");
   console.log(`${name}: desktop back/forward/close/reload/panel swap passed`);
 }
 
@@ -193,7 +200,6 @@ async function references(page, name) {
   await page.goto(appUrl, { waitUntil: "domcontentloaded" });
   await page.locator(`.conversation [data-message-id="${alphaRoot.id}"]`).waitFor();
   await page.locator(".sidebar .channel").filter({ hasText: "beta" }).first().click();
-  await page.getByRole("button", { name: "Close thread", exact: true }).click();
   await expectView(page, { channel: "beta", thread: null, index: 1 }, "start in the quoting channel");
   const entries = (await view(page)).entries;
   const quote = page.locator(`.conversation [data-message-id="${betaQuote.id}"]`);

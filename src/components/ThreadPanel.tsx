@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowLeft, CheckCircle2, Crosshair, FileImage, Hash, Maximize2, MessageSquare, Minimize2, MoreHorizontal, Paperclip, RotateCcw, Search, Send, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, CheckCircle2, Columns2, Crosshair, FileImage, Hash, Maximize2, MessageSquare, MoreHorizontal, Paperclip, RotateCcw, Search, Send, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type TextareaHTMLAttributes, type WheelEvent as ReactWheelEvent } from "react";
 import { composerDraftKey, rememberComposerDraft } from "../composer-drafts";
 import { useEventCallback } from "../hooks/useEventCallback";
@@ -113,6 +113,13 @@ type ThreadPanelProps = {
   replyDraft: string;
   replyAttachments: DraftAttachment[];
   onClose: () => void;
+  onReturnToChannel?: (rootMessageId?: string | null) => void;
+  canNavigateBack?: boolean;
+  canNavigateForward?: boolean;
+  navigateBack?: () => void;
+  navigateForward?: () => void;
+  focusHeader?: boolean;
+  desktopHeaderSlot?: ReactNode;
   setTaskTitleDraft: (task: Task, title: string) => void;
   saveTaskTitle: (task: Task) => void;
   claimTask: (task: Task, agentId: string) => void;
@@ -210,6 +217,13 @@ export function ThreadPanel({
   replyDraft,
   replyAttachments,
   onClose,
+  onReturnToChannel,
+  canNavigateBack = false,
+  canNavigateForward = false,
+  navigateBack,
+  navigateForward,
+  focusHeader = false,
+  desktopHeaderSlot,
   setTaskTitleDraft,
   saveTaskTitle,
   claimTask,
@@ -932,8 +946,14 @@ export function ThreadPanel({
     [threadAnnotationSurfaceKey, sendReply],
   );
 
+  const surfaceBackLabel = isDm ? "Back to direct message" : "Back to channel";
+  const surfacePillText = channel ? (isDm ? `@${dmAgent?.handle || "agent"}` : channel.name) : "channel";
+  const surfacePillTooltip = channel
+    ? (isDm ? `Back to @${dmAgent?.handle || "agent"} (Esc)` : `Back to #${channel.name} (Esc)`)
+    : "Back to channel (Esc)";
+
   return (
-    <aside className="thread" ref={threadPanelRef}>
+    <aside className={`thread ${focusHeader ? "thread-focus-mode" : "thread-split-mode"}`} ref={threadPanelRef}>
       <button
         className="thread-resize-handle"
         aria-label="Resize thread panel"
@@ -943,18 +963,70 @@ export function ThreadPanel({
         <IconButton
           className="thread-mobile-back"
           onClick={onClose}
-          label={isDm ? "Back to direct message" : "Back to channel"}
+          label={surfaceBackLabel}
         >
           <ArrowLeft size={18} />
         </IconButton>
-        <div className="thread-title">
-          <span className="hash-card thread-title-card" aria-hidden="true">
-            <MessageSquare size={21} />
-          </span>
-          <h2>
-            Thread <span>{channel ? isDm ? `- @${dmAgent?.handle || "agent"}` : `- #${channel.name}` : "- no channel"}</span>
-          </h2>
-        </div>
+        {focusHeader ? (
+          <div className="thread-focus-nav">
+            {navigateBack && navigateForward && (
+              <div className="desktop-history-controls" aria-label="Navigation history">
+                <button
+                  type="button"
+                  className="desktop-history-button"
+                  aria-label="Go back"
+                  title="Back"
+                  disabled={!canNavigateBack}
+                  onClick={navigateBack}
+                >
+                  <ArrowLeft size={17} />
+                </button>
+                <button
+                  type="button"
+                  className="desktop-history-button"
+                  aria-label="Go forward"
+                  title="Forward"
+                  disabled={!canNavigateForward}
+                  onClick={navigateForward}
+                >
+                  <ArrowRight size={17} />
+                </button>
+              </div>
+            )}
+            <button
+              type="button"
+              className="thread-channel-back"
+              aria-label={surfaceBackLabel}
+              title={surfacePillTooltip}
+              onClick={() => (onReturnToChannel ? onReturnToChannel(activeRoot?.id ?? null) : onClose())}
+            >
+              <ArrowLeft size={14} aria-hidden="true" />
+              <span className="thread-channel-back-target">
+                {!isDm && <Hash size={13} aria-hidden="true" />}
+                <span>{surfacePillText}</span>
+              </span>
+            </button>
+            <span className="thread-breadcrumb-sep" aria-hidden="true">/</span>
+            <h2 className="thread-breadcrumb-title">
+              <span>{activeTask ? `Task #${activeTask.number}` : "Thread"}</span>
+              {replyCount > 0 && (
+                <span className="thread-breadcrumb-count">
+                  {replyCount} {replyCount === 1 ? "reply" : "replies"}
+                </span>
+              )}
+            </h2>
+          </div>
+        ) : (
+          <div className="thread-title">
+            <span className="hash-card thread-title-card" aria-hidden="true">
+              <MessageSquare size={21} />
+            </span>
+            <h2>
+              Thread <span>{channel ? isDm ? `- @${dmAgent?.handle || "agent"}` : `- #${channel.name}` : "- no channel"}</span>
+            </h2>
+          </div>
+        )}
+        {desktopHeaderSlot && <div className="thread-desktop-fleet">{desktopHeaderSlot}</div>}
         {mobileHeaderSlot}
         <span className="thread-mobile-actions">
           <IconButton
@@ -1027,27 +1099,33 @@ export function ThreadPanel({
           >
             <FileImage size={18} />
           </IconButton>
-          <IconButton
-            className="thread-locate-root"
-            onClick={() => {
-              if (activeRoot) onLocateRoot(activeRoot);
-            }}
-            disabled={!activeRoot}
-            data-tooltip={isDm ? "Show in chat" : "Show in channel"}
-            label={isDm ? "Show in chat" : "Show in channel"}
-          >
-            <Crosshair size={18} />
-          </IconButton>
-          <IconButton
-            className="thread-expand-toggle"
+          {!focusHeader && (
+            <IconButton
+              className="thread-locate-root"
+              onClick={() => {
+                if (activeRoot) onLocateRoot(activeRoot);
+              }}
+              disabled={!activeRoot}
+              data-tooltip={isDm ? "Show in chat" : "Show in channel"}
+              label={isDm ? "Show in chat" : "Show in channel"}
+            >
+              <Crosshair size={18} />
+            </IconButton>
+          )}
+          <button
+            type="button"
+            className="thread-layout-toggle"
             onClick={onToggleExpanded}
             aria-pressed={expanded}
-            data-tooltip={expanded ? "Show channel" : "Full width"}
-            label={expanded ? "Show channel" : "Full width"}
+            aria-label={expanded ? "Split view" : "Focus thread"}
+            title={expanded ? "Show channel and thread side by side" : "Hide channel and read thread full width"}
           >
-            {expanded ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
-          </IconButton>
-          <IconButton className="thread-close" onClick={onClose} label="Close thread"><X size={18} /></IconButton>
+            {expanded ? <Columns2 size={15} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
+            <span>{expanded ? "Split" : "Focus"}</span>
+          </button>
+          {!focusHeader && (
+            <IconButton className="thread-close" onClick={onClose} label="Close thread"><X size={18} /></IconButton>
+          )}
         </span>
       </header>
 

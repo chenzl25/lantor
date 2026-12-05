@@ -363,8 +363,8 @@ try {
     await popover.waitFor();
     await popover.locator(".fleet-entry-main").filter({ hasText: "@Neon" }).click();
     await popover.waitFor({ state: "detached" });
-    await page.locator(".conversation .channel-title h1", { hasText: "vllm-dev" }).waitFor();
     await page.locator(".thread").waitFor();
+    await page.locator(".thread .thread-channel-back", { hasText: "vllm-dev" }).waitFor();
 
     // Open unified Needs you with Mod+J: Master-Detail split on desktop, no Deck/List toggle.
     const mod = process.platform === "darwin" ? "Meta" : "Control";

@@ -325,7 +325,7 @@ const OWNER_MENTION_HANDLES = ["@Theo", "@Dylan"];
 const ACTIVE_CHANNEL_STORAGE_KEY = "lantor.activeChannelId";
 const CHANNEL_THREAD_MEMORY_STORAGE_KEY = "lantor.channelThreadMemory";
 const THREAD_PANEL_WIDTH_STORAGE_KEY = "lantor.threadPanelWidth";
-const THREAD_EXPANDED_STORAGE_KEY = "lantor.threadExpanded";
+const THREAD_LAYOUT_MODE_STORAGE_KEY = "lantor.threadLayoutMode";
 const AGENT_DRAWER_WIDTH_STORAGE_KEY = "lantor.agentDrawerWidth";
 const SIDEBAR_WIDTH_STORAGE_KEY = "lantor.sidebarWidth";
 const THEME_PREFERENCE_STORAGE_KEY = "lantor.themePreference";
@@ -903,6 +903,19 @@ function App() {
   const [showChannelAgentsModal, setShowChannelAgentsModal] = useState(false);
   const [showCreateAgentModal, setShowCreateAgentModal] = useState(false);
   const mobileViewport = useMobileViewport();
+  const [compactDesktop, setCompactDesktop] = useState(() => (
+    typeof window !== "undefined"
+      && typeof window.matchMedia === "function"
+      && window.matchMedia("(min-width: 761px) and (max-width: 1100px)").matches
+  ));
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia("(min-width: 761px) and (max-width: 1100px)");
+    const sync = () => setCompactDesktop(media.matches);
+    sync();
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, []);
   const [returnToCreateChannelAfterAgent, setReturnToCreateChannelAfterAgent] = useState(false);
   const [createChannelSubmitting, setCreateChannelSubmitting] = useState(false);
   const createChannelSubmittingRef = useRef(false);
@@ -965,9 +978,10 @@ function App() {
       : value;
     return Math.min(maxWidth, Math.max(MIN_THREAD_PANEL_WIDTH, preferredWidth));
   });
-  // Wide desktop only: the open thread takes over the conversation column.
+  // Wide desktop default: Focus mode (thread takes the main column with a
+  // clickable `← #channel` breadcrumb). Users can switch to Split view anytime.
   const [threadExpanded, setThreadExpanded] = useState(
-    () => window.localStorage.getItem(THREAD_EXPANDED_STORAGE_KEY) === "true",
+    () => window.localStorage.getItem(THREAD_LAYOUT_MODE_STORAGE_KEY) !== "split",
   );
   const [agentDrawerWidth, setAgentDrawerWidth] = useState(() => {
     const value = getStoredNumber(
@@ -2844,7 +2858,7 @@ function App() {
   }, [threadPanelWidth]);
 
   useEffect(() => {
-    window.localStorage.setItem(THREAD_EXPANDED_STORAGE_KEY, String(threadExpanded));
+    window.localStorage.setItem(THREAD_LAYOUT_MODE_STORAGE_KEY, threadExpanded ? "focus" : "split");
   }, [threadExpanded]);
 
   useEffect(() => {
@@ -3486,11 +3500,10 @@ function App() {
     );
     if (hydration.status === "pending") return;
     pendingChannelRestoreRef.current.delete(activeChannelId);
+    if (isMobileViewport() || threadExpanded || compactDesktop) return;
     openThread(hydration.threadId, activeChannelId);
-    if (!isMobileViewport()) {
-      dispatchNavigation({ type: "restoreThreadPanel", open: Boolean(hydration.threadId) });
-    }
-  }, [activeChannelId, data?.messages, loadingOlderChannelIds]);
+    dispatchNavigation({ type: "restoreThreadPanel", open: Boolean(hydration.threadId) });
+  }, [activeChannelId, compactDesktop, data?.messages, loadingOlderChannelIds, threadExpanded]);
 
   const activeRoot = activeThreadId ? rootMessages.find((m) => m.id === activeThreadId) ?? null : null;
 
@@ -4256,11 +4269,14 @@ function App() {
   }
 
   function restoreRememberedThreadForChannel(channelId: string) {
+    if (isMobileViewport() || threadExpanded || compactDesktop) {
+      dispatchNavigation({ type: "clearThread" });
+      dispatchNavigation({ type: "hideThread" });
+      return;
+    }
     const nextThreadId = rememberedThreadForChannel(channelId);
     openThread(nextThreadId, channelId);
-    if (!isMobileViewport()) {
-      dispatchNavigation({ type: "restoreThreadPanel", open: Boolean(nextThreadId) });
-    }
+    dispatchNavigation({ type: "restoreThreadPanel", open: Boolean(nextThreadId) });
   }
 
   function selectChannel(channelId: string) {
@@ -4269,6 +4285,13 @@ function App() {
     historyFocusedMessageIdRef.current = null;
     dispatchNavigation({ type: "showChannel" });
     dispatchNavigation({ type: "goToChannel", channelId, tab: nextChannel?.kind === "dm" ? "chat" : undefined });
+    if (isMobileViewport() || threadExpanded || compactDesktop) {
+      pendingChannelRestoreRef.current.delete(channelId);
+      dispatchNavigation({ type: "clearThread" });
+      dispatchNavigation({ type: "hideThread" });
+      setFocusedMessageId(null);
+      return;
+    }
     if (needsMessageLoad) {
       pendingChannelRestoreRef.current.add(channelId);
       dispatchNavigation({ type: "clearThread" });
@@ -4685,7 +4708,7 @@ function App() {
     if (!slidePanelOutRef.current(close)) close();
   }
 
-  function closeThreadPanel() {
+  function closeThreadPanel(focusRootId?: string | null) {
     if (activeThreadId && searchResultThreadIdRef.current === activeThreadId) {
       searchResultThreadIdRef.current = null;
     }
@@ -4693,6 +4716,12 @@ function App() {
       openThread(null);
       dispatchNavigation({ type: "hideThread" });
     });
+    if (focusRootId) {
+      setFocusedMessageId(null);
+      window.requestAnimationFrame(() => {
+        setFocusedMessageId(focusRootId);
+      });
+    }
   }
 
   function optimisticMessageAttachments(messageId: string, attachments: DraftAttachment[]): MessageAttachment[] {
@@ -5807,6 +5836,7 @@ function App() {
           : !selectedAgent
             ? "mobile-topbar"
             : null;
+  const desktopThreadFocus = !mobileViewport && showThread && !selectedAgent && (threadExpanded || compactDesktop);
   const activeFleetNode = fleetPlacement ? (
     <FleetIsland
       fleet={fleet}
@@ -6147,7 +6177,7 @@ function App() {
         onLoadOlderRootMessages={() => channel ? loadOlderRootMessages(channel.id) : Promise.resolve()}
         onToggleMessageSaved={setMessageSaved}
         antigravitySlashCommands={antigravityCapabilities?.commands ?? []}
-        topbarFleetSlot={fleetPlacement === "topbar" || fleetPlacement === "mobile-topbar" ? activeFleetNode : null}
+        topbarFleetSlot={fleetPlacement === "mobile-topbar" || (fleetPlacement === "topbar" && !desktopThreadFocus) ? activeFleetNode : null}
       />
 
       {selectedAgent ? (
@@ -6212,7 +6242,14 @@ function App() {
           taskTitleDrafts={taskTitleDrafts}
           replyDraft={replyDraft}
           replyAttachments={replyAttachments}
-          onClose={() => slidePanelOut(closeThreadPanel)}
+          onClose={() => slidePanelOut(() => closeThreadPanel())}
+          onReturnToChannel={(rootId) => slidePanelOut(() => closeThreadPanel(rootId))}
+          canNavigateBack={appHistoryIndex > 0}
+          canNavigateForward={appHistoryIndex < appHistoryMaxIndex}
+          navigateBack={() => navigateBack(() => {})}
+          navigateForward={navigateForward}
+          focusHeader={desktopThreadFocus}
+          desktopHeaderSlot={fleetPlacement === "topbar" && desktopThreadFocus ? activeFleetNode : null}
           setTaskTitleDraft={setTaskTitleDraft}
           saveTaskTitle={saveTaskTitle}
           claimTask={claimTask}

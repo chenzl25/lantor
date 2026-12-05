@@ -2018,6 +2018,134 @@ button,
   line-height: 16px;
 }
 
+.thread-focus-nav {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.thread-channel-back {
+  display: inline-flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(260px, 42vw);
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 11px;
+  border: 1px solid var(--accent-soft-border);
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+  font-size: var(--type-size-body);
+  font-weight: var(--type-weight-semibold);
+  line-height: 1;
+}
+
+.thread-channel-back svg {
+  flex: 0 0 auto;
+}
+
+.thread-channel-back-target {
+  display: inline-flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  align-items: center;
+  gap: 2px;
+}
+
+.thread-channel-back-target span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thread-channel-back:hover {
+  border-color: var(--accent-soft-hover-border);
+  background: var(--accent-soft-hover);
+  color: var(--accent-soft-hover-ink);
+}
+
+.thread-channel-back:focus-visible {
+  outline: none;
+  border-color: var(--accent-soft-hover-border);
+  box-shadow: 0 0 0 3px var(--state-focus-ring);
+}
+
+.thread-breadcrumb-sep {
+  flex: 0 0 auto;
+  color: var(--ink-muted);
+  font-size: var(--type-size-body);
+  opacity: 0.7;
+}
+
+.thread header .thread-breadcrumb-title {
+  display: inline-flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  color: var(--ink-primary);
+  font-size: var(--type-size-body);
+  font-weight: var(--type-weight-semibold);
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.thread header .thread-breadcrumb-title > span:first-child {
+  color: var(--ink-primary);
+  font-weight: var(--type-weight-semibold);
+}
+
+.thread header .thread-breadcrumb-count {
+  color: var(--ink-muted);
+  font-size: var(--type-size-meta);
+  font-weight: var(--type-weight-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.thread-desktop-fleet {
+  display: inline-flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  align-items: center;
+  margin-left: auto;
+}
+
+.thread-desktop-fleet ~ .thread-header-actions {
+  margin-left: 0;
+}
+
+.thread-layout-toggle {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 11px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-control);
+  color: var(--ink-primary);
+  font-size: var(--type-size-meta);
+  font-weight: var(--type-weight-semibold);
+  white-space: nowrap;
+}
+
+.thread-layout-toggle:hover {
+  border-color: var(--accent-soft-hover-border);
+  background: var(--surface-control-hover);
+  color: var(--accent-soft-hover-ink);
+}
+
+.thread-layout-toggle:focus-visible {
+  outline: none;
+  border-color: var(--accent-soft-hover-border);
+  box-shadow: 0 0 0 3px var(--state-focus-ring);
+}
+
 .thread-header-actions {
   display: inline-flex;
   flex: 0 0 auto;
@@ -7363,14 +7491,17 @@ body.resizing-column * {
 }
 
 .thread header {
+  position: relative;
+  z-index: 20;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
   min-width: 0;
   overflow: visible;
   border-bottom: 1px solid var(--line);
   background: var(--bg-header);
+  box-shadow: var(--surface-horizontal-edge);
 }
 
 .thread h2 {
@@ -8227,7 +8358,7 @@ body.resizing-column * {
 }
 
 @media (max-width: 1100px) {
-  .thread header .thread-expand-toggle {
+  .thread header .thread-layout-toggle {
     display: none;
   }
 }
@@ -16213,13 +16344,29 @@ body.resizing-column * {
   align-items: baseline;
   gap: 6px;
   min-width: 0;
+  overflow: hidden;
 }
 
 .fleet-island-copy strong {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
   color: var(--ink-primary);
   font-weight: var(--type-weight-semibold);
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+@container conversation (max-width: 640px) {
+  .fleet-island.placement-topbar {
+    flex-shrink: 0;
+  }
+
+  .fleet-island.placement-topbar .fleet-island-avatars,
+  .fleet-island.placement-topbar .fleet-island-sub,
+  .fleet-island.placement-topbar .fleet-elapsed {
+    display: none;
+  }
 }
 
 .fleet-island-sub {
