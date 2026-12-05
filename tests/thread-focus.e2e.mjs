@@ -340,6 +340,47 @@ async function runDesktop(browserType, label, captureScreenshots) {
       await saveCapture(page, "01-desktop-thread-focus-light.png");
     }
 
+    // 1b. Find in thread + floating ActivityProgressDock coexist on the exact same top row without shoving the dock down.
+    const rect = (sel) => page.locator(sel).first().evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width, height: r.height };
+    });
+    const dockBeforeFind = await rect(".thread .activity-progress-dock");
+    // Topbar Fleet pill primary label ("2 working") must not truncate while subtext is shown.
+    assert.equal(
+      await threadHeader.locator(".fleet-island-copy strong").evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+      true,
+      `${label}: Fleet primary label stays untruncated alongside subtext`,
+    );
+
+    await page.keyboard.press("ControlOrMeta+f");
+    const findBar = page.locator(".thread .thread-find-bar");
+    await findBar.waitFor();
+    await findBar.locator("input").fill("Focus");
+    await findBar.locator(".thread-find-count").filter({ hasText: /^\d+\/\d+$/ }).waitFor();
+
+    const dockDuringFind = await rect(".thread .activity-progress-dock");
+    const findDuringFocus = await rect(".thread .thread-find-bar");
+    assert.ok(Math.abs(dockDuringFind.top - dockBeforeFind.top) <= 1, `${label}: Find does not push floating progress dock down`);
+    assert.ok(Math.abs(dockDuringFind.left - dockBeforeFind.left) <= 1, `${label}: Find does not shift floating progress dock on wide desktop`);
+    assert.ok(Math.abs(dockDuringFind.top - findDuringFocus.top) <= 2, `${label}: Find and floating progress dock share the same top baseline`);
+    assert.ok(dockDuringFind.right + 10 <= findDuringFocus.left, `${label}: Find and floating progress dock have clean horizontal separation`);
+    assert.ok(findDuringFocus.width <= 272, `${label}: Find bar is compact (${findDuringFocus.width}px)`);
+
+    if (captureScreenshots) {
+      await page.waitForTimeout(200);
+      await saveCapture(page, "01b-desktop-focus-find-progress-light.png");
+      await page.emulateMedia({ colorScheme: "dark" });
+      await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
+      await page.waitForTimeout(200);
+      await saveCapture(page, "02b-desktop-focus-find-progress-dark.png");
+      await page.emulateMedia({ colorScheme: "light" });
+      await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
+    }
+
+    await findBar.getByRole("button", { name: "Close find", exact: true }).click();
+    await findBar.waitFor({ state: "detached" });
+
     // 2. Cross-channel jump via docked Live Fleet pill opens #vllm-dev thread with unmistakable `← #vllm-dev` breadcrumb.
     await threadHeader.locator(".fleet-island-pill").click();
     const neonEntry = page.locator(".fleet-island-popover .fleet-entry-main").filter({ hasText: "@Neon" });
@@ -396,6 +437,22 @@ async function runDesktop(browserType, label, captureScreenshots) {
       await saveCapture(page, "03-desktop-thread-split-light.png");
     }
 
+    // 5b. Even in 50/50 Split mode, Find + floating Progress dock stay on one single top row without vertical push.
+    await page.keyboard.press("ControlOrMeta+f");
+    await findBar.waitFor();
+    await findBar.locator("input").fill("Focus");
+    await findBar.locator(".thread-find-count").filter({ hasText: /^\d+\/\d+$/ }).waitFor();
+    const splitDock = await rect(".thread .activity-progress-dock");
+    const splitFind = await rect(".thread .thread-find-bar");
+    assert.ok(Math.abs(splitDock.top - splitFind.top) <= 2, `${label}: split mode keeps Find and progress dock on one top row`);
+    assert.ok(splitDock.right + 6 <= splitFind.left, `${label}: split mode keeps Find and progress dock non-overlapping`);
+    if (captureScreenshots) {
+      await page.waitForTimeout(200);
+      await saveCapture(page, "03b-desktop-split-find-progress-light.png");
+    }
+    await findBar.getByRole("button", { name: "Close find", exact: true }).click();
+    await findBar.waitFor({ state: "detached" });
+
     // 6. Compact desktop (1024×900): Focus breadcrumb header stays active, Split toggle hidden, sidebar channel switch still lands on channel feed.
     await page.setViewportSize({ width: 1024, height: 900 });
     await page.locator(".thread.thread-focus-mode").waitFor();
@@ -451,6 +508,32 @@ async function runIphone(captureScreenshots) {
       await page.waitForTimeout(380);
       await saveCapture(page, "04-iphone-thread-focus.png");
     }
+
+    // Mobile Find + floating Progress dock stack full-width with identical left/right edges (no diagonal stagger).
+    await page.locator(".thread").getByRole("button", { name: "Thread options", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Find in thread", exact: true }).click();
+    const mobileFindBar = page.locator(".thread .thread-find-bar");
+    await mobileFindBar.waitFor();
+    await mobileFindBar.locator("input").fill("Focus");
+    await mobileFindBar.locator(".thread-find-count").filter({ hasText: /^\d+\/\d+$/ }).waitFor();
+    const mobileRects = await page.evaluate(() => {
+      const f = document.querySelector(".thread .thread-find-bar").getBoundingClientRect();
+      const d = document.querySelector(".thread .activity-progress-dock").getBoundingClientRect();
+      return {
+        find: { top: f.top, bottom: f.bottom, left: f.left, right: f.right },
+        dock: { top: d.top, bottom: d.bottom, left: d.left, right: d.right },
+      };
+    });
+    assert.ok(Math.abs(mobileRects.find.left - mobileRects.dock.left) <= 2 && Math.abs(mobileRects.find.right - mobileRects.dock.right) <= 2,
+      "webkit iphone: Find and floating progress dock align edge-to-edge");
+    assert.ok(mobileRects.dock.top >= mobileRects.find.bottom + 4,
+      "webkit iphone: Find sits cleanly above floating progress dock without overlap");
+    if (captureScreenshots) {
+      await page.waitForTimeout(200);
+      await saveCapture(page, "04b-iphone-find-progress.png");
+    }
+    await mobileFindBar.getByRole("button", { name: "Close find", exact: true }).click();
+    await mobileFindBar.waitFor({ state: "detached" });
 
     await page.locator(".thread").getByRole("button", { name: "Back to channel", exact: true }).click();
     await page.locator(".thread").waitFor({ state: "detached" });

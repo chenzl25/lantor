@@ -8080,11 +8080,34 @@ body.resizing-column * {
   overflow: hidden;
 }
 
-.thread-progress-layer {
+.thread-top-overlay {
   position: absolute;
-  top: 0;
-  right: 0;
-  left: 0;
+  top: 8px;
+  right: 12px;
+  left: 12px;
+  z-index: 9;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 520px) minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.thread-top-overlay .thread-progress-layer {
+  position: static;
+  grid-column: 2;
+  justify-self: center;
+  width: 100%;
+  padding: 0;
+}
+
+.thread-top-overlay:not(.has-progress) .thread-progress-layer {
+  display: none;
+}
+
+.thread-top-overlay .thread-progress-layer .activity-progress-dock {
+  width: 100%;
+  max-width: 520px;
 }
 
 .thread-scroll {
@@ -8141,21 +8164,22 @@ body.resizing-column * {
   opacity: 0;
   animation: message-list-syncing-in 160ms ease-out 400ms forwards;
 }
-/* Thread find (Cmd+F): a bar floating over the top of the thread. */
+/* Thread find (Cmd+F): compact floating bar sharing the top overlay baseline
+   with the floating ActivityProgressDock so neither shoves the other down. */
 .thread-find-bar {
-  position: absolute;
-  top: 8px;
-  right: 12px;
-  z-index: 9;
+  grid-column: 3;
+  justify-self: end;
   display: flex;
   align-items: center;
   gap: 2px;
-  width: min(380px, calc(100% - 24px));
-  padding: 3px 3px 3px 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 12px;
+  width: min(268px, 100%);
+  min-height: 42px;
+  padding: 4px 5px 4px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
   background: var(--surface-floating);
   box-shadow: var(--surface-shadow);
+  pointer-events: auto;
 }
 
 .thread-find-icon {
@@ -8167,7 +8191,7 @@ body.resizing-column * {
   flex: 1 1 auto;
   min-width: 0;
   height: 32px;
-  padding: 0 6px;
+  padding: 0 5px;
   border: 0;
   outline: none;
   background: transparent;
@@ -8182,7 +8206,7 @@ body.resizing-column * {
 
 .thread-find-count {
   flex: 0 0 auto;
-  padding: 0 4px;
+  padding: 0 3px;
   color: var(--muted);
   font-size: var(--type-size-caption);
   font-variant-numeric: tabular-nums;
@@ -8190,12 +8214,81 @@ body.resizing-column * {
 }
 
 .thread-find-bar .icon-button {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
 }
 
-.thread-scroll-shell.finding .thread-progress-layer {
-  top: 52px;
+@container thread (max-width: 1099px) {
+  .thread-top-overlay {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .thread-top-overlay .thread-progress-layer {
+    grid-column: 1;
+    max-width: 520px;
+  }
+
+  .thread-top-overlay .thread-find-bar {
+    grid-column: 1;
+    justify-self: end;
+    width: min(280px, 100%);
+  }
+
+  .thread-top-overlay.finding.has-progress {
+    grid-template-columns: minmax(0, 1fr) minmax(220px, 260px);
+  }
+
+  .thread-top-overlay.finding.has-progress .thread-progress-layer {
+    grid-column: 1;
+    justify-self: center;
+  }
+
+  .thread-top-overlay.finding.has-progress .thread-find-bar {
+    grid-column: 2;
+    width: 100%;
+  }
+}
+
+@container thread (max-width: 680px) {
+  .thread-top-overlay.finding.has-progress {
+    grid-template-columns: minmax(0, 1fr) 232px;
+  }
+
+  .thread-find-bar {
+    padding: 4px 4px 4px 8px;
+  }
+
+  .thread-find-bar .icon-button {
+    width: 26px;
+    height: 26px;
+  }
+}
+
+@container thread (max-width: 559px) {
+  .thread-top-overlay.finding.has-progress {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  .thread-top-overlay.finding .thread-find-bar,
+  .thread-top-overlay.finding.has-progress .thread-find-bar {
+    grid-column: 1;
+    grid-row: 1;
+    justify-self: stretch;
+    width: 100%;
+  }
+
+  .thread-top-overlay.finding.has-progress .thread-progress-layer {
+    grid-column: 1;
+    grid-row: 2;
+    max-width: none;
+  }
+
+  .thread-top-overlay.finding.has-progress .thread-progress-layer .activity-progress-dock {
+    max-width: none;
+  }
 }
 
 ::highlight(lantor-thread-find) {
@@ -16344,18 +16437,22 @@ body.resizing-column * {
 }
 
 .fleet-island-copy strong {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
+  flex: 0 0 auto;
   color: var(--ink-primary);
   font-weight: var(--type-weight-semibold);
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 @container conversation (max-width: 640px) {
   .fleet-island.placement-topbar {
     flex-shrink: 0;
+  }
+
+  .fleet-island.placement-topbar .fleet-island-copy strong {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .fleet-island.placement-topbar .fleet-island-avatars,

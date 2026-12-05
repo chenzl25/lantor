@@ -1132,14 +1132,18 @@ export function ThreadPanel({
       <section className="thread-focus">
         <CodeAnnotationSurfaceContext.Provider value={threadAnnotationSurface}>
         <div className={threadFind.open ? "thread-scroll-shell finding" : "thread-scroll-shell"}>
-          <div className="thread-progress-layer">
-            <ActivityProgressDock
-              progress={progress}
-              onOpenWorkItem={openWorkItem}
-              onLoadActivityHistory={loadActivityHistory}
-            />
+          <div
+            className={`thread-top-overlay${threadFind.open && activeRoot ? " finding" : ""}${progress.length > 0 ? " has-progress" : ""}`}
+          >
+            <div className="thread-progress-layer">
+              <ActivityProgressDock
+                progress={progress}
+                onOpenWorkItem={openWorkItem}
+                onLoadActivityHistory={loadActivityHistory}
+              />
+            </div>
+            {threadFind.open && activeRoot && <ThreadFindBar find={threadFind} />}
           </div>
-          {threadFind.open && activeRoot && <ThreadFindBar find={threadFind} />}
           <div
             ref={threadScrollRef}
             className="thread-scroll"

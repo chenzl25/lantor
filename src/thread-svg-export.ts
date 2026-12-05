@@ -69,6 +69,7 @@ function removeTransientUi(clone: HTMLElement) {
   const selectors = [
     ".thread-resize-handle",
     ".thread-back-to-bottom",
+    ".thread-top-overlay",
     ".thread-progress-layer",
     ".message-hover-actions",
     ".mobile-message-save-tag",
@@ -165,6 +166,7 @@ function buildThreadExportOverrides(panelWidth: number) {
         overflow: visible !important;
       }
 
+      .thread[data-exported-thread="true"] .thread-top-overlay,
       .thread[data-exported-thread="true"] .thread-progress-layer,
       .thread[data-exported-thread="true"] .thread-back-to-bottom,
       .thread[data-exported-thread="true"] .thread-resize-handle,
