@@ -13,7 +13,11 @@ export function titleCaseIdentifier(value: string) {
   return value
     .split(/[_-]+/)
     .filter(Boolean)
-    .map((part) => `${part.charAt(0).toUpperCase()}${part.slice(1)}`)
+    .map((part) => {
+      const lower = part.toLowerCase();
+      if (lower === "ai" || lower === "api") return lower.toUpperCase();
+      return `${part.charAt(0).toUpperCase()}${part.slice(1)}`;
+    })
     .join(" ");
 }
 
@@ -80,10 +84,17 @@ export function visibleSubscriptionWindows(subscription: AgentSubscriptionStatus
   ) ?? [];
 }
 
-/** What the account has instead of usage windows: credits, or billing per use. */
-export function creditsSummary(subscription: Pick<AgentSubscriptionStatus, "status" | "credits">) {
+/** What the account has instead of (or alongside) usage windows: credits, per-use billing, or unmetered quota. */
+export function creditsSummary(
+  subscription: Pick<AgentSubscriptionStatus, "status" | "credits"> & Partial<Pick<AgentSubscriptionStatus, "billing">>,
+  hasWindows = false,
+) {
   const credits = subscription.credits;
-  const note = subscription.status === "limited" ? "Spend limit reached" : "No usage windows";
+  const note = subscription.status === "limited"
+    ? "Spend limit reached"
+    : hasWindows
+      ? "Extra credits"
+      : "No usage windows";
   if (credits?.unlimited) return { label: "Credits", value: "Unlimited", note };
   if (credits?.balance != null) {
     const balance = Number(credits.balance);
@@ -92,19 +103,14 @@ export function creditsSummary(subscription: Pick<AgentSubscriptionStatus, "stat
       : credits.balance;
     return { label: "Credits", value: `${value} left`, note };
   }
+  if (subscription.billing === "unmetered") {
+    return {
+      label: "Quota",
+      value: "No account cap",
+      note: subscription.status === "limited" ? "Usage limit reached" : "No quota summary",
+    };
+  }
   return { label: "Billing", value: "Pay as you go", note };
-}
-
-/**
- * True when the provider reports actionable quota data (percent windows,
- * credit balance / unlimited credits, or a warning/limit alert). Plain
- * windowless Pay-as-you-go accounts return false so hover cards avoid clutter.
- */
-export function hasActionableQuota(subscription: AgentSubscriptionStatus | null | undefined): subscription is AgentSubscriptionStatus {
-  if (!subscription) return false;
-  if (visibleSubscriptionWindows(subscription).length > 0) return true;
-  if (subscription.credits?.unlimited || subscription.credits?.balance != null) return true;
-  return subscription.status === "limited" || subscription.status === "warning";
 }
 
 /** The last activity payload read per agent, so reopening a hover card starts at full height. */
@@ -199,7 +205,7 @@ export function AgentRecentActivityCard({
   );
 }
 
-/** Real provider quota cards (usage windows or credit balance), shared by hover & profile views. */
+/** Real provider quota/billing cards (usage windows, credits, pay-as-you-go, or unmetered quota). */
 export function AgentQuotaCards({
   subscription,
   showMeta = false,
@@ -208,7 +214,11 @@ export function AgentQuotaCards({
   showMeta?: boolean;
 }) {
   const windows = visibleSubscriptionWindows(subscription);
+  const hasExplicitCredits = Boolean(subscription.credits?.unlimited || subscription.credits?.balance != null);
+  const updatedText = `Updated ${formatRelativeTime(subscription.observed_at)}${subscriptionStatusIsStale(subscription.observed_at) ? " · stale" : ""}`;
+
   if (windows.length > 0) {
+    const extraCredits = hasExplicitCredits ? creditsSummary(subscription, true) : null;
     return (
       <>
         {windows.map((window) => {
@@ -239,6 +249,25 @@ export function AgentQuotaCards({
             </div>
           );
         })}
+        {extraCredits && (
+          <div className={`subscription-card tone-${subscription.status === "limited" ? "danger" : "available"}`}>
+            <div className="subscription-card-head">
+              <span>{extraCredits.label}</span>
+              <strong>{extraCredits.value}</strong>
+            </div>
+            <div className="subscription-card-meta">
+              <span>{extraCredits.note}</span>
+              {showMeta && (
+                <time title={subscription.observed_at}>{updatedText}</time>
+              )}
+            </div>
+          </div>
+        )}
+        {showMeta && !extraCredits && (
+          <time className="agent-hover-quota-updated" title={subscription.observed_at}>
+            {updatedText}
+          </time>
+        )}
       </>
     );
   }
@@ -253,10 +282,7 @@ export function AgentQuotaCards({
       <div className="subscription-card-meta">
         <span>{credits.note}</span>
         {showMeta && (
-          <time title={subscription.observed_at}>
-            Updated {formatRelativeTime(subscription.observed_at)}
-            {subscriptionStatusIsStale(subscription.observed_at) ? " · stale" : ""}
-          </time>
+          <time title={subscription.observed_at}>{updatedText}</time>
         )}
       </div>
     </div>

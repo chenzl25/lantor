@@ -23,7 +23,6 @@ import { AgentCliUpdateHint } from "./AgentCliVersion";
 import {
   AgentQuotaCards,
   AgentRecentActivityCard,
-  hasActionableQuota,
   subscriptionStatusLabel,
   titleCaseIdentifier,
 } from "./AgentSubscriptionUsage";
@@ -358,7 +357,6 @@ export function AgentAvatarWithProfile({
   const hasModelConfig = Boolean(resolvedModelLabel || resolvedEffort || resolvedMode || resolvedTier);
 
   const subscription = agent.subscription_status ?? null;
-  const showQuota = hasActionableQuota(subscription);
   const runtimeHeaderLabel = subscription?.plan
     ? `${runtimeDisplayLabel(subscription.provider || agent.runtime)} · ${titleCaseIdentifier(subscription.plan)}`
     : runtimeDisplayLabel(agent.runtime);
@@ -467,7 +465,7 @@ export function AgentAvatarWithProfile({
                 <span>{runtimeHeaderLabel}</span>
               </div>
 
-              {showQuota && subscription && (subscription.status === "limited" || subscription.status === "warning") && (
+              {subscription && (subscription.status === "limited" || subscription.status === "warning") && (
                 <div className="subscription-summary">
                   <span className={`subscription-status status-${subscription.status}`}>
                     {subscriptionStatusLabel(subscription.status)}
@@ -500,7 +498,7 @@ export function AgentAvatarWithProfile({
                   />
                 )}
 
-                {showQuota && subscription && (
+                {subscription && (
                   <AgentQuotaCards subscription={subscription} showMeta />
                 )}
 

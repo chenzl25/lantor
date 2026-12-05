@@ -1,13 +1,18 @@
+use std::collections::HashMap;
 use std::env;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-use chrono::{SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::Value;
 use sqlx::SqlitePool;
+use tokio::process::Command;
+use tokio::time::timeout;
 use uuid::Uuid;
 
-use crate::agent_environment::agent_environment_value;
+use crate::agent_environment::{agent_environment_value, apply_agent_environment_variables};
 use crate::app::{to_string, CommandResult};
 use crate::db::expand_home_path;
 use crate::models::{AgentCredits, AgentSubscriptionStatus, AgentSubscriptionWindow};
@@ -19,7 +24,7 @@ pub(crate) struct AgentSubscriptionSnapshot {
     pub(crate) plan: Option<String>,
     pub(crate) status: String,
     pub(crate) windows: Vec<AgentSubscriptionWindow>,
-    /// `windows`, `credits` or `metered`; see [`AgentSubscriptionStatus`].
+    /// `windows`, `credits`, `metered`, or `unmetered`; see [`AgentSubscriptionStatus`].
     pub(crate) billing: String,
     pub(crate) credits: Option<AgentCredits>,
     pub(crate) account_id: Option<String>,
@@ -28,6 +33,9 @@ pub(crate) struct AgentSubscriptionSnapshot {
 const BILLING_WINDOWS: &str = "windows";
 const BILLING_CREDITS: &str = "credits";
 const BILLING_METERED: &str = "metered";
+const BILLING_UNMETERED: &str = "unmetered";
+const ANTIGRAVITY_USAGE_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+const ANTIGRAVITY_USAGE_PROBE_TTL: Duration = Duration::from_secs(5 * 60);
 
 pub(crate) async fn persist_agent_subscription_status(
     pool: &SqlitePool,
@@ -399,6 +407,353 @@ fn quota_status(reached: bool, windows: &[AgentSubscriptionWindow]) -> String {
     }
 }
 
+fn parse_reset_timestamp(value: &Value) -> Option<i64> {
+    if let Some(ts) = value.as_i64() {
+        return Some(if ts > 10_000_000_000 { ts / 1000 } else { ts });
+    }
+    if let Some(ts) = value.as_f64().filter(|v| v.is_finite()) {
+        let secs = if ts > 10_000_000_000.0 {
+            ts / 1000.0
+        } else {
+            ts
+        };
+        return Some(secs.round() as i64);
+    }
+    value
+        .as_str()
+        .and_then(|raw| DateTime::parse_from_rfc3339(raw.trim()).ok())
+        .map(|dt| dt.timestamp())
+}
+
+fn antigravity_used_percent(obj: &serde_json::Map<String, Value>) -> Option<f64> {
+    if let Some(nested) = obj
+        .get("quotaInfo")
+        .or_else(|| obj.get("quota_info"))
+        .and_then(Value::as_object)
+    {
+        if let Some(pct) = antigravity_used_percent(nested) {
+            return Some(pct);
+        }
+    }
+    if let Some(used) = obj
+        .get("usedPercent")
+        .or_else(|| obj.get("used_percent"))
+        .or_else(|| obj.get("used_percentage"))
+        .and_then(Value::as_f64)
+    {
+        return Some(used.clamp(0.0, 100.0));
+    }
+    if let Some(remaining) = obj
+        .get("remainingPercent")
+        .or_else(|| obj.get("remaining_percent"))
+        .or_else(|| obj.get("remaining_percentage"))
+        .and_then(Value::as_f64)
+    {
+        return Some((100.0 - remaining).clamp(0.0, 100.0));
+    }
+    if let Some(fraction) = obj
+        .get("remainingFraction")
+        .or_else(|| obj.get("remaining_fraction"))
+        .and_then(Value::as_f64)
+    {
+        return Some(((1.0 - fraction) * 100.0).clamp(0.0, 100.0));
+    }
+    if let Some(utilization) = obj.get("utilization").and_then(Value::as_f64) {
+        let pct = if utilization <= 1.0 {
+            utilization * 100.0
+        } else {
+            utilization
+        };
+        return Some(pct.clamp(0.0, 100.0));
+    }
+    None
+}
+
+fn antigravity_reset_timestamp(obj: &serde_json::Map<String, Value>) -> Option<i64> {
+    if let Some(ts) = obj
+        .get("resetsAt")
+        .or_else(|| obj.get("resets_at"))
+        .or_else(|| obj.get("resetAt"))
+        .or_else(|| obj.get("reset_at"))
+        .or_else(|| obj.get("resetTime"))
+        .or_else(|| obj.get("reset_time"))
+        .and_then(parse_reset_timestamp)
+    {
+        return Some(ts);
+    }
+    obj.get("quotaInfo")
+        .or_else(|| obj.get("quota_info"))
+        .and_then(Value::as_object)
+        .and_then(antigravity_reset_timestamp)
+}
+
+fn antigravity_credits(root: &serde_json::Map<String, Value>) -> Option<AgentCredits> {
+    let raw = root
+        .get("credits")
+        .or_else(|| root.get("aiCredits"))
+        .or_else(|| root.get("ai_credits"))
+        .or_else(|| root.get("remainingCredits"))
+        .or_else(|| root.get("remaining_credits"))?;
+    match raw {
+        Value::Number(num) => Some(AgentCredits {
+            unlimited: false,
+            balance: Some(num.to_string()),
+        }),
+        Value::String(text) if !text.trim().is_empty() => Some(AgentCredits {
+            unlimited: text.trim().eq_ignore_ascii_case("unlimited"),
+            balance: (!text.trim().eq_ignore_ascii_case("unlimited"))
+                .then(|| text.trim().to_owned()),
+        }),
+        Value::Object(obj) => {
+            let unlimited = obj
+                .get("unlimited")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let balance = obj
+                .get("balance")
+                .or_else(|| obj.get("remaining"))
+                .or_else(|| obj.get("available"))
+                .and_then(|v| match v {
+                    Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+                    Value::Number(n) => Some(n.to_string()),
+                    _ => None,
+                });
+            (unlimited || balance.is_some()).then_some(AgentCredits { unlimited, balance })
+        }
+        _ => None,
+    }
+}
+
+/// Parses `agy usage --output-format json` stdout/stderr into a unified
+/// [`AgentSubscriptionSnapshot`].
+///
+/// Personal plans with model quotas or AI credits populate real `% left`
+/// windows and/or credit balance; accounts where `agy usage` explicitly reports
+/// that no quota summary is available record an `unmetered` available snapshot
+/// so Antigravity hover cards stay consistent with Codex and Claude.
+pub(crate) fn antigravity_subscription_status_from_output(
+    stdout: &str,
+    stderr: &str,
+    success: bool,
+) -> Option<AgentSubscriptionSnapshot> {
+    let combined_lower = format!("{stdout}\n{stderr}").to_ascii_lowercase();
+    if combined_lower.contains("no quota summary is available") {
+        return Some(AgentSubscriptionSnapshot {
+            provider: "antigravity".to_owned(),
+            plan: None,
+            status: "available".to_owned(),
+            windows: Vec::new(),
+            billing: BILLING_UNMETERED.to_owned(),
+            credits: None,
+            account_id: None,
+        });
+    }
+    if !success {
+        return None;
+    }
+    let parsed: Value = serde_json::from_str(stdout.trim()).ok()?;
+    let outer = parsed.as_object()?;
+    let root = outer
+        .get("data")
+        .or_else(|| outer.get("result"))
+        .or_else(|| outer.get("summary"))
+        .and_then(Value::as_object)
+        .unwrap_or(outer);
+    let plan = root
+        .get("plan")
+        .or_else(|| root.get("planName"))
+        .or_else(|| root.get("plan_name"))
+        .or_else(|| root.get("tier"))
+        .or_else(|| root.get("subscriptionTier"))
+        .or_else(|| outer.get("plan"))
+        .or_else(|| outer.get("planName"))
+        .or_else(|| outer.get("tier"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let credits = antigravity_credits(root).or_else(|| antigravity_credits(outer));
+
+    let mut windows = Vec::new();
+    let push_window = |windows: &mut Vec<AgentSubscriptionWindow>,
+                       fallback_id: &str,
+                       obj: &serde_json::Map<String, Value>| {
+        let Some(used_percent) = antigravity_used_percent(obj) else {
+            return;
+        };
+        let id = obj
+            .get("id")
+            .or_else(|| obj.get("modelGroup"))
+            .or_else(|| obj.get("model_group"))
+            .or_else(|| obj.get("poolName"))
+            .or_else(|| obj.get("pool_name"))
+            .or_else(|| obj.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback_id)
+            .to_owned();
+        let label = obj
+            .get("label")
+            .or_else(|| obj.get("displayName"))
+            .or_else(|| obj.get("display_name"))
+            .or_else(|| obj.get("title"))
+            .or_else(|| obj.get("poolName"))
+            .or_else(|| obj.get("pool_name"))
+            .or_else(|| obj.get("modelGroup"))
+            .or_else(|| obj.get("model_group"))
+            .or_else(|| obj.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| title_case_identifier(&id));
+        let resets_at = antigravity_reset_timestamp(obj);
+        windows.push(AgentSubscriptionWindow {
+            id,
+            label,
+            used_percent,
+            resets_at,
+        });
+    };
+
+    for list_key in [
+        "windows",
+        "quotas",
+        "modelQuotas",
+        "model_quotas",
+        "pools",
+        "quotaPools",
+        "quota_pools",
+        "groups",
+        "buckets",
+    ] {
+        if let Some(items) = root.get(list_key).and_then(Value::as_array) {
+            for (idx, item) in items.iter().enumerate() {
+                if let Some(obj) = item.as_object() {
+                    push_window(&mut windows, &format!("agy:{idx}"), obj);
+                }
+            }
+        } else if let Some(map) = root.get(list_key).and_then(Value::as_object) {
+            for (key, item) in map {
+                if let Some(obj) = item.as_object() {
+                    push_window(&mut windows, key, obj);
+                }
+            }
+        }
+    }
+
+    let reached = root
+        .get("limited")
+        .or_else(|| root.get("exhausted"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || root.get("status").and_then(Value::as_str).is_some_and(|s| {
+            matches!(
+                s.to_ascii_lowercase().as_str(),
+                "limited" | "exhausted" | "blocked"
+            )
+        });
+
+    let billing = if !windows.is_empty() {
+        BILLING_WINDOWS
+    } else if credits.is_some() {
+        BILLING_CREDITS
+    } else {
+        BILLING_UNMETERED
+    };
+    let status = if windows.is_empty() {
+        if reached { "limited" } else { "available" }.to_owned()
+    } else {
+        quota_status(reached, &windows)
+    };
+    let account_id = root
+        .get("accountId")
+        .or_else(|| root.get("account_id"))
+        .or_else(|| root.get("email"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    Some(AgentSubscriptionSnapshot {
+        provider: "antigravity".to_owned(),
+        plan,
+        status,
+        windows,
+        billing: billing.to_owned(),
+        credits,
+        account_id,
+    })
+}
+
+fn antigravity_probe_timestamps() -> &'static Mutex<HashMap<Uuid, Instant>> {
+    static PROBED: OnceLock<Mutex<HashMap<Uuid, Instant>>> = OnceLock::new();
+    PROBED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Best-effort background refresh of an Antigravity agent's quota/plan status
+/// via `agy usage --output-format json`, throttled per agent to avoid spawning
+/// a probe on every turn.
+pub(crate) async fn refresh_antigravity_subscription_status_if_due(
+    pool: SqlitePool,
+    agent_id: Uuid,
+    environment_variables: String,
+) {
+    {
+        let mut probed = antigravity_probe_timestamps()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = Instant::now();
+        if probed
+            .get(&agent_id)
+            .is_some_and(|last| now.duration_since(*last) < ANTIGRAVITY_USAGE_PROBE_TTL)
+        {
+            return;
+        }
+        probed.insert(agent_id, now);
+    }
+
+    let mut command = Command::new("agy");
+    command.args(["usage", "--output-format", "json"]);
+    command.stdin(std::process::Stdio::null());
+    command.kill_on_drop(true);
+    if apply_agent_environment_variables(&mut command, &environment_variables).is_err() {
+        return;
+    }
+    let Ok(Ok(output)) = timeout(ANTIGRAVITY_USAGE_PROBE_TIMEOUT, command.output()).await else {
+        return;
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if let Some(snapshot) =
+        antigravity_subscription_status_from_output(&stdout, &stderr, output.status.success())
+    {
+        let _ = persist_agent_subscription_status(&pool, agent_id, &snapshot).await;
+    }
+}
+
+/// Checks if an agent uses the Antigravity runtime and, if so, refreshes its
+/// quota summary in the background (respecting the per-agent 5-minute TTL).
+pub(crate) async fn maybe_refresh_antigravity_subscription_status_for_agent(
+    pool: SqlitePool,
+    agent_id: Uuid,
+) {
+    let Ok(Some((runtime, environment_variables))) = sqlx::query_as::<_, (String, String)>(
+        "select runtime, environment_variables from agents where id = $1",
+    )
+    .bind(agent_id)
+    .fetch_optional(&pool)
+    .await
+    else {
+        return;
+    };
+    if runtime != "antigravity" {
+        return;
+    }
+    refresh_antigravity_subscription_status_if_due(pool, agent_id, environment_variables).await;
+}
+
 fn subscription_window_label(duration_mins: i64) -> String {
     match duration_mins {
         10_080 => "Weekly".to_owned(),
@@ -459,9 +814,9 @@ mod tests {
     use crate::test_support::{drop_test_schema, insert_test_agent, test_pool};
 
     use super::{
-        claude_config_path, claude_login_status, claude_subscription_status_from_event,
-        codex_subscription_status_from_response, is_claude_login_init,
-        persist_agent_subscription_status, AgentSubscriptionSnapshot,
+        antigravity_subscription_status_from_output, claude_config_path, claude_login_status,
+        claude_subscription_status_from_event, codex_subscription_status_from_response,
+        is_claude_login_init, persist_agent_subscription_status, AgentSubscriptionSnapshot,
     };
 
     #[test]
@@ -712,6 +1067,75 @@ mod tests {
         assert_eq!(snapshot.status, "available");
         assert_eq!(snapshot.windows[0].used_percent, 42.5);
         assert_eq!(snapshot.windows[0].resets_at, Some(1_788_348_600));
+    }
+
+    #[test]
+    fn parses_antigravity_usage_windows_credits_and_unmetered_accounts() {
+        // Paid/personal Antigravity plan returning model-pool quotas + AI credits.
+        let snapshot = antigravity_subscription_status_from_output(
+            &json!({
+                "plan": "ai_pro",
+                "aiCredits": { "balance": 1250.5, "unlimited": false },
+                "quotaPools": [
+                    {
+                        "id": "gemini_pro",
+                        "displayName": "Gemini Pro",
+                        "quotaInfo": {
+                            "remainingFraction": 0.72,
+                            "resetTime": "2026-12-06T08:00:00Z"
+                        }
+                    },
+                    {
+                        "id": "weekly_pool",
+                        "label": "Weekly",
+                        "usedPercent": 92.0,
+                        "resetsAt": 1_796_600_000
+                    }
+                ]
+            })
+            .to_string(),
+            "",
+            true,
+        )
+        .expect("antigravity JSON usage should parse");
+        assert_eq!(snapshot.provider, "antigravity");
+        assert_eq!(snapshot.plan.as_deref(), Some("ai_pro"));
+        assert_eq!(snapshot.billing, "windows");
+        assert_eq!(snapshot.status, "warning");
+        assert_eq!(snapshot.windows.len(), 2);
+        assert_eq!(snapshot.windows[0].label, "Gemini Pro");
+        assert!((snapshot.windows[0].used_percent - 28.0).abs() < 0.001);
+        assert_eq!(snapshot.windows[0].resets_at, Some(1_796_544_000));
+        assert_eq!(snapshot.windows[1].label, "Weekly");
+        assert_eq!(snapshot.windows[1].used_percent, 92.0);
+        assert_eq!(
+            snapshot.credits,
+            Some(AgentCredits {
+                unlimited: false,
+                balance: Some("1250.5".to_owned()),
+            })
+        );
+
+        // Enterprise/internal account with no personal quota summary.
+        let unmetered = antigravity_subscription_status_from_output(
+            "",
+            "Error: no quota summary is available for this account\n",
+            false,
+        )
+        .expect("unmetered account message should record an available unmetered status");
+        assert_eq!(unmetered.provider, "antigravity");
+        assert_eq!(unmetered.billing, "unmetered");
+        assert_eq!(unmetered.status, "available");
+        assert!(unmetered.windows.is_empty());
+        assert_eq!(unmetered.credits, None);
+
+        // Unrelated CLI error must not overwrite existing status.
+        assert!(antigravity_subscription_status_from_output(
+            "",
+            "Error: authentication required",
+            false,
+        )
+        .is_none());
     }
 
     #[tokio::test]

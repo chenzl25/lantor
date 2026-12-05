@@ -58,6 +58,7 @@ use crate::runtime::{
         WarmProvider, WarmRegistry, WarmRuntime, WarmState, WARM_TURN_STALL_TIMEOUT,
     },
 };
+use crate::subscription_status::refresh_antigravity_subscription_status_if_due;
 use crate::ui_notifications::reconcile_work_item_change;
 use crate::usage::{record_turn_usage, RunUsage};
 
@@ -889,6 +890,11 @@ async fn spawn_warm_antigravity_runtime(
         agent_id,
         runtime.clone(),
     ));
+    tokio::spawn(refresh_antigravity_subscription_status_if_due(
+        pool.clone(),
+        agent_id,
+        config.environment_variables.to_owned(),
+    ));
     Ok(runtime)
 }
 
@@ -1109,7 +1115,14 @@ pub(crate) async fn supervisor_start_antigravity_streaming_agent(
     )
     .await
     {
-        Ok(runtime) => runtime,
+        Ok(runtime) => {
+            tokio::spawn(refresh_antigravity_subscription_status_if_due(
+                pool.clone(),
+                agent_id,
+                environment_variables.clone(),
+            ));
+            runtime
+        }
         Err(SpawnAntigravityError::AuthRequired(detail)) => {
             // Keep the work item queued, pause Antigravity dispatch, and raise
             // a single system login card.

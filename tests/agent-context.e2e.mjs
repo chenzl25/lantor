@@ -69,6 +69,23 @@ const dune = {
   role: "Systems engineer",
   description: "Builds runtime tooling",
   context_tokens: 459_600,
+  subscription_status: {
+    provider: "antigravity",
+    plan: "ai_pro",
+    status: "available",
+    windows: [
+      {
+        id: "gemini_pro",
+        label: "Gemini Pro",
+        used_percent: 28,
+        resets_at: Math.floor(now.getTime() / 1000) + 3 * 3600,
+      },
+    ],
+    observed_at: iso(-3),
+    billing: "windows",
+    credits: { unlimited: false, balance: "1250" },
+    account_id: null,
+  },
 };
 const run = (extra = {}) => ({ id: id(900), agent_id: aster.id, agent_handle: "Aster", work_item_id: null, command: "fixture",
   working_directory: "", status: "running", pid: null, exit_code: null, log: "", started_at: iso(-1), stopped_at: null,
@@ -115,6 +132,7 @@ const api = createServer(async (req, res) => {
       apps: toolsSection, mcp: toolsSection, plugins: toolsSection, skills: toolsSection }; break;
     case "/api/load_cli_version": result = { runtime: args.runtime, command: args.runtime, installed: "1.0.0", latest: "1.0.0",
       update_available: false, problem: null, checked_at: now.toISOString() }; break;
+    case "/api/load_antigravity_capabilities": result = { models: [], modes: [], commands: [] }; break;
     case "/api/load_agent_spend":
       result = {
         agent: { last_day_micros: 0, last_week_micros: 0, last_month_micros: 0, runs_last_month: 68 },
@@ -177,14 +195,15 @@ try {
     const errors = []; page.on("pageerror", error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${api.address().port}`, { waitUntil: "domcontentloaded" });
 
-    // The newest run's size wins over the one the agent loaded with, and Claude omits empty Pay-as-you-go / Est. spend.
+    // The newest run's size wins over the one the agent loaded with, and Claude keeps Billing: Pay as you go while removing Est. spend.
     let card = await hoverCard(page, id(2));
     await card.getByText("@Aster", { exact: true }).waitFor();
     await card.locator(".agent-hover-context-card").getByText("425.4k tokens", { exact: true }).waitFor();
     await card.getByText("Claude · Enterprise", { exact: true }).waitFor();
+    await card.getByText("Pay as you go", { exact: true }).waitFor();
+    await card.getByText("No usage windows", { exact: true }).waitFor();
     await card.locator(".agent-activity-grid").getByText("38", { exact: true }).waitFor();
     assert.equal(await card.getByText("Local agent").count(), 0, "default Local agent boilerplate is hidden");
-    assert.equal(await card.getByText("Pay as you go").count(), 0, "windowless Pay as you go clutter is hidden");
     assert.equal(await card.getByText("Est. spend").count(), 0, "Est. spend estimate is removed");
     assert.ok(await card.evaluate(e => e.scrollWidth <= e.clientWidth + 1), "the card has no horizontal overflow");
     await shoot(page, `hover-claude-${engineName}`, card);
@@ -206,7 +225,7 @@ try {
     await card.getByText("@Cedar", { exact: true }).waitFor();
     assert.equal(await card.locator(".agent-hover-context-card").count(), 0, "an agent without a reported size shows no context card");
 
-    // Antigravity (Gemini) shares the exact same unified card layout: status pill, model card, 1M context meter, and Activity.
+    // Antigravity (Gemini) shares the exact same unified card layout: status pill, model card, 1M context meter, Antigravity quota/credits, and Activity.
     await page.mouse.move(1, 1);
     await page.getByRole("tooltip").waitFor({ state: "detached" });
     await page.locator(".sidebar .dm-avatar-shell[aria-label='Message @Dune'] .agent-avatar-profile-anchor").hover();
@@ -215,7 +234,10 @@ try {
     await card.getByText("Working", { exact: true }).waitFor();
     await card.locator(".agent-hover-context-card").getByText("459.6k tokens", { exact: true }).waitFor();
     await card.locator(".agent-hover-context-card").getByText("46% of 1.0M window", { exact: true }).waitFor();
-    await card.getByText("Antigravity", { exact: true }).waitFor();
+    await card.getByText("Antigravity · AI Pro", { exact: true }).waitFor();
+    await card.getByText("Gemini Pro", { exact: true }).waitFor();
+    await card.getByText("72% left", { exact: true }).waitFor();
+    await card.getByText("1,250 left", { exact: true }).waitFor();
     await card.getByText("Gemini 4 Carbon", { exact: true }).waitFor();
     await card.getByText("Thinking: High", { exact: true }).waitFor();
     await card.getByText("Mode: Auto", { exact: true }).waitFor();
@@ -223,7 +245,27 @@ try {
     await card.getByText("Builds runtime tooling", { exact: true }).waitFor();
     await card.locator(".agent-activity-grid").getByText("94", { exact: true }).waitFor();
     assert.ok(await card.evaluate(e => e.scrollWidth <= e.clientWidth + 1), "Antigravity hover card has no horizontal overflow");
-    await shoot(page, `hover-antigravity-${engineName}`, card);
+    await shoot(page, `hover-antigravity-quota-${engineName}`, card);
+
+    // Live SSE update switches Antigravity to an unmetered enterprise account ("No account cap").
+    publish({
+      type: "agent_subscription_status_upsert",
+      reason: "agent_subscription_status_updated",
+      agent_id: dune.id,
+      subscription_status: {
+        provider: "antigravity",
+        plan: null,
+        status: "available",
+        windows: [],
+        observed_at: iso(-1),
+        billing: "unmetered",
+        credits: null,
+        account_id: null,
+      },
+    });
+    await card.getByText("No account cap", { exact: true }).waitFor();
+    await card.getByText("No quota summary", { exact: true }).waitFor();
+    await shoot(page, `hover-antigravity-unmetered-${engineName}`, card);
     if (process.env.LANTOR_AGY_HOVER_CAPTURE_DIR && engineName === "chromium") {
       await mkdir(process.env.LANTOR_AGY_HOVER_CAPTURE_DIR, { recursive: true });
       await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
@@ -232,6 +274,16 @@ try {
       await page.evaluate(() => { delete document.documentElement.dataset.theme; });
     }
     await page.mouse.move(1, 1);
+    await page.getByRole("tooltip").waitFor({ state: "detached" });
+
+    // Antigravity Profile drawer also displays Plan & activity cleanly.
+    await page.getByRole("button", { name: "@Dune’s profile", exact: true }).first().click();
+    await page.getByRole("tab", { name: /^Profile/ }).click();
+    const duneSection = page.locator(".subscription-section");
+    await duneSection.getByText("Plan & activity", { exact: true }).waitFor();
+    await duneSection.getByText("No account cap", { exact: true }).waitFor();
+    await duneSection.locator(".agent-activity-grid").getByText("94", { exact: true }).waitFor();
+    await page.keyboard.press("Escape");
 
     // The profile shows it too, on desktop and on a phone, where there is no hover card.
     for (const width of [1440, 390]) {
