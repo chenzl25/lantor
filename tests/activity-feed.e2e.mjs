@@ -173,9 +173,8 @@ try {
     assert.ok(requests.some(r => r.path === "/api/load_message" && r.args.messageId === first.id), "opens first unread agent reply absent from the initial snapshot");
 
     if (width >= 1101) {
-      // An expanded thread hides the conversation, whose read watermark was the
-      // only receipt for replies arriving in the open thread.
-      await page.getByRole("button", { name: "Full width", exact: true }).click();
+      // A focused thread (default on wide desktop) hides the conversation, whose
+      // read watermark was the only receipt for replies arriving in the open thread.
       await page.locator(".app.thread-expanded").waitFor();
       emulateThreadReceipts = true;
       // Unfollowed, the thread leaves Activity once read, so a channel entry

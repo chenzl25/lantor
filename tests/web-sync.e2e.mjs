@@ -150,12 +150,12 @@ try {
   await page.locator(".activity-run-open").click();
   await page.locator(".thread .markdown-body").filter({ hasText: archivedRoot.body }).waitFor();
   assert.equal(count("load_message"), 1, "work source outside bootstrap is fetched, not treated as deleted");
-  await page.getByRole("button", { name: "Close thread", exact: true }).click();
+  await page.getByRole("button", { name: "Back to channel", exact: true }).click();
   await page.locator(`[data-message-id="${root.id}"]`).hover();
   await page.locator(`.conversation [data-message-id="${root.id}"]`).getByRole("button", { name: "View replies", exact: true }).click();
   await page.getByText("Historical reply loaded on expansion", { exact: true }).waitFor();
   assert.equal(count("load_thread_page"), 2);
-  await page.getByRole("button", { name: "Close thread", exact: true }).click();
+  await page.getByRole("button", { name: "Back to channel", exact: true }).click();
   assert.equal(count("bootstrap"), 1, "lazy hydration must not bootstrap");
   await page.locator("textarea").first().fill("Sent without bootstrap");
   await page.getByRole("button", { name: "Send message", exact: true }).click();
