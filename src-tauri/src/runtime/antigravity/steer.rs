@@ -13,7 +13,8 @@ use sqlx::{Row, SqlitePool};
 use uuid::Uuid;
 
 use super::{
-    protocol::{acp_prompt_request, agy_write_json},
+    attachments::{build_acp_prompt_blocks, load_turn_trigger_context},
+    protocol::{acp_prompt_request_blocks, agy_write_json},
     AntigravitySteerRequest, WarmAntigravityRegistry, WarmAntigravityRuntime,
 };
 use crate::app::{to_string, CommandResult};
@@ -104,6 +105,9 @@ pub(super) async fn steer_warm_antigravity_turn_if_same_surface(
     } else {
         (build_steer_followup_prompt(&compact_items), 0)
     };
+    let known_commands = crate::application::antigravity::known_slash_command_names(pool).await;
+    let trigger = load_turn_trigger_context(pool, Some(work_item_id), &known_commands).await?;
+    let prompt_blocks = build_acp_prompt_blocks(&trigger, &steer_prompt);
 
     let request_id = {
         let mut state = runtime.state.lock().await;
@@ -149,7 +153,7 @@ pub(super) async fn steer_warm_antigravity_turn_if_same_surface(
         let mut stdin = runtime.stdin.lock().await;
         agy_write_json(
             &mut stdin,
-            acp_prompt_request(request_id, &runtime.provider.session_id, &steer_prompt),
+            acp_prompt_request_blocks(request_id, &runtime.provider.session_id, prompt_blocks),
         )
         .await
     };

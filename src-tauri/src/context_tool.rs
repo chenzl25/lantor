@@ -1031,7 +1031,7 @@ pub(crate) async fn agent_context_agent_inspect(
     let agent = sqlx::query(
         r#"
         select handle, display_name, role, status, runtime, model, reasoning_effort, service_tier,
-               avatar, description, working_directory, daily_budget_micros
+               execution_mode, avatar, description, working_directory, daily_budget_micros
         from agents
         where id = $1
         "#,
@@ -1067,7 +1067,12 @@ pub(crate) async fn agent_context_agent_inspect(
                 } else {
                     reasoning_effort
                 };
-                format!("antigravity_options=effort:{effort}")
+                let execution_mode = agent.get::<String, _>("execution_mode");
+                if execution_mode.trim().is_empty() {
+                    format!("antigravity_options=effort:{effort}")
+                } else {
+                    format!("antigravity_options=effort:{effort} mode:{execution_mode}")
+                }
             } else {
                 format!(
                     "codex_options=reasoning_effort:{} service_tier:{}",

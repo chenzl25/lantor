@@ -1,13 +1,16 @@
 use serde_json::json;
 
 use super::{
-    acp_cancel_notification, acp_config_option_state, acp_initialize_request, acp_is_auth_error,
-    acp_is_network_error, acp_message_text_delta, acp_prompt_request, acp_prompt_result,
-    acp_response_id, acp_session_id, acp_session_new_request, acp_session_resume_request,
-    acp_set_config_option_request, acp_thought_delta, acp_tool_call_failed, acp_tool_call_started,
-    acp_unattended_server_request_response, acp_usage_update_context_tokens, agy_command_text,
-    agy_model_and_effort, AcpPromptResult, AcpToolActivity, ACP_AUTH_REQUIRED_CODE,
+    acp_available_commands, acp_cancel_notification, acp_config_option_state,
+    acp_initialize_request, acp_is_auth_error, acp_is_network_error, acp_message_text_delta,
+    acp_prompt_request, acp_prompt_request_blocks, acp_prompt_result, acp_response_id,
+    acp_session_id, acp_session_new_request, acp_session_resume_request,
+    acp_set_config_option_request, acp_thought_delta, acp_tool_call_completed,
+    acp_tool_call_failed, acp_tool_call_started, acp_unattended_server_request_response,
+    acp_update_steps, acp_usage_update_context_tokens, agy_command_text, agy_model_and_effort,
+    AcpPromptResult, AcpToolActivity, AcpToolCallMeta, ACP_AUTH_REQUIRED_CODE,
 };
+use crate::application::antigravity::AntigravitySlashCommand;
 use crate::usage::RunUsage;
 
 const SESSION: &str = "7faa23ee-10ed-4ea4-bacd-b8f22c7d4069";
@@ -94,11 +97,11 @@ fn model_and_effort_split_legacy_suffixes_and_format_command_text() {
         ("gemini-pro-orchestrator".to_owned(), String::new())
     );
     assert_eq!(
-        agy_command_text("gemini-4-neon", "xhigh"),
-        "agy acp --stdio --dangerously-skip-permissions [model=gemini-4-neon] [thought_level=xhigh]"
+        agy_command_text("gemini-4-neon", "xhigh", "plan"),
+        "agy acp --stdio --dangerously-skip-permissions [model=gemini-4-neon] [thought_level=xhigh] [mode=plan]"
     );
     assert_eq!(
-        agy_command_text("gemini-pro-orchestrator", ""),
+        agy_command_text("gemini-pro-orchestrator", "", ""),
         "agy acp --stdio --dangerously-skip-permissions [model=gemini-pro-orchestrator]"
     );
 }
@@ -212,6 +215,7 @@ fn tool_calls_and_failures_map_to_rich_activities() {
         acp_tool_call_started(&run_cmd),
         Some(AcpToolActivity {
             tool_call_id: Some("call_1".to_owned()),
+            name: "run_command".to_owned(),
             kind: "command",
             title: "Running command",
             detail: "cargo test --quiet".to_owned(),
@@ -236,6 +240,7 @@ fn tool_calls_and_failures_map_to_rich_activities() {
         acp_tool_call_started(&edit),
         Some(AcpToolActivity {
             tool_call_id: Some("call_2".to_owned()),
+            name: "edit_file".to_owned(),
             kind: "file_edit",
             title: "Editing file",
             detail: "/tmp/agent/a.rs".to_owned(),
@@ -260,6 +265,7 @@ fn tool_calls_and_failures_map_to_rich_activities() {
         acp_tool_call_started(&read),
         Some(AcpToolActivity {
             tool_call_id: Some("call_3".to_owned()),
+            name: "read_file".to_owned(),
             kind: "tools",
             title: "Reading file",
             detail: "/tmp/agent/README.md".to_owned(),
@@ -406,4 +412,151 @@ fn unattended_server_requests_receive_clean_jsonrpc_responses() {
     let reply = acp_unattended_server_request_response(&unknown).expect("error reply");
     assert_eq!(reply["id"], "req-1");
     assert_eq!(reply["error"]["code"], -32601);
+}
+
+#[test]
+fn available_commands_update_parses_slash_commands_and_skills() {
+    let notif = json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": SESSION,
+            "update": {
+                "sessionUpdate": "available_commands_update",
+                "availableCommands": [
+                    { "name": "plan", "description": "Plan before coding" },
+                    { "name": "/pinky", "description": "Control phone" }
+                ]
+            }
+        }
+    });
+    assert_eq!(
+        acp_available_commands(&notif),
+        Some(vec![
+            AntigravitySlashCommand {
+                name: "plan".to_owned(),
+                description: "Plan before coding".to_owned(),
+            },
+            AntigravitySlashCommand {
+                name: "pinky".to_owned(),
+                description: "Control phone".to_owned(),
+            },
+        ])
+    );
+}
+
+#[test]
+fn update_steps_builds_structured_plan_checklist_and_is_excluded_from_generic_tools() {
+    let notif = json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": SESSION,
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "plan_1",
+                "name": "update_steps",
+                "kind": "other",
+                "args": {
+                    "steps": [
+                        { "title": "Inspect ACP protocol", "status": "done" },
+                        { "title": "Implement rich diffs", "status": "in_progress" },
+                        { "title": "Run tests", "status": "pending" }
+                    ]
+                }
+            }
+        }
+    });
+    assert_eq!(acp_tool_call_started(&notif), None);
+    let plan = acp_update_steps(&notif).expect("plan update");
+    assert_eq!(plan.done_count, 1);
+    assert_eq!(plan.total_count, 3);
+    assert_eq!(plan.title, "Plan 1/3 · Implement rich diffs");
+    let detail: serde_json::Value = serde_json::from_str(&plan.detail).expect("valid json");
+    assert_eq!(detail["steps_done"], 1);
+    assert_eq!(detail["steps_total"], 3);
+    assert_eq!(detail["current_step"], "Implement rich diffs");
+    assert_eq!(detail["steps"].as_array().map(Vec::len), Some(3));
+}
+
+#[test]
+fn tool_call_completed_extracts_unified_diffs_and_command_outputs() {
+    let diff_update = json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": SESSION,
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_edit",
+                "status": "completed",
+                "content": [
+                    {
+                        "type": "diff",
+                        "path": "/tmp/agent/hello.rs",
+                        "oldText": "fn main() {\n    println!(\"old\");\n}\n",
+                        "newText": "fn main() {\n    println!(\"new\");\n    println!(\"more\");\n}\n"
+                    }
+                ]
+            }
+        }
+    });
+    let edit_meta = AcpToolCallMeta {
+        name: "edit_file".to_owned(),
+        kind: "file_edit",
+        target: "/tmp/agent/hello.rs".to_owned(),
+    };
+    let edit_done = acp_tool_call_completed(&diff_update, Some(&edit_meta)).expect("diff");
+    assert_eq!(edit_done.kind, "file_edit");
+    assert_eq!(edit_done.title, "File edit finished");
+    let edit_detail: serde_json::Value = serde_json::from_str(&edit_done.detail).expect("json");
+    assert_eq!(edit_detail["file"], "/tmp/agent/hello.rs");
+    assert_eq!(edit_detail["diff_summary"], "+2 -1");
+    let diff_str = edit_detail["diff"].as_str().expect("diff string");
+    assert!(diff_str.contains("-    println!(\"old\");"));
+    assert!(diff_str.contains("+    println!(\"new\");"));
+    assert!(diff_str.contains("+    println!(\"more\");"));
+
+    let cmd_update = json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": SESSION,
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_cmd",
+                "status": "completed",
+                "rawOutput": {
+                    "exit_code": 1,
+                    "output": "test failed: expected 2, got 3"
+                }
+            }
+        }
+    });
+    let cmd_meta = AcpToolCallMeta {
+        name: "run_command".to_owned(),
+        kind: "command",
+        target: "cargo test".to_owned(),
+    };
+    let cmd_done = acp_tool_call_completed(&cmd_update, Some(&cmd_meta)).expect("cmd");
+    assert_eq!(cmd_done.kind, "command");
+    assert_eq!(cmd_done.title, "Command failed");
+    let cmd_detail: serde_json::Value = serde_json::from_str(&cmd_done.detail).expect("json");
+    assert_eq!(cmd_detail["command"], "cargo test");
+    assert_eq!(cmd_detail["exit_code"], 1);
+    assert_eq!(cmd_detail["output"], "test failed: expected 2, got 3");
+
+    let multi_blocks = acp_prompt_request_blocks(
+        8,
+        SESSION,
+        vec![
+            json!({ "type": "text", "text": "/compact" }),
+            json!({ "type": "text", "text": "Lantor context" }),
+            json!({ "type": "image", "mimeType": "image/png", "data": "AAAA" }),
+        ],
+    );
+    assert_eq!(
+        multi_blocks["params"]["prompt"].as_array().map(Vec::len),
+        Some(3)
+    );
 }

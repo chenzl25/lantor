@@ -230,9 +230,17 @@ function isProviderRetryActivity(activity: AgentActivity | null) {
 
 function activityDetail(activity: AgentActivity) {
   const metadata = activity.metadata ?? {};
+  const file = typeof metadata.file === "string" && metadata.file.trim() ? metadata.file.trim() : "";
+  const diffSummary = typeof metadata.diff_summary === "string" && metadata.diff_summary.trim() ? metadata.diff_summary.trim() : "";
+  if (file) {
+    return diffSummary ? `${file} (${diffSummary})` : file;
+  }
+  const command = typeof metadata.command === "string" && metadata.command.trim() ? metadata.command.trim() : "";
+  const exitCode = typeof metadata.exit_code === "number" ? metadata.exit_code : null;
+  if (command) {
+    return exitCode !== null ? `${command} · exit ${exitCode}` : command;
+  }
   const preferred = [
-    metadata.command,
-    metadata.file,
     metadata.tool,
     metadata.operation,
     metadata.reason,

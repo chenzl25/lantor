@@ -239,6 +239,10 @@ fn api_router(state: Arc<WebState>) -> Router {
         .route("/api/check_runtime", post(api_check_runtime))
         .route("/api/load_cli_version", post(api_load_cli_version))
         .route(
+            "/api/load_antigravity_capabilities",
+            post(api_load_antigravity_capabilities),
+        )
+        .route(
             "/api/load_agent_spend",
             post(api_load_agent_spend).layer(CompressionLayer::new()),
         )
@@ -597,6 +601,24 @@ async fn api_check_runtime(
     Json(request): Json<RuntimeCheckRequest>,
 ) -> Result<impl IntoResponse, Response> {
     check_runtime_in_env(request.runtime)
+        .await
+        .map(Json)
+        .map_err(api_error)
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct AntigravityCapabilitiesRequest {
+    #[serde(default)]
+    refresh: bool,
+}
+
+async fn api_load_antigravity_capabilities(
+    State(state): State<Arc<WebState>>,
+    request: Option<Json<AntigravityCapabilitiesRequest>>,
+) -> Result<impl IntoResponse, Response> {
+    let refresh = request.is_some_and(|Json(req)| req.refresh);
+    crate::application::antigravity::load(&state.pool, refresh)
         .await
         .map(Json)
         .map_err(api_error)

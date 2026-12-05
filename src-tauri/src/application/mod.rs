@@ -3,6 +3,7 @@ use uuid::Uuid;
 
 pub(crate) mod agent_tools;
 pub(crate) mod agents;
+pub(crate) mod antigravity;
 pub(crate) mod artifacts;
 pub(crate) mod bootstrap;
 pub(crate) mod channels;

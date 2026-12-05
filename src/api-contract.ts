@@ -6,6 +6,7 @@ import type {
   AgentWorkItem,
   AgentWorkspaceFile,
   AgentWorkspaceListing,
+  AntigravityCapabilities,
   Artifact,
   Bootstrap,
   ChannelMessagePage,
@@ -55,6 +56,7 @@ type AgentDraftRequest = {
   model: string;
   reasoningEffort?: string | null;
   serviceTier?: string | null;
+  executionMode?: string | null;
   avatar?: string | null;
   launchCommand: string;
   environmentVariables?: string | null;
@@ -106,6 +108,10 @@ export type ApiContract = {
   load_cli_version: {
     args: { runtime: string };
     result: CliVersionStatus;
+  };
+  load_antigravity_capabilities: {
+    args: { refresh?: boolean };
+    result: AntigravityCapabilities;
   };
   load_agent_spend: {
     args: { agentId: string };
@@ -471,6 +477,7 @@ const API_COMMAND_NAMES = {
   replay_ui_events: true,
   check_runtime: true,
   load_cli_version: true,
+  load_antigravity_capabilities: true,
   load_agent_spend: true,
   report_client_crash: true,
   send_message: true,

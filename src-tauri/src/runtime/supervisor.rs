@@ -962,8 +962,9 @@ async fn supervisor_start_agent(
 
     let row = sqlx::query(
         r#"
-        select handle, runtime, model, reasoning_effort, service_tier, launch_command,
-               environment_variables, working_directory, avatar, context_limit_tokens
+        select handle, runtime, model, reasoning_effort, service_tier, execution_mode,
+               launch_command, environment_variables, working_directory, avatar,
+               context_limit_tokens
         from agents
         where id = $1
         "#,
@@ -978,6 +979,7 @@ async fn supervisor_start_agent(
     let model: String = row.get("model");
     let reasoning_effort: String = row.get("reasoning_effort");
     let service_tier: String = row.get("service_tier");
+    let execution_mode: String = row.get("execution_mode");
     let launch_command: String = row.get("launch_command");
     let environment_variables: String = row.get("environment_variables");
     let working_directory: String = row.get::<String, _>("working_directory").trim().to_owned();
@@ -1175,6 +1177,7 @@ async fn supervisor_start_agent(
             handle,
             model,
             reasoning_effort,
+            execution_mode,
             working_directory,
             environment_variables,
             work_item_prompt,
@@ -2175,6 +2178,7 @@ mod tests {
                         runtime.to_owned(),
                         String::new(),
                         String::new(),
+                        String::new(),
                         missing_directory.clone(),
                         String::new(),
                         String::new(),
@@ -2950,6 +2954,252 @@ done
                 retry_not_before.is_some(),
                 "transient network error should schedule a backoff retry"
             );
+
+            registries
+                .antigravity
+                .stop_idle_processes(&pool, "test done")
+                .await;
+            Ok(())
+        }
+        .await;
+        let _ = std_fs::remove_dir_all(&directory);
+        drop_test_schema(pool, database_path).await;
+        assert!(result.is_ok(), "{:?}", result.err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn antigravity_acp_m2_sends_multimodal_blocks_slash_commands_mode_and_rich_activities() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let Some((pool, database_path)) = test_pool().await else {
+            return;
+        };
+        let directory = std::env::temp_dir().join(format!("lantor-agy-m2-{}", Uuid::new_v4()));
+        let result: Result<(), String> = async {
+            let bin = directory.join("bin");
+            std_fs::create_dir_all(&bin).map_err(|err| err.to_string())?;
+            let script = r#"#!/bin/sh
+dir="$(dirname "$0")/.."
+id=eeeeeeee-5555-4555-8555-555555555555
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$dir/input"
+  req_id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$req_id,\"result\":{\"protocolVersion\":1}}"
+      ;;
+    *'"method":"session/new"'*)
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$req_id,\"result\":{\"sessionId\":\"$id\",\"models\":{\"availableModels\":[{\"modelId\":\"gemini-4-neon-high\",\"name\":\"Gemini 4 Neon (High)\"},{\"modelId\":\"gemini-pro-orchestrator\",\"name\":\"Orchestrator\"}]},\"modes\":{\"availableModes\":[{\"id\":\"auto\",\"name\":\"Auto\",\"description\":\"Auto mode\"},{\"id\":\"plan\",\"name\":\"Plan\",\"description\":\"Plan mode\"}]},\"configOptions\":[{\"id\":\"model\",\"currentValue\":\"gemini-4-carbon\"},{\"id\":\"thought_level\",\"currentValue\":\"medium\"},{\"id\":\"mode\",\"currentValue\":\"default\"}]}}"
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$id\",\"update\":{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[{\"name\":\"plan\",\"description\":\"Plan carefully\"},{\"name\":\"my-skill\",\"description\":\"Custom local skill\"}]}}}"
+      ;;
+    *'"method":"session/set_config_option"'*)
+      case "$line" in
+        *'"configId":"model"'*)
+          printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$req_id,\"result\":{\"configOptions\":[{\"id\":\"model\",\"currentValue\":\"gemini-4-neon\"},{\"id\":\"thought_level\",\"currentValue\":\"medium\"},{\"id\":\"mode\",\"currentValue\":\"default\"}]}}"
+          ;;
+        *'"configId":"thought_level"'*)
+          printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$req_id,\"result\":{\"configOptions\":[{\"id\":\"model\",\"currentValue\":\"gemini-4-neon\"},{\"id\":\"thought_level\",\"currentValue\":\"high\"},{\"id\":\"mode\",\"currentValue\":\"default\"}]}}"
+          ;;
+        *)
+          printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$req_id,\"result\":{\"configOptions\":[{\"id\":\"model\",\"currentValue\":\"gemini-4-neon\"},{\"id\":\"thought_level\",\"currentValue\":\"high\"},{\"id\":\"mode\",\"currentValue\":\"plan\"}]}}"
+          ;;
+      esac
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$id\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"plan_1\",\"name\":\"update_steps\",\"kind\":\"other\",\"args\":{\"steps\":[{\"title\":\"Inspect\",\"status\":\"done\"},{\"title\":\"Edit file\",\"status\":\"in_progress\"}]}}}}"
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$id\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"edit_1\",\"name\":\"edit_file\",\"kind\":\"edit\",\"args\":{\"Path\":\"$dir/a.rs\"}}}}"
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$id\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"edit_1\",\"status\":\"completed\",\"content\":[{\"type\":\"diff\",\"path\":\"$dir/a.rs\",\"oldText\":\"let x = 1;\\n\",\"newText\":\"let x = 2;\\n\"}]}}}"
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$id\",\"update\":{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"cmd_1\",\"name\":\"run_command\",\"kind\":\"execute\",\"args\":{\"CommandLine\":\"cargo test\"}}}}"
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$id\",\"update\":{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"cmd_1\",\"status\":\"completed\",\"rawOutput\":{\"exit_code\":0,\"output\":\"all tests passed\"}}}}"
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"$id\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Done!\"}}}}"
+      printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$req_id,\"result\":{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":200,\"outputTokens\":40,\"cachedReadTokens\":0,\"cachedWriteTokens\":0}}}"
+      ;;
+  esac
+done
+"#;
+            let agy = bin.join("agy");
+            std_fs::write(&agy, script).map_err(|err| err.to_string())?;
+            std_fs::set_permissions(&agy, std_fs::Permissions::from_mode(0o755))
+                .map_err(|err| err.to_string())?;
+
+            let channel_id = insert_test_channel(&pool, "agy-m2").await?;
+            let agent_id = insert_test_agent(&pool, "agy-m2").await?;
+            sqlx::query(
+                r#"
+                update agents
+                set runtime = 'antigravity', model = 'gemini-4-neon', reasoning_effort = 'high',
+                    execution_mode = 'plan', working_directory = $2, environment_variables = $3
+                where id = $1
+                "#,
+            )
+            .bind(agent_id)
+            .bind(directory.to_string_lossy().into_owned())
+            .bind(format!("PATH={}:/usr/bin:/bin", bin.display()))
+            .execute(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+
+            let png_path = directory.join("screen.png");
+            std_fs::write(&png_path, b"\x89PNG\r\n\x1a\nfake").map_err(|err| err.to_string())?;
+            let code_path = directory.join("snippet.rs");
+            std_fs::write(&code_path, "fn ok() {}").map_err(|err| err.to_string())?;
+
+            let message_id: Uuid = sqlx::query_scalar(
+                r#"
+                insert into messages (channel_id, sender_name, sender_role, body)
+                values ($1, 'Dylan', 'owner', '@agy-m2 /plan check screenshot and note')
+                returning id
+                "#,
+            )
+            .bind(channel_id)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+            for (name, mime, size, path) in [
+                ("screen.png", "image/png", 12_i64, &png_path),
+                (
+                    "snippet.rs",
+                    "application/octet-stream",
+                    10_i64,
+                    &code_path,
+                ),
+            ] {
+                sqlx::query(
+                    r#"
+                    insert into message_attachments (message_id, original_name, mime_type, size_bytes, storage_path)
+                    values ($1, $2, $3, $4, $5)
+                    "#,
+                )
+                .bind(message_id)
+                .bind(name)
+                .bind(mime)
+                .bind(size)
+                .bind(path.to_string_lossy().into_owned())
+                .execute(&pool)
+                .await
+                .map_err(|err| err.to_string())?;
+            }
+
+            let work_item_id: Uuid = sqlx::query_scalar(
+                r#"
+                insert into agent_work_items (agent_id, channel_id, source_message_id, title, context, status)
+                values ($1, $2, $3, 'm2 turn', 'inspect attachments', 'queued')
+                returning id
+                "#,
+            )
+            .bind(agent_id)
+            .bind(channel_id)
+            .bind(message_id)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+
+            let registries = WarmRegistries::default();
+            super::supervisor_start_agent(&pool, &registries, agent_id, Some(work_item_id)).await?;
+            for _ in 0..200 {
+                let status: String =
+                    sqlx::query_scalar("select status from agent_work_items where id = $1")
+                        .bind(work_item_id)
+                        .fetch_one(&pool)
+                        .await
+                        .map_err(|err| err.to_string())?;
+                if status == "done" {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            let status: String =
+                sqlx::query_scalar("select status from agent_work_items where id = $1")
+                    .bind(work_item_id)
+                    .fetch_one(&pool)
+                    .await
+                    .map_err(|err| err.to_string())?;
+            assert_eq!(status, "done");
+
+            // 1. Inspect sent JSON-RPC lines: live mode switch + 4-block multimodal/slash prompt.
+            let input_lines = std_fs::read_to_string(directory.join("input"))
+                .map_err(|err| err.to_string())?;
+            let rpc_msgs: Vec<serde_json::Value> = input_lines
+                .lines()
+                .filter_map(|line| serde_json::from_str(line).ok())
+                .collect();
+            assert!(
+                rpc_msgs.iter().any(|msg| {
+                    msg["method"] == "session/set_config_option"
+                        && msg["params"]["configId"] == "mode"
+                        && msg["params"]["value"] == "plan"
+                }),
+                "expected session/set_config_option mode=plan: {input_lines}"
+            );
+            let prompt_msg = rpc_msgs
+                .iter()
+                .find(|msg| msg["method"] == "session/prompt")
+                .ok_or("missing session/prompt")?;
+            let blocks = prompt_msg["params"]["prompt"]
+                .as_array()
+                .ok_or("prompt blocks missing")?;
+            assert_eq!(blocks.len(), 4, "expected slash + prompt + image + resource");
+            assert_eq!(blocks[0]["type"], "text");
+            assert_eq!(blocks[0]["text"], "/plan check screenshot and note");
+            assert_eq!(blocks[1]["type"], "text");
+            assert!(blocks[1]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("screen.png, snippet.rs"));
+            assert_eq!(blocks[2]["type"], "image");
+            assert_eq!(blocks[2]["mimeType"], "image/png");
+            assert_eq!(blocks[3]["type"], "resource");
+            assert_eq!(blocks[3]["resource"]["text"], "fn ok() {}");
+
+            // 2. Live capabilities persisted to SQLite.
+            let caps = crate::application::antigravity::load(&pool, false).await?;
+            assert!(caps.commands.iter().any(|cmd| cmd.name == "my-skill"));
+            assert!(caps.modes.iter().any(|mode| mode.id == "plan"));
+            assert!(caps
+                .models
+                .iter()
+                .any(|model| model.id == "gemini-pro-orchestrator"));
+
+            // 3. Rich activities recorded with exact tool counts (no double-counting).
+            let activities: Vec<(String, String, String)> = sqlx::query_as(
+                "select kind, title, metadata from agent_activities where agent_id = $1 order by created_at asc",
+            )
+            .bind(agent_id)
+            .fetch_all(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+            let parsed_activities: Vec<(String, String, serde_json::Value)> = activities
+                .into_iter()
+                .map(|(kind, title, meta)| {
+                    (kind, title, serde_json::from_str(&meta).unwrap_or_default())
+                })
+                .collect();
+            assert!(
+                parsed_activities.iter().any(|(_, title, meta)| {
+                    title == "Plan 1/2 · Edit file"
+                        && meta["steps_done"] == 1
+                        && meta["steps_total"] == 2
+                }),
+                "missing plan activity: {parsed_activities:?}"
+            );
+            assert!(
+                parsed_activities.iter().any(|(kind, title, meta)| {
+                    kind == "file_edit"
+                        && title == "File edit finished"
+                        && meta["diff_summary"] == "+1 -1"
+                        && meta["diff"].as_str().unwrap_or("").contains("+let x = 2;")
+                }),
+                "missing diff activity: {parsed_activities:?}"
+            );
+            let cmd_done = parsed_activities
+                .iter()
+                .find(|(kind, title, _)| kind == "command" && title == "Command finished")
+                .ok_or("missing command completion activity")?;
+            assert_eq!(cmd_done.2["exit_code"], 0);
+            assert_eq!(cmd_done.2["output"], "all tests passed");
+            assert_eq!(cmd_done.2["run_command_count"], 1);
+            assert_eq!(cmd_done.2["run_file_edit_count"], 1);
 
             registries
                 .antigravity

@@ -22,6 +22,7 @@ import { useRetainedValue } from "../hooks/useRetainedValue";
 import { useAutoGrowTextarea } from "../hooks/useAutoGrowTextarea";
 import { useCoarsePointer } from "../hooks/useCoarsePointer";
 import { useMentionPicker } from "../hooks/useMentionPicker";
+import { useSlashCommandPicker } from "../hooks/useSlashCommandPicker";
 import { useMobileViewport } from "../hooks/useMobileViewport";
 import { isImeComposing, isInputComposing } from "../input-utils";
 import { mentionableAgentsForChannel } from "../mentions";
@@ -32,7 +33,7 @@ import { useMessageWindow } from "../hooks/useMessageWindow";
 import { isCompactFollowupMessage } from "../message-grouping";
 import { messageToMarkdown } from "../message-share";
 import { appendMessageReferenceToken, messageReferenceToken, parseMessageReferences, removeMessageReferenceToken, withoutMessageReferenceTokens, type MessageReferenceKind, type ResolvedMessageReference } from "../message-references";
-import { Agent, AgentActivity, AgentRun, AgentWorkItem, Artifact, Channel, DraftAttachment, GithubIssueTaskResult, GithubReviewTaskResult, Message, OwnerProfile, Task, ThreadReplySummary } from "../types";
+import { Agent, AgentActivity, AgentRun, AgentWorkItem, AntigravitySlashCommand, Artifact, Channel, DraftAttachment, GithubIssueTaskResult, GithubReviewTaskResult, Message, OwnerProfile, Task, ThreadReplySummary } from "../types";
 import { formatTime, isSameCalendarDay, visibleAgentDescription, visibleChannelDescription } from "../ui-utils";
 import { ActivityProgressDock, activeProgressByAgent, indexProgress, type ActiveAgentProgress } from "./ActivityProgressDock";
 import { AgentAvatar, AgentAvatarWithProfile } from "./AgentAvatar";
@@ -114,6 +115,7 @@ type ConversationProps = {
   syncing?: boolean;
   onReadLocation?: (location: ChannelReadLocation) => void;
   onToggleMessageSaved: (message: Message, saved: boolean) => void;
+  antigravitySlashCommands?: AntigravitySlashCommand[];
 };
 
 type MessageMenuState = {
@@ -189,6 +191,7 @@ export function Conversation({
   syncing = false,
   onReadLocation,
   onToggleMessageSaved,
+  antigravitySlashCommands = [],
 }: ConversationProps) {
   const [showChannelActions, setShowChannelActions] = useState(false);
   const [messageMenu, setMessageMenu] = useState<MessageMenuState>(null);
@@ -672,6 +675,7 @@ export function Conversation({
           isDm={isDm}
           dmAgent={dmAgent}
           mentionAgents={mentionAgents}
+          antigravitySlashCommands={antigravitySlashCommands}
           channels={channels}
           draft={draft}
           draftAttachments={draftAttachments}
@@ -691,6 +695,7 @@ type ConversationComposerProps = {
   isDm: boolean;
   dmAgent: Agent | null;
   mentionAgents: Agent[];
+  antigravitySlashCommands: AntigravitySlashCommand[];
   channels: Channel[];
   draft: string;
   draftAttachments: DraftAttachment[];
@@ -758,6 +763,7 @@ function ConversationComposer({
   isDm,
   dmAgent,
   mentionAgents,
+  antigravitySlashCommands,
   channels,
   draft,
   draftAttachments,
@@ -789,6 +795,24 @@ function ConversationComposer({
     closeMentionPicker,
     focusComposer,
   } = useMentionPicker({ agents: mentionAgents, channels, value: text, setValue: updateText, textareaRef });
+  const {
+    slashState,
+    slashIndex,
+    slashCandidates,
+    slashPickerRef,
+    refreshSlashState,
+    chooseSlashCommand,
+    handleSlashKeyDown,
+    closeSlashPicker,
+  } = useSlashCommandPicker({
+    commands: antigravitySlashCommands,
+    isDm,
+    dmAgent,
+    mentionAgents,
+    value: text,
+    setValue: updateText,
+    textareaRef,
+  });
   useAutoGrowTextarea(textareaRef, text);
   const referencePreviewItems = useMemo(() => resolveReferencePreviewItems(text), [resolveReferencePreviewItems, text]);
 
@@ -800,6 +824,7 @@ function ConversationComposer({
     composerDragDepthRef.current = 0;
     setIsComposerDragOver(false);
     closeMentionPicker();
+    closeSlashPicker();
   }, [channel?.id]);
 
   // Mobile WebViews dismiss the soft keyboard when a tap blurs the focused
@@ -842,12 +867,14 @@ function ConversationComposer({
     if (textareaRef.current) textareaRef.current.value = "";
     sendRootMessage(isDm ? false : sendAsTask, body, draftAttachments);
     closeMentionPicker();
+    closeSlashPicker();
     focusComposer();
   }
 
   function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (isImeComposing(event)) return;
     if (handleMentionKeyDown(event)) return;
+    if (handleSlashKeyDown(event)) return;
     if (!usesSoftKeyboard && event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       submitComposer();
@@ -900,8 +927,10 @@ function ConversationComposer({
   }
 
   function applyComposerText(value: string, cursor: number | null) {
+    const nextCursor = cursor ?? value.length;
     updateText(value);
-    refreshMentionState(value, cursor ?? value.length);
+    refreshMentionState(value, nextCursor);
+    refreshSlashState(value, nextCursor);
   }
 
   const fullPlaceholder = channel
@@ -953,6 +982,26 @@ function ConversationComposer({
                   </span>
                 </>
               )}
+            </button>
+          ))}
+        </div>
+      )}
+      {!mentionState && slashState && slashCandidates.length > 0 && (
+        <div ref={slashPickerRef} className="mention-picker slash-command-picker">
+          {slashCandidates.map((command, index) => (
+            <button
+              key={command.name}
+              className={index === slashIndex ? "active" : ""}
+              onMouseDown={(event) => {
+                event.preventDefault();
+                chooseSlashCommand(command);
+              }}
+            >
+              <span className="mention-picker-slash-icon" aria-hidden="true">/</span>
+              <span className="mention-picker-copy">
+                <strong>/{command.name}</strong>
+                {command.description && <em>{command.description}</em>}
+              </span>
             </button>
           ))}
         </div>
@@ -1010,7 +1059,11 @@ function ConversationComposer({
           applyComposerText(event.currentTarget.value, event.currentTarget.selectionStart);
           commitText(event.currentTarget.value);
         }}
-        onSelect={(event) => refreshMentionState(text, event.currentTarget.selectionStart)}
+        onSelect={(event) => {
+          const cursor = event.currentTarget.selectionStart;
+          refreshMentionState(text, cursor);
+          refreshSlashState(text, cursor);
+        }}
         onKeyDown={handleComposerKeyDown}
         onPaste={handleComposerPaste}
         disabled={!channel}

@@ -331,6 +331,7 @@ pub(crate) async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             context_limit_tokens integer not null default 0,
             reasoning_effort text not null default 'medium',
             service_tier text not null default '',
+            execution_mode text not null default '',
             created_at text not null default (strftime('%Y-%m-%dT%H:%M:%f+00:00','now'))
         )
         "#,
@@ -923,6 +924,15 @@ pub(crate) async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             updated_at text not null default (strftime('%Y-%m-%dT%H:%M:%f+00:00','now'))
         )
         "#,
+        r#"
+        create table if not exists antigravity_capabilities_cache (
+            id integer primary key default 1 check (id = 1),
+            models_json text not null default '[]',
+            modes_json text not null default '[]',
+            commands_json text not null default '[]',
+            updated_at text not null default (strftime('%Y-%m-%dT%H:%M:%f+00:00','now'))
+        )
+        "#,
     ] {
         sqlx::query(statement).execute(pool).await?;
     }
@@ -1115,6 +1125,7 @@ pub(crate) async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         "integer not null default 0",
     )
     .await?;
+    ensure_text_column(pool, "agents", "execution_mode", "text not null default ''").await?;
     ensure_text_column(
         pool,
         "agent_subscription_status",
