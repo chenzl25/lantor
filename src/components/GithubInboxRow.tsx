@@ -12,12 +12,13 @@ import {
   Tag,
 } from "lucide-react";
 
+import { useRef } from "react";
 import { githubInboxReasonLabel } from "../github-inbox";
-import { useGithubInboxDetail } from "../github-inbox-details";
+import { useGithubInboxDetailState } from "../github-inbox-details";
 import { type GithubReferenceIndex, githubReferenceStatus } from "../github-references";
 import type { GithubInboxItem } from "../types";
 import { formatRelativeTime, formatTime } from "../ui-utils";
-import { GithubItemDetailStrip } from "./GithubItemDetailStrip";
+import { GithubItemDetailPlaceholder, GithubItemDetailStrip } from "./GithubItemDetailStrip";
 import { GithubReferenceLink, GithubStatusIcon, useGithubReferenceItem } from "./GithubReferenceLink";
 
 function SubjectIcon({ type }: { type: string }) {
@@ -58,12 +59,13 @@ export function GithubInboxRow({
   onOpenChannel,
   onReview,
 }: GithubInboxRowProps) {
+  const rowRef = useRef<HTMLElement | null>(null);
   const link = item.number !== null && (item.subject_type === "PullRequest" || item.subject_type === "Issue")
     ? { nameWithOwner: item.repository, number: item.number }
     : null;
   // Like GitHub, the type icon shows the PR or issue state once it is known.
   const reference = useGithubReferenceItem(link, references);
-  const detail = useGithubInboxDetail(link ? item : null);
+  const { detail, loading: detailLoading } = useGithubInboxDetailState(link ? item : null, rowRef);
   const status = reference ? githubReferenceStatus(reference) : null;
   const threadRootId = item.thread_root_id;
   const showChannel = Boolean(channelName && onOpenChannel);
@@ -75,6 +77,7 @@ export function GithubInboxRow({
   );
   return (
     <article
+      ref={rowRef}
       className={["github-inbox-row", item.unread ? "unread" : "", highlighted ? "highlighted" : ""]
         .filter(Boolean).join(" ")}
       data-thread-id={item.thread_id}
@@ -123,7 +126,11 @@ export function GithubInboxRow({
         <h3>
           <span>{item.title}</span>
         </h3>
-        {detail && <GithubItemDetailStrip detail={detail} />}
+        {detail
+          ? <GithubItemDetailStrip detail={detail} />
+          : detailLoading
+            ? <GithubItemDetailPlaceholder />
+            : null}
         {(threadRootId || showChannel || onReview) && (
           <div className="github-inbox-links">
             {showChannel && (

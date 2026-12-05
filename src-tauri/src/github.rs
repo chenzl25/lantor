@@ -24,7 +24,9 @@ mod reference_states;
 mod references;
 
 pub(crate) use inbox_details::{
-    lookup_github_inbox_details, GithubInboxDetailKey, GithubInboxDetailLookup,
+    load_cached_github_inbox_details, lookup_github_inbox_details,
+    spawn_github_inbox_detail_prewarm, GithubInboxDetail, GithubInboxDetailKey,
+    GithubInboxDetailLookup,
 };
 pub(crate) use reference_states::{
     lookup_github_reference_states, GithubReferenceKey, GithubReferenceLookup,
@@ -129,6 +131,9 @@ pub(crate) struct GithubChannelOverview {
     pub(crate) binding: Option<GithubRepositoryBinding>,
     pub(crate) review_requests: Vec<GithubPullRequest>,
     pub(crate) issues: Vec<GithubIssue>,
+    /// Cached rich details already in local SQLite for this channel's PRs and issues.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) details: Vec<GithubInboxDetail>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1604,6 +1609,46 @@ async fn decorate_issues(
         .collect())
 }
 
+fn detail_keys_for_overview(
+    repository: &str,
+    review_requests: &[GithubPullRequest],
+    issues: &[GithubIssue],
+) -> Vec<GithubInboxDetailKey> {
+    let pr_key = |pr: &GithubPullRequest| GithubInboxDetailKey {
+        name_with_owner: repository.to_owned(),
+        number: pr.number,
+        updated_at: (!pr.updated_at.is_empty()).then(|| pr.updated_at.clone()),
+    };
+    let issue_key = |issue: &GithubIssue| GithubInboxDetailKey {
+        name_with_owner: repository.to_owned(),
+        number: issue.number,
+        updated_at: (!issue.updated_at.is_empty()).then(|| issue.updated_at.clone()),
+    };
+    review_requests
+        .iter()
+        .filter(|pr| pr.is_review_requested)
+        .map(pr_key)
+        .chain(
+            review_requests
+                .iter()
+                .filter(|pr| !pr.is_review_requested)
+                .map(pr_key),
+        )
+        .chain(
+            issues
+                .iter()
+                .filter(|issue| issue.is_related)
+                .map(issue_key),
+        )
+        .chain(
+            issues
+                .iter()
+                .filter(|issue| !issue.is_related)
+                .map(issue_key),
+        )
+        .collect()
+}
+
 pub(crate) async fn load_cached_github_channel_overview(
     pool: &SqlitePool,
     channel_id: Uuid,
@@ -1614,6 +1659,7 @@ pub(crate) async fn load_cached_github_channel_overview(
             binding: None,
             review_requests: Vec::new(),
             issues: Vec::new(),
+            details: Vec::new(),
         });
     };
     let account = GithubAccount {
@@ -1624,11 +1670,14 @@ pub(crate) async fn load_cached_github_channel_overview(
     let cached_issues = load_cached_issues(pool, &binding).await?;
     let review_requests = decorate_review_requests(pool, &binding, requests).await?;
     let issues = decorate_issues(pool, &binding, cached_issues).await?;
+    let keys = detail_keys_for_overview(&binding.name_with_owner, &review_requests, &issues);
+    let details = load_cached_github_inbox_details(pool, keys).await?;
     Ok(GithubChannelOverview {
         account,
         binding: Some(binding),
         review_requests,
         issues,
+        details,
     })
 }
 
@@ -1740,6 +1789,7 @@ pub(crate) async fn refresh_github_channel_overview(
             binding: None,
             review_requests: Vec::new(),
             issues: Vec::new(),
+            details: Vec::new(),
         });
     };
     let (account, review_requests, authored_pull_requests) = tokio::try_join!(
@@ -1760,11 +1810,15 @@ pub(crate) async fn refresh_github_channel_overview(
     let review_requests = decorate_review_requests(pool, &binding, requests).await?;
     let cached_issues = load_cached_issues(pool, &binding).await?;
     let issues = decorate_issues(pool, &binding, cached_issues).await?;
+    let keys = detail_keys_for_overview(&binding.name_with_owner, &review_requests, &issues);
+    let details = load_cached_github_inbox_details(pool, keys.clone()).await?;
+    spawn_github_inbox_detail_prewarm(pool.clone(), keys);
     Ok(GithubChannelOverview {
         account,
         binding: Some(binding),
         review_requests,
         issues,
+        details,
     })
 }
 
@@ -1778,6 +1832,7 @@ pub(crate) async fn refresh_github_issue_overview(
             binding: None,
             review_requests: Vec::new(),
             issues: Vec::new(),
+            details: Vec::new(),
         });
     };
     let (account, open_issues, related_issues) = tokio::try_join!(
@@ -1793,11 +1848,25 @@ pub(crate) async fn refresh_github_issue_overview(
     let requests = load_cached_review_requests(pool, &binding).await?;
     let review_requests = decorate_review_requests(pool, &binding, requests).await?;
     let issues = decorate_issues(pool, &binding, issue_snapshot).await?;
+    let issue_keys: Vec<GithubInboxDetailKey> = issues
+        .iter()
+        .filter(|issue| issue.is_related)
+        .chain(issues.iter().filter(|issue| !issue.is_related))
+        .map(|issue| GithubInboxDetailKey {
+            name_with_owner: binding.name_with_owner.clone(),
+            number: issue.number,
+            updated_at: (!issue.updated_at.is_empty()).then(|| issue.updated_at.clone()),
+        })
+        .collect();
+    let keys = detail_keys_for_overview(&binding.name_with_owner, &review_requests, &issues);
+    let details = load_cached_github_inbox_details(pool, keys).await?;
+    spawn_github_inbox_detail_prewarm(pool.clone(), issue_keys);
     Ok(GithubChannelOverview {
         account,
         binding: Some(binding),
         review_requests,
         issues,
+        details,
     })
 }
 

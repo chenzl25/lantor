@@ -110,13 +110,16 @@ pub(crate) async fn lookup_github_references(
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LookupGithubInboxDetailsRequest {
     pub(crate) items: Vec<crate::github::GithubInboxDetailKey>,
+    #[serde(default)]
+    pub(crate) stale_while_revalidate: bool,
 }
 
 pub(crate) async fn lookup_github_inbox_details(
     pool: &SqlitePool,
     request: LookupGithubInboxDetailsRequest,
 ) -> CommandResult<crate::github::GithubInboxDetailLookup> {
-    crate::github::lookup_github_inbox_details(pool, request.items).await
+    crate::github::lookup_github_inbox_details(pool, request.items, request.stale_while_revalidate)
+        .await
 }
 
 pub(crate) async fn set_github_reference_alias(

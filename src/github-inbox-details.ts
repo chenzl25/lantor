@@ -1,8 +1,12 @@
-// On-demand rich metadata for GitHub notification rows: author profile and
-// repository PR count, review approvals / change requests, reactions, and
-// latest comment or activity. Batched per visible rows (unread prioritized) and
-// cached in memory + SQLite on the backend (`github/inbox_details.rs`).
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+// On-demand rich metadata for GitHub notification rows and channel PR/issue
+// cards: author profile and repository PR count, review approvals / change
+// requests, reactions, and latest comment or activity.
+//
+// Hydrated synchronously from server-inlined SQLite cache (`GithubInbox.details`,
+// `GithubChannelOverview.details`) and the phone Home Screen resume snapshot,
+// with viewport-prioritized, concurrency-bounded stale-while-revalidate fetches
+// for missing or stale entries.
+import { type RefObject, useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { apiInvoke } from "./apiClient";
 import type {
   GithubActorSummary,
@@ -16,6 +20,9 @@ type LookupEntry = {
   checkedAt: number;
   checkedUpdatedAtMs: number;
   pending: boolean;
+  revalidating: boolean;
+  fromResumeCopy: boolean;
+  touchedAt: number;
 };
 
 type QueuedLookup = {
@@ -24,19 +31,60 @@ type QueuedLookup = {
   updatedAt: string;
   updatedAtMs: number;
   unread: boolean;
+  priority: number;
   order: number;
 };
 
-const LOOKUP_DELAY_MS = 50;
+const LOOKUP_DELAY_MS = 30;
 const LOOKUP_BATCH_SIZE = 20;
 const LOOKUP_RECHECK_MS = 10 * 60_000;
+const MAX_CONCURRENT_BATCHES = 1;
+const REVALIDATE_FALLBACK_MS = 4_000;
+const MAX_REVALIDATE_FALLBACKS = 1;
+const VIEWPORT_PREFETCH_MARGIN_PX = 360;
+const RESUME_DETAIL_LIMIT = 120;
 
 const lookups = new Map<string, LookupEntry>();
 const listeners = new Set<() => void>();
 let queued = new Map<string, QueuedLookup>();
+const revalidatingItems = new Map<string, { item: QueuedLookup; fallbacks: number }>();
 let queueSequence = 0;
 let lookupTimer: ReturnType<typeof setTimeout> | null = null;
+let revalidateTimer: ReturnType<typeof setTimeout> | null = null;
+let inFlightBatches = 0;
 let lookupErrorShown = false;
+
+// Shared IntersectionObserver so large lists fetch viewport rows first without
+// firing half a dozen concurrent requests on open.
+let viewportObserver: IntersectionObserver | null = null;
+const observedElements = new Map<Element, () => void>();
+
+function ensureViewportObserver(): IntersectionObserver | null {
+  if (typeof IntersectionObserver === "undefined") return null;
+  if (!viewportObserver) {
+    viewportObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const callback = observedElements.get(entry.target);
+          observedElements.delete(entry.target);
+          viewportObserver?.unobserve(entry.target);
+          callback?.();
+        }
+      },
+      { rootMargin: `${VIEWPORT_PREFETCH_MARGIN_PX}px 0px` },
+    );
+  }
+  return viewportObserver;
+}
+
+function isNearViewport(element: Element): boolean {
+  if (typeof window === "undefined") return true;
+  const rect = element.getBoundingClientRect();
+  if (rect.width === 0 && rect.height === 0) return false;
+  return rect.bottom >= -VIEWPORT_PREFETCH_MARGIN_PX
+    && rect.top <= window.innerHeight + VIEWPORT_PREFETCH_MARGIN_PX;
+}
 
 export function githubInboxDetailKey(repository: string, number: number) {
   return `${repository.toLowerCase()}#${number}`;
@@ -49,14 +97,29 @@ export function subscribeGithubInboxDetails(listener: () => void) {
   };
 }
 
+function emitChange() {
+  listeners.forEach((listener) => listener());
+}
+
 export function getGithubInboxDetail(key: string): GithubInboxDetail | null {
   return lookups.get(key)?.detail ?? null;
+}
+
+function isGithubInboxDetailLoading(key: string): boolean {
+  const entry = lookups.get(key);
+  return Boolean(entry && !entry.detail && (entry.pending || entry.revalidating));
 }
 
 function parseTimeMs(value: string | undefined): number {
   if (!value) return 0;
   const ms = Date.parse(value);
   return Number.isFinite(ms) ? ms : 0;
+}
+
+function stripStaleFlag(detail: GithubInboxDetail): GithubInboxDetail {
+  if (!detail.stale) return detail;
+  const { stale: _stale, ...clean } = detail;
+  return clean;
 }
 
 function actorsEqual(left: readonly GithubActorSummary[], right: readonly GithubActorSummary[]) {
@@ -109,21 +172,173 @@ export type GithubInboxDetailRequestItem = Pick<
   "repository" | "number" | "subject_type" | "updated_at" | "unread"
 >;
 
-export function requestGithubInboxDetail(item: GithubInboxDetailRequestItem, now = Date.now()) {
+export type SeedGithubInboxDetailsOptions = {
+  /** True when hydrating from the phone Home Screen resume copy before live bootstrap. */
+  fromResumeCopy?: boolean;
+  now?: number;
+};
+
+/**
+ * Populates the in-memory detail store synchronously from server-inlined SQLite
+ * caches or the phone Home Screen resume snapshot.
+ */
+export function seedGithubInboxDetails(
+  details: readonly GithubInboxDetail[] | undefined | null,
+  options?: SeedGithubInboxDetailsOptions,
+) {
+  if (!details || details.length === 0) return;
+  const fromResumeCopy = Boolean(options?.fromResumeCopy);
+  const now = options?.now ?? Date.now();
+  let changed = false;
+
+  for (const incoming of details) {
+    const key = githubInboxDetailKey(incoming.name_with_owner, incoming.number);
+    const previous = lookups.get(key);
+    // Never downgrade live server data with an older phone resume snapshot.
+    if (fromResumeCopy && previous && !previous.fromResumeCopy) continue;
+    const clean = stripStaleFlag(incoming);
+    const nextDetail = detailsEqual(previous?.detail ?? null, clean)
+      ? previous?.detail ?? clean
+      : clean;
+    const isFreshLive = !fromResumeCopy && !incoming.stale;
+    const incomingUpdatedMs = parseTimeMs(clean.updated_at);
+    const nextEntry: LookupEntry = {
+      detail: nextDetail,
+      checkedAt: isFreshLive ? Math.max(previous?.checkedAt ?? 0, now) : 0,
+      checkedUpdatedAtMs: Math.max(previous?.checkedUpdatedAtMs ?? 0, incomingUpdatedMs),
+      pending: previous?.pending ?? false,
+      revalidating: isFreshLive ? false : (previous?.revalidating ?? false),
+      fromResumeCopy: fromResumeCopy && (!previous || previous.fromResumeCopy),
+      touchedAt: now,
+    };
+    if (isFreshLive) revalidatingItems.delete(key);
+    const visualChanged = nextEntry.detail !== (previous?.detail ?? null)
+      || (previous !== undefined && !previous.detail && (previous.pending !== nextEntry.pending || previous.revalidating !== nextEntry.revalidating));
+    lookups.set(key, nextEntry);
+    if (visualChanged) changed = true;
+  }
+
+  if (changed) emitChange();
+}
+
+/** Most recently accessed cached details, for the phone Home Screen resume copy. */
+export function snapshotGithubInboxDetails(limit = RESUME_DETAIL_LIMIT): GithubInboxDetail[] {
+  const entries: { detail: GithubInboxDetail; touchedAt: number }[] = [];
+  for (const entry of lookups.values()) {
+    if (!entry.detail) continue;
+    entries.push({ detail: stripStaleFlag(entry.detail), touchedAt: entry.touchedAt });
+  }
+  entries.sort((left, right) => right.touchedAt - left.touchedAt);
+  return entries.slice(0, limit).map((entry) => entry.detail);
+}
+
+/** Clears cached details in memory (for example on session expiry or sign-out). */
+export function clearGithubInboxDetails() {
+  if (lookupTimer) {
+    clearTimeout(lookupTimer);
+    lookupTimer = null;
+  }
+  if (revalidateTimer) {
+    clearTimeout(revalidateTimer);
+    revalidateTimer = null;
+  }
+  const hadEntries = lookups.size > 0;
+  lookups.clear();
+  queued.clear();
+  revalidatingItems.clear();
+  inFlightBatches = 0;
+  if (hadEntries) emitChange();
+}
+
+function scheduleFlush(delayMs = LOOKUP_DELAY_MS) {
+  if (queued.size === 0 || lookupTimer !== null) return;
+  if (inFlightBatches >= MAX_CONCURRENT_BATCHES) return;
+  lookupTimer = setTimeout(flushGithubInboxDetailLookups, delayMs);
+}
+
+function scheduleRevalidateFallback() {
+  if (revalidatingItems.size === 0 || revalidateTimer !== null) return;
+  revalidateTimer = setTimeout(() => {
+    revalidateTimer = null;
+    drainRevalidatingItems(true);
+  }, REVALIDATE_FALLBACK_MS);
+}
+
+function drainRevalidatingItems(isFallback: boolean) {
+  if (revalidatingItems.size === 0) return;
+  const toRefetch: [string, QueuedLookup][] = [];
+  for (const [key, tracked] of [...revalidatingItems.entries()]) {
+    if (isFallback && tracked.fallbacks >= MAX_REVALIDATE_FALLBACKS) {
+      revalidatingItems.delete(key);
+      const entry = lookups.get(key);
+      if (entry?.revalidating) {
+        lookups.set(key, { ...entry, revalidating: false });
+        if (!entry.detail) emitChange();
+      }
+      continue;
+    }
+    if (isFallback) tracked.fallbacks += 1;
+    else revalidatingItems.delete(key);
+    toRefetch.push([key, tracked.item]);
+  }
+  if (toRefetch.length === 0) return;
+  for (const [key, item] of toRefetch) {
+    const existing = queued.get(key);
+    if (!existing) {
+      queued.set(key, { ...item, order: queueSequence++ });
+    }
+  }
+  scheduleFlush(0);
+}
+
+/**
+ * Called when SSE reports `github_inbox_details_updated`: immediately reads
+ * freshly cached details for any entries that were revalidating in the background.
+ */
+export function notifyGithubInboxDetailsUpdated() {
+  if (revalidateTimer) {
+    clearTimeout(revalidateTimer);
+    revalidateTimer = null;
+  }
+  drainRevalidatingItems(false);
+}
+
+export type RequestGithubInboxDetailOptions = {
+  now?: number;
+  visible?: boolean;
+  force?: boolean;
+};
+
+export function requestGithubInboxDetail(
+  item: GithubInboxDetailRequestItem,
+  nowOrOptions: number | RequestGithubInboxDetailOptions = Date.now(),
+) {
   if (item.number === null || (item.subject_type !== "PullRequest" && item.subject_type !== "Issue")) return;
+  const options = typeof nowOrOptions === "number" ? { now: nowOrOptions } : nowOrOptions;
+  const now = options.now ?? Date.now();
+  const visible = options.visible ?? true;
+  const force = options.force ?? false;
   const key = githubInboxDetailKey(item.repository, item.number);
   const updatedAtMs = parseTimeMs(item.updated_at);
   const entry = lookups.get(key);
   if (entry) {
+    entry.touchedAt = now;
     if (entry.pending) return;
     const hasNewerActivity = updatedAtMs > 0 && updatedAtMs > entry.checkedUpdatedAtMs;
-    if (!hasNewerActivity && (entry.detail?.state === "merged" || now - entry.checkedAt < LOOKUP_RECHECK_MS)) {
+    if (
+      !force
+      && !entry.fromResumeCopy
+      && !hasNewerActivity
+      && (entry.detail?.state === "merged" || (entry.checkedAt > 0 && now - entry.checkedAt < LOOKUP_RECHECK_MS))
+    ) {
       return;
     }
   }
+  const priority = (visible ? 2 : 0) + (item.unread ? 1 : 0);
   const existing = queued.get(key);
   if (existing) {
     existing.unread = existing.unread || item.unread;
+    existing.priority = Math.max(existing.priority, priority);
     if (updatedAtMs > existing.updatedAtMs) {
       existing.updatedAt = item.updated_at;
       existing.updatedAtMs = updatedAtMs;
@@ -136,46 +351,64 @@ export function requestGithubInboxDetail(item: GithubInboxDetailRequestItem, now
     updatedAt: item.updated_at,
     updatedAtMs,
     unread: item.unread,
+    priority,
     order: queueSequence++,
   });
-  lookupTimer ??= setTimeout(flushGithubInboxDetailLookups, LOOKUP_DELAY_MS);
+  scheduleFlush();
 }
 
 function flushGithubInboxDetailLookups() {
   lookupTimer = null;
-  if (queued.size === 0) return;
+  if (queued.size === 0 || inFlightBatches >= MAX_CONCURRENT_BATCHES) return;
   const entries = [...queued.entries()].sort(([, left], [, right]) => {
+    if (left.priority !== right.priority) return right.priority - left.priority;
     if (left.unread !== right.unread) return left.unread ? -1 : 1;
     return left.order - right.order;
   });
-  queued = new Map();
 
-  for (let start = 0; start < entries.length; start += LOOKUP_BATCH_SIZE) {
-    const batch = entries.slice(start, start + LOOKUP_BATCH_SIZE);
-    for (const [key, item] of batch) {
-      const previous = lookups.get(key);
-      lookups.set(key, {
-        detail: previous?.detail ?? null,
-        checkedAt: previous?.checkedAt ?? 0,
-        checkedUpdatedAtMs: Math.max(previous?.checkedUpdatedAtMs ?? 0, item.updatedAtMs),
-        pending: true,
-      });
-    }
-    void apiInvoke("lookup_github_inbox_details", {
-      items: batch.map(([, item]) => ({
-        nameWithOwner: item.nameWithOwner,
-        number: item.number,
-        updatedAt: item.updatedAt || undefined,
-      })),
-    })
-      .then((result) => applyGithubInboxDetailLookup(batch, result))
-      .catch((error) => {
-        applyGithubInboxDetailLookup(batch, {
-          items: [],
-          error: error instanceof Error ? error.message : String(error),
-        });
-      });
+  const batch = entries.slice(0, LOOKUP_BATCH_SIZE);
+  const remaining = entries.slice(LOOKUP_BATCH_SIZE);
+  queued = new Map(remaining);
+
+  const now = Date.now();
+  let loadingChanged = false;
+  for (const [key, item] of batch) {
+    const previous = lookups.get(key);
+    const hadDetail = Boolean(previous?.detail);
+    const wasLoading = Boolean(previous && !previous.detail && (previous.pending || previous.revalidating));
+    lookups.set(key, {
+      detail: previous?.detail ?? null,
+      checkedAt: previous?.checkedAt ?? 0,
+      checkedUpdatedAtMs: Math.max(previous?.checkedUpdatedAtMs ?? 0, item.updatedAtMs),
+      pending: true,
+      revalidating: previous?.revalidating ?? false,
+      fromResumeCopy: previous?.fromResumeCopy ?? false,
+      touchedAt: now,
+    });
+    if (!hadDetail && !wasLoading) loadingChanged = true;
   }
+  if (loadingChanged) emitChange();
+
+  inFlightBatches += 1;
+  void apiInvoke("lookup_github_inbox_details", {
+    items: batch.map(([, item]) => ({
+      nameWithOwner: item.nameWithOwner,
+      number: item.number,
+      updatedAt: item.updatedAt || undefined,
+    })),
+    staleWhileRevalidate: true,
+  })
+    .then((result) => applyGithubInboxDetailLookup(batch, result))
+    .catch((error) => {
+      applyGithubInboxDetailLookup(batch, {
+        items: [],
+        error: error instanceof Error ? error.message : String(error),
+      });
+    })
+    .finally(() => {
+      inFlightBatches = Math.max(0, inFlightBatches - 1);
+      if (queued.size > 0) scheduleFlush(0);
+    });
 }
 
 function applyGithubInboxDetailLookup(
@@ -188,19 +421,27 @@ function applyGithubInboxDetailLookup(
     console.warn("GitHub inbox detail lookup incomplete:", error);
   }
   const items = Array.isArray(result?.items) ? result.items : [];
+  const revalidating = Boolean(result?.revalidating);
   const found = new Map(
     items.map((detail) => [githubInboxDetailKey(detail.name_with_owner, detail.number), detail]),
   );
   const checkedAt = Date.now();
   let changed = false;
+
   for (const [key, requested] of batch) {
     const previousEntry = lookups.get(key);
     const previous = previousEntry?.detail ?? null;
-    const incoming = found.get(key) ?? null;
+    const rawIncoming = found.get(key) ?? null;
+    const incoming = rawIncoming ? stripStaleFlag(rawIncoming) : null;
+    const itemStillRevalidating = revalidating && (!rawIncoming || Boolean(rawIncoming.stale));
     const next = detailsEqual(previous, incoming)
       ? previous
-      : incoming ?? (error ? previous : null);
-    if (next !== previous) changed = true;
+      : incoming ?? (error || itemStillRevalidating ? previous : null);
+
+    const wasLoading = Boolean(previousEntry && !previousEntry.detail && (previousEntry.pending || previousEntry.revalidating));
+    const nextLoading = !next && itemStillRevalidating;
+    if (next !== previous || wasLoading !== nextLoading) changed = true;
+
     const resolvedUpdatedMs = Math.max(
       previousEntry?.checkedUpdatedAtMs ?? 0,
       requested.updatedAtMs,
@@ -208,22 +449,75 @@ function applyGithubInboxDetailLookup(
     );
     lookups.set(key, {
       detail: next,
-      checkedAt,
+      checkedAt: itemStillRevalidating ? 0 : checkedAt,
       checkedUpdatedAtMs: resolvedUpdatedMs,
       pending: false,
+      revalidating: itemStillRevalidating,
+      fromResumeCopy: false,
+      touchedAt: checkedAt,
     });
+    if (itemStillRevalidating) {
+      const existing = revalidatingItems.get(key);
+      revalidatingItems.set(key, {
+        item: requested,
+        fallbacks: existing?.fallbacks ?? 0,
+      });
+    } else {
+      revalidatingItems.delete(key);
+    }
   }
-  if (changed) listeners.forEach((listener) => listener());
+  if (revalidatingItems.size > 0) scheduleRevalidateFallback();
+  if (changed) emitChange();
 }
 
-/** Subscribes a row or card to its rich GitHub metadata, requesting it on demand. */
-export function useGithubInboxDetail(item: GithubInboxDetailRequestItem | null): GithubInboxDetail | null {
+export type GithubInboxDetailState = {
+  detail: GithubInboxDetail | null;
+  loading: boolean;
+};
+
+/**
+ * Subscribes a row or card to its rich GitHub metadata, requesting it on demand
+ * once near the viewport (when `elementRef` is supplied).
+ */
+export function useGithubInboxDetailState(
+  item: GithubInboxDetailRequestItem | null,
+  elementRef?: RefObject<Element | null>,
+): GithubInboxDetailState {
   const supported = Boolean(
     item && item.number !== null && (item.subject_type === "PullRequest" || item.subject_type === "Issue"),
   );
   const key = supported && item ? githubInboxDetailKey(item.repository, item.number!) : "";
-  const getSnapshot = useCallback(() => (key ? getGithubInboxDetail(key) : null), [key]);
-  const detail = useSyncExternalStore(subscribeGithubInboxDetails, getSnapshot, getSnapshot);
+  const getDetail = useCallback(() => (key ? getGithubInboxDetail(key) : null), [key]);
+  const getLoading = useCallback(() => (key ? isGithubInboxDetailLoading(key) : false), [key]);
+  const detail = useSyncExternalStore(subscribeGithubInboxDetails, getDetail, getDetail);
+  const loading = useSyncExternalStore(subscribeGithubInboxDetails, getLoading, getLoading);
+
+  const [inViewport, setInViewport] = useState(() => !elementRef);
+
+  useEffect(() => {
+    if (!supported) return;
+    if (!elementRef) {
+      setInViewport(true);
+      return;
+    }
+    const element = elementRef.current;
+    if (!element) return;
+    if (isNearViewport(element)) {
+      setInViewport(true);
+      return;
+    }
+    const observer = ensureViewportObserver();
+    if (!observer) {
+      setInViewport(true);
+      return;
+    }
+    observedElements.set(element, () => setInViewport(true));
+    observer.observe(element);
+    return () => {
+      observedElements.delete(element);
+      observer.unobserve(element);
+    };
+  }, [supported, elementRef, key]);
 
   const repository = item?.repository;
   const number = item?.number ?? null;
@@ -232,17 +526,28 @@ export function useGithubInboxDetail(item: GithubInboxDetailRequestItem | null):
   const unread = item?.unread ?? false;
 
   useEffect(() => {
-    if (!supported || !repository || number === null || !subjectType || updatedAt === undefined) return;
-    requestGithubInboxDetail({
-      repository,
-      number,
-      subject_type: subjectType,
-      updated_at: updatedAt,
-      unread,
-    });
-  }, [supported, repository, number, subjectType, updatedAt, unread]);
+    if (!supported || !inViewport || !repository || number === null || !subjectType || updatedAt === undefined) return;
+    requestGithubInboxDetail(
+      {
+        repository,
+        number,
+        subject_type: subjectType,
+        updated_at: updatedAt,
+        unread,
+      },
+      { visible: true },
+    );
+  }, [supported, inViewport, repository, number, subjectType, updatedAt, unread]);
 
-  return detail;
+  return { detail, loading };
+}
+
+/** Subscribes a row or card to its rich GitHub metadata, requesting it on demand. */
+export function useGithubInboxDetail(
+  item: GithubInboxDetailRequestItem | null,
+  elementRef?: RefObject<Element | null>,
+): GithubInboxDetail | null {
+  return useGithubInboxDetailState(item, elementRef).detail;
 }
 
 const REACTION_EMOJIS: Record<string, string> = {
@@ -389,9 +694,18 @@ export function resetGithubInboxDetailsForTest() {
     clearTimeout(lookupTimer);
     lookupTimer = null;
   }
+  if (revalidateTimer) {
+    clearTimeout(revalidateTimer);
+    revalidateTimer = null;
+  }
+  viewportObserver?.disconnect();
+  viewportObserver = null;
+  observedElements.clear();
   lookups.clear();
   queued.clear();
+  revalidatingItems.clear();
   listeners.clear();
   queueSequence = 0;
+  inFlightBatches = 0;
   lookupErrorShown = false;
 }

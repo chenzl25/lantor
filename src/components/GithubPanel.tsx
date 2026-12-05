@@ -33,6 +33,13 @@ import {
   githubNotificationsByResource,
 } from "../github-inbox";
 import { useGithubInboxDetail } from "../github-inbox-details";
+import {
+  OVERVIEW_PREFETCH_FRESH_MS,
+  cacheGithubOverview,
+  getCachedGithubOverview,
+  invalidateCachedGithubOverview,
+  loadGithubOverviewDeduped,
+} from "../github-overview-cache";
 import { githubComparisonRequestKey, mergeGithubReviewComparisons } from "../github-review";
 import { formatRelativeTime } from "../ui-utils";
 import {
@@ -102,14 +109,8 @@ type GithubPullRequestFilter = "review_requested" | "authored" | "linked" | "all
 type GithubIssueFilter = "related" | "assigned" | "authored" | "linked" | "open";
 
 const GITHUB_AUTO_REFRESH_INTERVAL_MS = 60_000;
-const githubOverviewCache = new Map<string, GithubChannelOverview>();
 const githubRefreshRequests = new Map<string, Promise<GithubChannelOverview>>();
 const githubComparisonRequests = new Map<string, Promise<GithubReviewComparisons>>();
-
-function cacheGithubOverview(channelId: string, overview: GithubChannelOverview) {
-  githubOverviewCache.set(channelId, overview);
-  return overview;
-}
 
 function githubQueueSyncedAt(overview: GithubChannelOverview, resource: GithubResource) {
   return resource === "pulls"
@@ -224,30 +225,32 @@ function GithubPullCardMeta({
   pullRequest: GithubPullRequest;
   unread: boolean;
 }) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const detail = useGithubInboxDetail({
     repository,
     number: pullRequest.number,
     subject_type: "PullRequest",
     updated_at: pullRequest.updated_at,
     unread,
-  });
-  if (detail) {
-    return (
-      <GithubItemDetailStrip
-        detail={detail}
-        trailingUpdatedAt={pullRequest.updated_at}
-        className="github-card-detail"
-      />
-    );
-  }
+  }, containerRef);
   return (
-    <p>
-      @{pullRequest.author_login}
-      <span aria-hidden="true"> · </span>
-      <span title={formattedUpdate(pullRequest.updated_at)}>
-        Updated {formatRelativeTime(pullRequest.updated_at)}
-      </span>
-    </p>
+    <div ref={containerRef} className="github-card-meta-slot">
+      {detail ? (
+        <GithubItemDetailStrip
+          detail={detail}
+          trailingUpdatedAt={pullRequest.updated_at}
+          className="github-card-detail"
+        />
+      ) : (
+        <p>
+          @{pullRequest.author_login}
+          <span aria-hidden="true"> · </span>
+          <span title={formattedUpdate(pullRequest.updated_at)}>
+            Updated {formatRelativeTime(pullRequest.updated_at)}
+          </span>
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -260,33 +263,35 @@ function GithubIssueCardMeta({
   issue: GithubIssue;
   unread: boolean;
 }) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const detail = useGithubInboxDetail({
     repository,
     number: issue.number,
     subject_type: "Issue",
     updated_at: issue.updated_at,
     unread,
-  });
-  if (detail) {
-    return (
-      <GithubItemDetailStrip
-        detail={detail}
-        trailingUpdatedAt={issue.updated_at}
-        className="github-card-detail"
-      />
-    );
-  }
+  }, containerRef);
   return (
-    <p>
-      @{issue.author_login}
-      <span aria-hidden="true"> · </span>
-      <MessageCircle size={13} />
-      {issue.comments_count}
-      <span aria-hidden="true"> · </span>
-      <span title={formattedUpdate(issue.updated_at)}>
-        Updated {formatRelativeTime(issue.updated_at)}
-      </span>
-    </p>
+    <div ref={containerRef} className="github-card-meta-slot">
+      {detail ? (
+        <GithubItemDetailStrip
+          detail={detail}
+          trailingUpdatedAt={issue.updated_at}
+          className="github-card-detail"
+        />
+      ) : (
+        <p>
+          @{issue.author_login}
+          <span aria-hidden="true"> · </span>
+          <MessageCircle size={13} />
+          {issue.comments_count}
+          <span aria-hidden="true"> · </span>
+          <span title={formattedUpdate(issue.updated_at)}>
+            Updated {formatRelativeTime(issue.updated_at)}
+          </span>
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -305,9 +310,9 @@ export function GithubPanel({
   onMarkRepositoryRead,
 }: GithubPanelProps) {
   const [overview, setOverview] = useState<GithubChannelOverview | null>(
-    () => githubOverviewCache.get(channel.id) ?? null,
+    () => getCachedGithubOverview(channel.id),
   );
-  const [loading, setLoading] = useState(() => !githubOverviewCache.has(channel.id));
+  const [loading, setLoading] = useState(() => !getCachedGithubOverview(channel.id));
   const [activeResource, setActiveResource] = useState<GithubPanelView>("pulls");
   const [refreshingResource, setRefreshingResource] = useState<GithubResource | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -421,17 +426,16 @@ export function GithubPanel({
   const loadOverview = useCallback(async () => {
     const requestEpoch = requestEpochRef.current + 1;
     requestEpochRef.current = requestEpoch;
-    const cached = githubOverviewCache.get(channel.id) ?? null;
+    const cached = getCachedGithubOverview(channel.id);
     setOverview(cached);
     setLoading(!cached);
     setRefreshingResource(null);
     setError(null);
     try {
-      const next = await apiInvoke("load_github_review_queue", {
-        channelId: channel.id,
+      const next = await loadGithubOverviewDeduped(channel.id, {
+        reuseFreshMs: OVERVIEW_PREFETCH_FRESH_MS,
       });
       if (requestEpochRef.current !== requestEpoch) return;
-      cacheGithubOverview(channel.id, next);
       setOverview(next);
       setLoading(false);
       if (activeResource === "notifications") {
@@ -475,7 +479,7 @@ export function GithubPanel({
         && channel.github_issue_synced_at !== previous.issueSyncedAt),
     );
     if (!hasNewAttention && !hasNewSync) return;
-    githubOverviewCache.delete(channel.id);
+    invalidateCachedGithubOverview(channel.id);
     void loadOverview();
   }, [
     channel.github_issue_synced_at,
@@ -546,7 +550,7 @@ export function GithubPanel({
         void loadGithubReferences();
       }
       setShowBindingModal(false);
-      githubOverviewCache.delete(channel.id);
+      invalidateCachedGithubOverview(channel.id);
       await loadOverview();
     } catch (saveError) {
       setBindingError(errorMessage(saveError, "Couldn’t connect the repo"));

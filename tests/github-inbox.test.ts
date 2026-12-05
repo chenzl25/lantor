@@ -13,10 +13,16 @@ import {
   matchesGithubInboxFilter,
 } from "../src/github-inbox";
 import {
+  clearGithubInboxDetails,
+  getGithubInboxDetail,
   githubAuthorPrBadge,
   githubDiscussionSummary,
+  githubInboxDetailKey,
   githubReactionEmoji,
   githubReviewBadge,
+  resetGithubInboxDetailsForTest,
+  seedGithubInboxDetails,
+  snapshotGithubInboxDetails,
 } from "../src/github-inbox-details";
 import { scopesForRefresh } from "../src/ui-state-sync";
 import type { GithubInbox, GithubInboxDetail, GithubInboxItem } from "../src/types";
@@ -96,6 +102,8 @@ test("an inbox update reloads the inbox and the channels that count it", () => {
   assert.deepEqual(scopesForRefresh("github_repository_bound"), ["github_inbox", "channels"]);
   // A new review task links its pull request in the inbox.
   assert.ok(scopesForRefresh("github_review_task_created")?.includes("github_inbox"));
+  // Background detail prewarm / SWR refreshes only the inbox scope.
+  assert.deepEqual(scopesForRefresh("github_inbox_details_updated"), ["github_inbox"]);
   // Other GitHub refreshes still reload the channels' queue badges.
   assert.deepEqual(scopesForRefresh("github_review_attention_read"), ["channels"]);
   assert.deepEqual(scopesForRefresh("github_channel_queue_refreshed"), ["channels"]);
@@ -222,4 +230,31 @@ test("discussion summary tracks latest comment and newer non-comment activity", 
 
   assert.equal(githubReactionEmoji("THUMBS_UP"), "👍");
   assert.equal(githubReactionEmoji("ROCKET"), "🚀");
+});
+
+test("seeded details hydrate synchronously, snapshot cleanly, and resist stale resume downgrades", () => {
+  resetGithubInboxDetailsForTest();
+  const key = githubInboxDetailKey("org/repo", 101);
+  const live = detailFixture({ author_login: "alice", review_decision: "APPROVED" });
+  const olderResume = detailFixture({ author_login: "alice", review_decision: "" });
+
+  seedGithubInboxDetails([olderResume], { fromResumeCopy: true, now: 1_000 });
+  assert.equal(getGithubInboxDetail(key)?.review_decision, "");
+
+  seedGithubInboxDetails([live], { fromResumeCopy: false, now: 2_000 });
+  assert.equal(getGithubInboxDetail(key)?.review_decision, "APPROVED");
+
+  // A late resume-copy hydration must never overwrite newer live server data.
+  seedGithubInboxDetails([olderResume], { fromResumeCopy: true, now: 3_000 });
+  assert.equal(getGithubInboxDetail(key)?.review_decision, "APPROVED");
+
+  const snap = snapshotGithubInboxDetails();
+  assert.equal(snap.length, 1);
+  assert.equal(snap[0].number, 101);
+  assert.equal(snap[0].stale, undefined);
+
+  clearGithubInboxDetails();
+  assert.equal(getGithubInboxDetail(key), null);
+  assert.deepEqual(snapshotGithubInboxDetails(), []);
+  resetGithubInboxDetailsForTest();
 });

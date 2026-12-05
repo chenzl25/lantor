@@ -64,6 +64,8 @@ export function scopesForRefresh(reason?: string): UiStateScope[] | null {
   if (reason.startsWith("task_")) return ["tasks", "channels", "thread_activities"];
   // A review or issue task links its pull request or issue in the GitHub inbox.
   if (/^github_(issue|review)_task_/.test(reason)) return ["tasks", "channels", "thread_activities", "github_inbox"];
+  // Background detail prewarm / SWR completed: reload inbox details without touching channels.
+  if (reason === "github_inbox_details_updated") return ["github_inbox"];
   // Bound channels count the inbox's unread threads; inbox threads name their channel.
   if (reason === "github_inbox_updated" || reason === "github_repository_bound") return ["github_inbox", "channels"];
   if (reason.startsWith("github_")) return ["channels"];

@@ -49,6 +49,21 @@ type GithubItemDetailStripProps = {
   className?: string;
 };
 
+/** Static low-contrast placeholder shown only while a cold detail lookup is in flight. */
+export function GithubItemDetailPlaceholder({ className }: { className?: string }) {
+  return (
+    <div
+      className={["github-inbox-detail", "github-inbox-detail-placeholder", className].filter(Boolean).join(" ")}
+      aria-hidden="true"
+    >
+      <span className="github-inbox-placeholder-avatar" />
+      <span className="github-inbox-placeholder-pill short" />
+      <span className="github-inbox-placeholder-pill medium" />
+      <span className="github-inbox-placeholder-pill long" />
+    </div>
+  );
+}
+
 /** Inline author, repo PR count, review decision, reactions, and recent comment/activity strip. */
 export function GithubItemDetailStrip({
   detail,

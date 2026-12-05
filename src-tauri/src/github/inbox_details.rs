@@ -10,6 +10,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     future::Future,
+    sync::{LazyLock, Mutex as StdMutex},
 };
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
@@ -18,17 +19,36 @@ use serde_json::Value;
 use sqlx::{Row, SqlitePool};
 
 use super::{parse_json, run_github_graphql_partial};
-use crate::app::{to_string, CommandResult};
+use crate::{
+    app::{to_string, CommandResult},
+    ui_notifications::{enqueue_ui_event, UiEvent},
+};
 
 /// Upper bound per request; extra items are ignored.
 const MAX_LOOKUP_DETAILS: usize = 100;
 /// Keep GraphQL queries modest so large repositories do not 504.
 const DETAIL_BATCH_SIZE: usize = 20;
+/// Cap background pre-warm batches so periodic sync stays polite on GraphQL quota.
+const PREWARM_BATCH_LIMIT: usize = DETAIL_BATCH_SIZE;
+/// Avoid hammering GitHub in a loop when a background refresh fails or is rate-limited.
+const BACKGROUND_FAILURE_COOLDOWN_SECS: i64 = 60;
 /// Five authors × two search aliases (total + merged PRs) per GraphQL query.
 const AUTHOR_STATS_BATCH_SIZE: usize = 5;
 /// Cap author search lookups per request to stay well clear of search limits.
 const MAX_AUTHOR_STATS_PER_REQUEST: usize = 20;
 const MISSING_KIND: &str = "missing";
+pub(crate) const DETAILS_UPDATED_REASON: &str = "github_inbox_details_updated";
+
+/// Deduplicates concurrent background revalidations / pre-warms for the same item.
+static INFLIGHT_DETAIL_KEYS: LazyLock<StdMutex<HashSet<DetailKey>>> =
+    LazyLock::new(StdMutex::default);
+/// Per-item cooldown after a failed background refresh to prevent retry storms.
+static BACKGROUND_FAILURE_COOLDOWN: LazyLock<StdMutex<HashMap<DetailKey, DateTime<Utc>>>> =
+    LazyLock::new(StdMutex::default);
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 
 fn open_ttl() -> Duration {
     Duration::minutes(10)
@@ -94,12 +114,20 @@ pub(crate) struct GithubInboxDetail {
     pub(crate) last_activity_at: String,
     pub(crate) last_activity_author: String,
     pub(crate) updated_at: String,
+    /// True when served from local SQLite cache past TTL or behind a newer
+    /// activity timestamp; the client renders it immediately and revalidates.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) stale: bool,
 }
 
 #[derive(Debug, Serialize)]
 pub(crate) struct GithubInboxDetailLookup {
     pub(crate) items: Vec<GithubInboxDetail>,
     pub(crate) error: Option<String>,
+    /// True when cached items were returned immediately while stale or missing
+    /// entries are being refreshed in the background.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) revalidating: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -154,11 +182,374 @@ struct NormalizedRequest {
     hint_updated_at: Option<DateTime<Utc>>,
 }
 
+struct InflightDetailGuard {
+    keys: Vec<DetailKey>,
+}
+
+impl Drop for InflightDetailGuard {
+    fn drop(&mut self) {
+        let mut inflight = INFLIGHT_DETAIL_KEYS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for key in &self.keys {
+            inflight.remove(key);
+        }
+    }
+}
+
+fn key_in_failure_cooldown(key: &DetailKey, now: DateTime<Utc>) -> bool {
+    let cooldowns = BACKGROUND_FAILURE_COOLDOWN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cooldowns.get(key).is_some_and(|failed_at| {
+        now.signed_duration_since(*failed_at) < Duration::seconds(BACKGROUND_FAILURE_COOLDOWN_SECS)
+    })
+}
+
+fn record_background_outcome(keys: &[DetailKey], succeeded: bool, now: DateTime<Utc>) {
+    let mut cooldowns = BACKGROUND_FAILURE_COOLDOWN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cooldowns.retain(|_, failed_at| {
+        now.signed_duration_since(*failed_at) < Duration::seconds(BACKGROUND_FAILURE_COOLDOWN_SECS)
+    });
+    for key in keys {
+        if succeeded {
+            cooldowns.remove(key);
+        } else {
+            cooldowns.insert(key.clone(), now);
+        }
+    }
+}
+
+fn acquire_inflight_keys(
+    requests: Vec<GithubInboxDetailKey>,
+    now: DateTime<Utc>,
+) -> (
+    Option<(InflightDetailGuard, Vec<GithubInboxDetailKey>)>,
+    bool,
+) {
+    let normalized = normalized_requests(requests);
+    if normalized.is_empty() {
+        return (None, false);
+    }
+    let mut inflight = INFLIGHT_DETAIL_KEYS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut acquired = Vec::new();
+    let mut filtered = Vec::new();
+    let mut any_active = false;
+    for request in normalized {
+        let key = (request.repository_key, request.number);
+        if inflight.contains(&key) {
+            any_active = true;
+            continue;
+        }
+        if key_in_failure_cooldown(&key, now) {
+            continue;
+        }
+        inflight.insert(key.clone());
+        any_active = true;
+        acquired.push(key);
+        filtered.push(GithubInboxDetailKey {
+            name_with_owner: request.name_with_owner,
+            number: request.number,
+            updated_at: request
+                .hint_updated_at
+                .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Secs, true)),
+        });
+    }
+    if filtered.is_empty() {
+        return (None, any_active);
+    }
+    (
+        Some((InflightDetailGuard { keys: acquired }, filtered)),
+        true,
+    )
+}
+
+fn author_stats_need_refresh(
+    detail: &StoredDetail,
+    author_stats: &HashMap<AuthorKey, CachedAuthorStats>,
+    now: DateTime<Utc>,
+) -> bool {
+    if detail.kind != "pull" || !is_searchable_github_login(&detail.author_login) {
+        return false;
+    }
+    let key = (
+        detail.name_with_owner.to_ascii_lowercase(),
+        detail.author_login.to_ascii_lowercase(),
+    );
+    author_stats
+        .get(&key)
+        .is_none_or(|entry| now.signed_duration_since(entry.fetched_at) >= author_stats_ttl())
+}
+
+fn build_inbox_detail(
+    detail: StoredDetail,
+    author_stats: &HashMap<AuthorKey, CachedAuthorStats>,
+    stale: bool,
+) -> GithubInboxDetail {
+    let author_key = (
+        detail.name_with_owner.to_ascii_lowercase(),
+        detail.author_login.to_ascii_lowercase(),
+    );
+    let stats = author_stats.get(&author_key);
+    GithubInboxDetail {
+        name_with_owner: detail.name_with_owner,
+        number: detail.number,
+        kind: detail.kind,
+        state: detail.state,
+        is_draft: detail.is_draft,
+        author_login: detail.author_login,
+        author_avatar_url: detail.author_avatar_url,
+        author_association: detail.author_association,
+        author_pr_count: stats.map(|entry| entry.pr_count),
+        author_merged_pr_count: stats.map(|entry| entry.merged_pr_count),
+        review_decision: detail.review_decision,
+        approvers: detail.approvers,
+        changes_requested_by: detail.changes_requested_by,
+        reactions: detail.reactions,
+        comments_count: detail.comments_count,
+        reviews_count: detail.reviews_count,
+        last_comment_at: detail.last_comment_at,
+        last_comment_author: detail.last_comment_author,
+        last_activity_kind: detail.last_activity_kind,
+        last_activity_at: detail.last_activity_at,
+        last_activity_author: detail.last_activity_author,
+        updated_at: detail.updated_at,
+        stale,
+    }
+}
+
+struct CachedLookupPlan {
+    cached_items: Vec<GithubInboxDetail>,
+    refresh_needed: Vec<GithubInboxDetailKey>,
+}
+
+async fn plan_cached_lookup(
+    pool: &SqlitePool,
+    wanted: &[NormalizedRequest],
+    now: DateTime<Utc>,
+) -> CommandResult<CachedLookupPlan> {
+    if wanted.is_empty() {
+        return Ok(CachedLookupPlan {
+            cached_items: Vec::new(),
+            refresh_needed: Vec::new(),
+        });
+    }
+    let cached = load_cached_details(pool, wanted).await?;
+    let mut author_keys = Vec::new();
+    let mut seen_authors = HashSet::new();
+    for entry in cached.values() {
+        let Some(detail) = entry.detail.as_ref() else {
+            continue;
+        };
+        if !is_searchable_github_login(&detail.author_login) {
+            continue;
+        }
+        let author_key = (
+            detail.name_with_owner.to_ascii_lowercase(),
+            detail.author_login.to_ascii_lowercase(),
+        );
+        if seen_authors.insert(author_key.clone()) {
+            author_keys.push(author_key);
+        }
+    }
+    let author_stats = if author_keys.is_empty() {
+        HashMap::new()
+    } else {
+        load_cached_author_stats(pool, &author_keys).await?
+    };
+
+    let mut cached_items = Vec::new();
+    let mut refresh_needed = Vec::new();
+    for request in wanted {
+        let key = (request.repository_key.clone(), request.number);
+        match cached.get(&key) {
+            Some(entry) => {
+                let detail_fresh = is_detail_fresh(entry, request.hint_updated_at, now);
+                let stats_stale = entry
+                    .detail
+                    .as_ref()
+                    .is_some_and(|detail| author_stats_need_refresh(detail, &author_stats, now));
+                let stale = !detail_fresh || stats_stale;
+                if let Some(detail) = entry.detail.clone() {
+                    cached_items.push(build_inbox_detail(detail, &author_stats, stale));
+                }
+                if stale {
+                    refresh_needed.push(GithubInboxDetailKey {
+                        name_with_owner: request.name_with_owner.clone(),
+                        number: request.number,
+                        updated_at: request
+                            .hint_updated_at
+                            .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Secs, true)),
+                    });
+                }
+            }
+            None => {
+                refresh_needed.push(GithubInboxDetailKey {
+                    name_with_owner: request.name_with_owner.clone(),
+                    number: request.number,
+                    updated_at: request
+                        .hint_updated_at
+                        .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Secs, true)),
+                });
+            }
+        }
+    }
+    cached_items.sort_by(|left, right| {
+        (left.name_with_owner.to_ascii_lowercase(), left.number)
+            .cmp(&(right.name_with_owner.to_ascii_lowercase(), right.number))
+    });
+    Ok(CachedLookupPlan {
+        cached_items,
+        refresh_needed,
+    })
+}
+
+/// Reads cached GitHub details from local SQLite without making any network
+/// calls. Used to hydrate initial payloads (`GithubInbox`, `GithubChannelOverview`)
+/// so mobile and desktop views render rich metadata immediately.
+pub(crate) async fn load_cached_github_inbox_details(
+    pool: &SqlitePool,
+    requests: Vec<GithubInboxDetailKey>,
+) -> CommandResult<Vec<GithubInboxDetail>> {
+    load_cached_details_snapshot(pool, requests, Utc::now()).await
+}
+
+async fn load_cached_details_snapshot(
+    pool: &SqlitePool,
+    requests: Vec<GithubInboxDetailKey>,
+    now: DateTime<Utc>,
+) -> CommandResult<Vec<GithubInboxDetail>> {
+    let wanted = normalized_requests(requests);
+    Ok(plan_cached_lookup(pool, &wanted, now).await?.cached_items)
+}
+
+/// Pre-warms local SQLite cache in the background for up to one batch of items,
+/// notifying open clients when new or updated details are stored.
+pub(crate) fn spawn_github_inbox_detail_prewarm(
+    pool: SqlitePool,
+    requests: Vec<GithubInboxDetailKey>,
+) {
+    let limited: Vec<GithubInboxDetailKey> =
+        requests.into_iter().take(PREWARM_BATCH_LIMIT).collect();
+    let _ = spawn_detail_revalidation(pool, limited);
+}
+
+/// Schedules background refresh for `requests` (skipping keys already in flight
+/// or in recent failure cooldown). Returns true when work is scheduled or
+/// already running for at least one requested key.
+fn spawn_detail_revalidation(pool: SqlitePool, requests: Vec<GithubInboxDetailKey>) -> bool {
+    let (acquired, any_active) = acquire_inflight_keys(requests, Utc::now());
+    let Some((guard, filtered)) = acquired else {
+        return any_active;
+    };
+    tokio::spawn(async move {
+        let guard = guard;
+        let now = Utc::now();
+        let wanted = normalized_requests(filtered);
+        let plan = match plan_cached_lookup(&pool, &wanted, now).await {
+            Ok(plan) => plan,
+            Err(error) => {
+                eprintln!("Lantor GitHub detail prewarm failed to read cache: {error}");
+                record_background_outcome(&guard.keys, false, Utc::now());
+                return;
+            }
+        };
+        if plan.refresh_needed.is_empty() {
+            record_background_outcome(&guard.keys, true, Utc::now());
+            return;
+        }
+        match lookup_with(
+            &pool,
+            plan.refresh_needed,
+            Utc::now(),
+            run_github_graphql_partial,
+        )
+        .await
+        {
+            Ok(result) => {
+                let succeeded = result.error.is_none();
+                record_background_outcome(&guard.keys, succeeded, Utc::now());
+                if succeeded && !result.items.is_empty() {
+                    if let Err(error) = enqueue_ui_event(
+                        &pool,
+                        &UiEvent::Refresh {
+                            reason: DETAILS_UPDATED_REASON,
+                        },
+                    )
+                    .await
+                    {
+                        eprintln!("Lantor GitHub detail refresh event failed: {error}");
+                    }
+                }
+            }
+            Err(error) => {
+                record_background_outcome(&guard.keys, false, Utc::now());
+                eprintln!("Lantor GitHub detail background refresh failed: {error}");
+            }
+        }
+    });
+    true
+}
+
 pub(crate) async fn lookup_github_inbox_details(
     pool: &SqlitePool,
     items: Vec<GithubInboxDetailKey>,
+    stale_while_revalidate: bool,
 ) -> CommandResult<GithubInboxDetailLookup> {
-    lookup_with(pool, items, Utc::now(), run_github_graphql_partial).await
+    if !stale_while_revalidate {
+        return lookup_with(pool, items, Utc::now(), run_github_graphql_partial).await;
+    }
+    lookup_swr_with(
+        pool,
+        items,
+        Utc::now(),
+        run_github_graphql_partial,
+        |refresh_needed| spawn_detail_revalidation(pool.clone(), refresh_needed),
+    )
+    .await
+}
+
+async fn lookup_swr_with<F, Fut, S>(
+    pool: &SqlitePool,
+    requests: Vec<GithubInboxDetailKey>,
+    now: DateTime<Utc>,
+    run: F,
+    schedule_background: S,
+) -> CommandResult<GithubInboxDetailLookup>
+where
+    F: Fn(Vec<String>) -> Fut,
+    Fut: Future<Output = CommandResult<Vec<u8>>>,
+    S: FnOnce(Vec<GithubInboxDetailKey>) -> bool,
+{
+    let wanted = normalized_requests(requests.clone());
+    if wanted.is_empty() {
+        return Ok(GithubInboxDetailLookup {
+            items: Vec::new(),
+            error: None,
+            revalidating: false,
+        });
+    }
+    let plan = plan_cached_lookup(pool, &wanted, now).await?;
+    if plan.refresh_needed.is_empty() {
+        return Ok(GithubInboxDetailLookup {
+            items: plan.cached_items,
+            error: None,
+            revalidating: false,
+        });
+    }
+    if !plan.cached_items.is_empty() {
+        let revalidating = schedule_background(plan.refresh_needed);
+        return Ok(GithubInboxDetailLookup {
+            items: plan.cached_items,
+            error: None,
+            revalidating,
+        });
+    }
+    lookup_with(pool, requests, now, run).await
 }
 
 async fn lookup_with<F, Fut>(
@@ -176,6 +567,7 @@ where
         return Ok(GithubInboxDetailLookup {
             items: Vec::new(),
             error: None,
+            revalidating: false,
         });
     }
     let cached = load_cached_details(pool, &wanted).await?;
@@ -235,37 +627,7 @@ where
 
     let mut items: Vec<GithubInboxDetail> = details
         .into_iter()
-        .map(|detail| {
-            let author_key = (
-                detail.name_with_owner.to_ascii_lowercase(),
-                detail.author_login.to_ascii_lowercase(),
-            );
-            let stats = author_stats.get(&author_key);
-            GithubInboxDetail {
-                name_with_owner: detail.name_with_owner,
-                number: detail.number,
-                kind: detail.kind,
-                state: detail.state,
-                is_draft: detail.is_draft,
-                author_login: detail.author_login,
-                author_avatar_url: detail.author_avatar_url,
-                author_association: detail.author_association,
-                author_pr_count: stats.map(|entry| entry.pr_count),
-                author_merged_pr_count: stats.map(|entry| entry.merged_pr_count),
-                review_decision: detail.review_decision,
-                approvers: detail.approvers,
-                changes_requested_by: detail.changes_requested_by,
-                reactions: detail.reactions,
-                comments_count: detail.comments_count,
-                reviews_count: detail.reviews_count,
-                last_comment_at: detail.last_comment_at,
-                last_comment_author: detail.last_comment_author,
-                last_activity_kind: detail.last_activity_kind,
-                last_activity_at: detail.last_activity_at,
-                last_activity_author: detail.last_activity_author,
-                updated_at: detail.updated_at,
-            }
-        })
+        .map(|detail| build_inbox_detail(detail, &author_stats, false))
         .collect();
 
     items.sort_by(|left, right| {
@@ -275,6 +637,7 @@ where
     Ok(GithubInboxDetailLookup {
         items,
         error: (!errors.is_empty()).then(|| errors.join("; ")),
+        revalidating: false,
     })
 }
 
