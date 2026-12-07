@@ -806,6 +806,23 @@ try {
     assert.equal(longChannelMeta.cardFitsViewport, true, `iphone long channel: card stays inside viewport (${JSON.stringify(longChannelMeta)})`);
     assert.equal(longChannelMeta.openInsideCard, true, `iphone long channel: Open button stays inside card (${JSON.stringify(longChannelMeta)})`);
 
+    // DM decisions carry internal channel_name "dm:<uuid>"; UI must render a clean "DM" chip and never leak the raw UUID.
+    state.decisions[0] = { ...state.decisions[0], requester_handle: "Speed", channel_name: "dm:6d459443-8b58-4707-8100-febe65e4ae02" };
+    publish({ type: "refresh", reason: "decision_updated" });
+    await dialog.locator(".triage-card-meta .triage-meta-chip", { hasText: /^DM$/ }).waitFor();
+    const dmMeta = await measureCardMeta();
+    assert.ok(dmMeta.chipHeight <= 26, `iphone DM decision: DM chip stays single-line (${JSON.stringify(dmMeta)})`);
+    assert.equal(dmMeta.chipTruncated, false, `iphone DM decision: DM chip is not truncated (${JSON.stringify(dmMeta)})`);
+    const dmDialogText = await dialog.textContent();
+    assert.equal(dmDialogText.includes("dm:6d459443"), false, "iphone DM decision: never leaks raw dm:<uuid> in card");
+    if (captureDir) {
+      await page.screenshot({ path: join(captureDir, "05c-iphone-triage-dm-speed.png") });
+    }
+    // Collapse the DM decision by tapping another row and ensure the collapsed row also says "DM", not "#dm:<uuid>".
+    await dialog.locator(".triage-accordion-item.is-collapsed .triage-queue-select").first().tap();
+    await dialog.locator(".triage-accordion-item.is-collapsed .triage-queue-text small", { hasText: "DM · @Speed" }).waitFor();
+    assert.equal((await dialog.textContent()).includes("dm:6d459443"), false, "iphone DM decision: collapsed row never leaks raw dm:<uuid>");
+
     // Return to Home via bottom nav, open #lantor-dev, and verify compact mobile channel topbar pill.
     await dialog.locator(".mobile-bottom-nav button", { hasText: "Home" }).tap();
     await dialog.waitFor({ state: "detached" });

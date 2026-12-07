@@ -2,6 +2,7 @@ import { Copy, Hash, MessageSquare, X } from "lucide-react";
 import { useState, type PointerEvent } from "react";
 import { copyText } from "../clipboard";
 import { messageReferenceToken, type MessageReferenceKind } from "../message-references";
+import { formatChannelNameLabel } from "../ui-utils";
 
 export type MessageReferencePreviewItem = {
   key: string;
@@ -83,7 +84,7 @@ export function MessageReferencePreview({
           <span className="message-reference-copy">
             <span className="message-reference-title">
               <strong>{item.kind === "thread" ? "Thread" : "Message"}</strong>
-              <span>#{item.channelName}</span>
+              <span>{formatChannelNameLabel(item.channelName)}</span>
               {item.meta && <em>{item.meta}</em>}
             </span>
           <span className="message-reference-preview">

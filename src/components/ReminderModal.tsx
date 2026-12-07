@@ -1,7 +1,7 @@
 import { Bell, Check, Clock3, Repeat2, TimerReset, X } from "lucide-react";
 import type { Channel, Reminder } from "../types";
 import { APP_DISPLAY_NAME } from "../branding";
-import { formatTime } from "../ui-utils";
+import { formatChannelNameLabel, formatTime } from "../ui-utils";
 import { Modal } from "./Modal";
 
 type ReminderModalProps = {
@@ -28,10 +28,10 @@ type ReminderModalProps = {
 };
 
 function channelLabel(channels: Channel[], reminder: Reminder) {
-  if (reminder.channel_name) return `#${reminder.channel_name}`;
   const channel = channels.find((item) => item.id === reminder.channel_id);
-  if (!channel) return "No channel";
-  return channel.kind === "dm" ? "Direct message" : `#${channel.name}`;
+  if (channel) return channel.kind === "dm" ? "Direct message" : `#${channel.name}`;
+  if (reminder.channel_name) return formatChannelNameLabel(reminder.channel_name, "Direct message");
+  return "No channel";
 }
 
 function dueLabel(reminder: Reminder) {

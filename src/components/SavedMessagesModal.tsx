@@ -3,7 +3,7 @@ import { DialogSurface } from "./DialogSurface";
 import { Bookmark, Hash, MessageSquare, X } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Agent, OwnerProfile, SavedMessage } from "../types";
-import { firstLines, formatTime, ownerAsAvatarAgent } from "../ui-utils";
+import { firstLines, formatChannelNameLabel, formatTime, isDmChannelName, ownerAsAvatarAgent } from "../ui-utils";
 import { markdownPreviewText } from "../markdown-preview";
 import { AgentAvatar } from "./AgentAvatar";
 
@@ -70,9 +70,9 @@ export function SavedMessagesModal({
                     }}>
                   <div className="activity-feed-row-meta">
                     <strong>{item.sender_name || "Saved message"}</strong>
-                    <span>#{item.channel_name}</span>
+                    <span>{formatChannelNameLabel(item.channel_name)}</span>
                     <time>{formatTime(item.message_created_at)}</time>
-                    <em>{item.thread_root_id ? "thread" : "channel"}</em>
+                    <em>{item.thread_root_id ? "thread" : isDmChannelName(item.channel_name) ? "DM" : "channel"}</em>
                   </div>
                   <h3>
                     <Icon size={18} />

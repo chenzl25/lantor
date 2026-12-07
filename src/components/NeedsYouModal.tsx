@@ -52,7 +52,7 @@ import {
   type TriageSwipeSurface,
 } from "../triage-deck";
 import type { Agent, Artifact, Decision, Message, Task, ThreadActivity } from "../types";
-import { formatTime } from "../ui-utils";
+import { formatChannelNameLabel, formatTime } from "../ui-utils";
 import { AgentAvatar } from "./AgentAvatar";
 import { DecisionCard } from "./DecisionCard";
 import { DialogHeader } from "./DialogHeader";
@@ -564,7 +564,7 @@ function triageItemTitle(item: TriageItem) {
 }
 
 function triageItemChannel(item: TriageItem) {
-  return item.kind === "decision" ? item.channelName : item.item.task.channel_name;
+  return formatChannelNameLabel(item.kind === "decision" ? item.channelName : item.item.task.channel_name);
 }
 
 function triageItemActor(item: TriageItem) {
@@ -660,7 +660,7 @@ function TriageFocusCard({
                 {item.requester && <AgentAvatar agent={item.requester} size="sm" showStatus={false} />}
                 <strong>{triageItemActor(item)}</strong>
               </span>
-              <span className="triage-meta-chip">#{item.channelName}</span>
+              <span className="triage-meta-chip">{triageItemChannel(item)}</span>
               <span className={`triage-kind-pill is-${item.kind}`}>
                 <TriageKindIcon kind={item.kind} size={11} />
                 {triageKindLabel(item.kind)}
@@ -707,7 +707,7 @@ function TriageFocusCard({
                   : <ClipboardCheck size={16} aria-hidden="true" />}
                 <strong>{triageItemActor(item)}</strong>
               </span>
-              <span className="triage-meta-chip">#{item.item.task.channel_name}</span>
+              <span className="triage-meta-chip">{triageItemChannel(item)}</span>
               <span className="triage-meta-chip is-number">#{item.item.task.number}</span>
               <span className={`triage-kind-pill is-${item.kind}`}>
                 <TriageKindIcon kind={item.kind} size={11} />
@@ -853,7 +853,7 @@ function TriageRailRow({
           <span className="triage-queue-text">
             <strong>{triageItemTitle(entry)}</strong>
             <small>
-              #{triageItemChannel(entry)} · {triageItemActor(entry)} · {triageItemTiming(entry)}
+              {triageItemChannel(entry)} · {triageItemActor(entry)} · {triageItemTiming(entry)}
             </small>
           </span>
           {isActive && <span className="triage-rail-active-dot" aria-hidden="true" />}
@@ -1412,7 +1412,7 @@ export function NeedsYouModal({
                           <span className="triage-queue-text">
                             <strong>{triageItemTitle(entry)}</strong>
                             <small>
-                              #{triageItemChannel(entry)} · {triageItemActor(entry)} · {triageKindLabel(entry.kind)}
+                              {triageItemChannel(entry)} · {triageItemActor(entry)} · {triageKindLabel(entry.kind)}
                             </small>
                           </span>
                           {entry.kind !== "review" && (
