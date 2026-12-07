@@ -5119,46 +5119,6 @@ function App() {
     setAgentEdit(EMPTY_AGENT_FORM);
   }
 
-  async function quickUpdateAntigravityAgent(
-    agent: Agent,
-    patch: { model?: string; reasoningEffort?: string; executionMode?: string },
-  ) {
-    let full = agent;
-    if (full.details_loaded === false) {
-      full = (await hydrateAgentDetail(full.id)).agent;
-    }
-    const legacy = splitAntigravityLegacyModel(full.model);
-    const model = patch.model ?? legacy.model;
-    const reasoningEffort = patch.reasoningEffort !== undefined
-      ? patch.reasoningEffort
-      : normalizeAntigravityReasoningEffortForModel(
-          model,
-          full.reasoning_effort || legacy.effort || "",
-          antigravityCapabilities,
-        );
-    const executionMode = patch.executionMode !== undefined
-      ? patch.executionMode
-      : (full.execution_mode ?? "");
-    await mutate("update_agent", {
-      agentId: full.id,
-      handle: full.handle,
-      displayName: full.display_name || full.handle,
-      role: full.role || "agent",
-      runtime: full.runtime,
-      model,
-      reasoningEffort,
-      serviceTier: full.service_tier || "",
-      executionMode,
-      avatar: full.avatar,
-      description: full.description,
-      launchCommand: full.launch_command,
-      environmentVariables: full.environment_variables,
-      workingDirectory: full.working_directory,
-      dailyBudgetMicros: full.daily_budget_micros,
-      contextLimitTokens: full.context_limit_tokens ?? 0,
-    });
-  }
-
   async function deleteAgent(agent: Agent) {
     const agentDm = data?.channels.find((item) => item.kind === "dm" && item.dm_agent_id === agent.id) ?? null;
     const fallbackChannelId = data?.channels.find((item) => item.id !== agentDm?.id)?.id ?? null;
@@ -6231,7 +6191,6 @@ function App() {
             workItems={selectedAgentWorkItems}
             reminders={data.reminders}
             antigravityCapabilities={antigravityCapabilities}
-            onQuickUpdateAntigravity={quickUpdateAntigravityAgent}
             onClose={() => slidePanelOut(closeSelectedAgent)}
             onDelete={deleteAgent}
             onEdit={(agent) => {

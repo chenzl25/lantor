@@ -33,7 +33,7 @@ impl FakeCli {
                 runtime: "claude".to_owned(),
                 program: program.to_string_lossy().into_owned(),
                 shell: ("/bin/sh".to_owned(), "-c".to_owned()),
-                latest_url: format!("file://{}", dir.join("latest.json").display()),
+                latest_url: Some(format!("file://{}", dir.join("latest.json").display())),
             },
             dir,
         };
@@ -153,5 +153,40 @@ async fn status_explains_a_missing_cli_or_an_unreachable_registry() {
             .as_deref()
             .is_some_and(|problem| problem.starts_with("Couldn't reach")),
         "{status:?}"
+    );
+}
+
+#[tokio::test]
+async fn antigravity_reports_installed_version_without_registry_fetch() {
+    let spec = CliSpec::for_runtime("antigravity").expect("antigravity spec");
+    assert_eq!(spec.program, "agy");
+    assert_eq!(spec.latest_url, None);
+    assert_eq!(parse_version("1.5.25\n").as_deref(), Some("1.5.25"));
+
+    let fake = FakeCli::new("1.5.25", "9.9.9");
+    let agy_spec = CliSpec {
+        runtime: "antigravity".to_owned(),
+        latest_url: None,
+        ..fake.spec.clone()
+    };
+    let status = CliVersions::default().status(&agy_spec).await;
+    assert_eq!(status.installed.as_deref(), Some("1.5.25"));
+    assert_eq!(status.latest, None);
+    assert!(!status.update_available);
+    assert_eq!(status.problem, None);
+
+    let missing = CliSpec {
+        program: fake.path("missing-agy").to_string_lossy().into_owned(),
+        ..agy_spec
+    };
+    let missing_status = CliVersions::default().status(&missing).await;
+    assert_eq!(missing_status.installed, None);
+    assert!(!missing_status.update_available);
+    assert!(
+        missing_status
+            .problem
+            .as_deref()
+            .is_some_and(|problem| problem.contains("not found")),
+        "{missing_status:?}"
     );
 }

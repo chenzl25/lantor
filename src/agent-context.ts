@@ -89,6 +89,8 @@ export function formatTokenCount(value: number) {
 
 /** Soft visual cue for agents with no configured hard context limit. */
 export const DEFAULT_HIGH_CONTEXT_WARN_TOKENS = 500_000;
+/** Default nominal context window for Antigravity (Gemini) agents without an explicit cap. */
+export const ANTIGRAVITY_DEFAULT_CONTEXT_WINDOW = 1_000_000;
 export const MIN_CONTEXT_LIMIT_TOKENS = 20_000;
 
 export type ContextWatermarkTone = "normal" | "warn" | "critical";

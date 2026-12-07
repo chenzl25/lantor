@@ -130,8 +130,11 @@ const api = createServer(async (req, res) => {
     case "/api/replay_ui_events": result = { cursor: events.length, replayGap: false, events: events.filter(e => e.cursor > args.cursor) }; break;
     case "/api/load_agent_tools": result = { agent_id: args.agentId, runtime: "claude", checked_at: now.toISOString(),
       apps: toolsSection, mcp: toolsSection, plugins: toolsSection, skills: toolsSection }; break;
-    case "/api/load_cli_version": result = { runtime: args.runtime, command: args.runtime, installed: "1.0.0", latest: "1.0.0",
-      update_available: false, problem: null, checked_at: now.toISOString() }; break;
+    case "/api/load_cli_version":
+      result = args.runtime === "antigravity"
+        ? { runtime: "antigravity", command: "agy", installed: "1.5.25", latest: null, update_available: false, problem: null, checked_at: now.toISOString() }
+        : { runtime: args.runtime, command: args.runtime, installed: "1.0.0", latest: "1.0.0", update_available: false, problem: null, checked_at: now.toISOString() };
+      break;
     case "/api/load_antigravity_capabilities": result = { models: [], modes: [], commands: [] }; break;
     case "/api/load_agent_spend":
       result = {
@@ -276,13 +279,26 @@ try {
     await page.mouse.move(1, 1);
     await page.getByRole("tooltip").waitFor({ state: "detached" });
 
-    // Antigravity Profile drawer also displays Plan & activity cleanly.
+    // Antigravity Profile drawer matches Claude & Codex's unified read-only cards, CLI version, 1.0M X-Ray guide, and Plan & activity.
     await page.getByRole("button", { name: "@Dune’s profile", exact: true }).first().click();
     await page.getByRole("tab", { name: /^Profile/ }).click();
+    const duneModelSection = page.locator(".model-section");
+    await duneModelSection.locator(".detail-section-head").getByText("Antigravity", { exact: true }).waitFor();
+    assert.equal(await duneModelSection.locator("select").count(), 0, "Antigravity Profile uses unified read-only tiles without inline selects");
+    await duneModelSection.getByText("Gemini 4 Carbon", { exact: true }).waitFor();
+    await duneModelSection.getByText("High", { exact: true }).waitFor();
+    await duneModelSection.getByText("Auto", { exact: true }).waitFor();
+    const duneCliRow = duneModelSection.getByRole("group", { name: "Antigravity version" });
+    await duneCliRow.getByText("1.5.25", { exact: true }).waitFor();
     const duneSection = page.locator(".subscription-section");
     await duneSection.getByText("Plan & activity", { exact: true }).waitFor();
     await duneSection.getByText("No account cap", { exact: true }).waitFor();
     await duneSection.locator(".agent-activity-grid").getByText("94", { exact: true }).waitFor();
+    const duneXray = page.locator(".context-xray-section");
+    await duneXray.getByText("46% of 1.0M guide", { exact: true }).waitFor();
+    const duneCostCard = page.locator(".performance-card", { hasText: "Est. cost" });
+    await duneCostCard.getByText("n/a", { exact: true }).waitFor();
+    await duneCostCard.getByText("Not reported", { exact: true }).waitFor();
     await page.keyboard.press("Escape");
 
     // The profile shows it too, on desktop and on a phone, where there is no hover card.

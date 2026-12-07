@@ -93,7 +93,7 @@ async fn load_cached(
             if config.runtime == "claude" {
                 load_claude_snapshot(pool, &config, &mut result).await;
             }
-            if matches!(config.runtime.as_str(), "claude" | "codex") {
+            if matches!(config.runtime.as_str(), "claude" | "codex" | "antigravity") {
                 tools::probe(&config, &mut result).await;
             } else {
                 result.apps = Inventory::empty(

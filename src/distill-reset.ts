@@ -1,6 +1,7 @@
 // Pure telemetry and prompt builders for Glass-Box Context X-Ray and lossless
 // "Distill & Reset" memory handoff in AgentDetailDrawer.
 import {
+  ANTIGRAVITY_DEFAULT_CONTEXT_WINDOW,
   contextWatermarkTone,
   DEFAULT_HIGH_CONTEXT_WARN_TOKENS,
   type ContextWatermarkTone,
@@ -57,7 +58,9 @@ export function deriveContextXray(input: {
   const hasExplicitCap = Boolean(agent.context_limit_tokens && agent.context_limit_tokens > 0);
   const capTokens = hasExplicitCap
     ? (agent.context_limit_tokens as number)
-    : DEFAULT_HIGH_CONTEXT_WARN_TOKENS;
+    : agent.runtime === "antigravity"
+      ? ANTIGRAVITY_DEFAULT_CONTEXT_WINDOW
+      : DEFAULT_HIGH_CONTEXT_WARN_TOKENS;
   const fillPercent = capTokens > 0 ? Math.min(100, Math.round((currentTokens / capTokens) * 100)) : 0;
   const tone = contextWatermarkTone(currentTokens, agent.context_limit_tokens);
 

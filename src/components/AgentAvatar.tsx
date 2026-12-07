@@ -13,6 +13,7 @@ import {
   type Agent,
 } from "../types";
 import {
+  ANTIGRAVITY_DEFAULT_CONTEXT_WINDOW,
   DEFAULT_HIGH_CONTEXT_WARN_TOKENS,
   contextWatermarkTone,
   formatContextSummary,
@@ -49,7 +50,6 @@ const PROFILE_POPOVER_ESTIMATED_HEIGHT = 320;
 const PROFILE_POPOVER_GAP = 10;
 const PROFILE_POPOVER_VIEWPORT_MARGIN = 12;
 const PROFILE_POPOVER_MEDIA_QUERY = "(hover: hover) and (pointer: fine) and (min-width: 761px)";
-const ANTIGRAVITY_DEFAULT_CONTEXT_WINDOW = 1_000_000;
 
 function isImageAvatar(value: string) {
   return /^https?:\/\//i.test(value) || /^data:image\//i.test(value) || value.startsWith("/api/avatars/");

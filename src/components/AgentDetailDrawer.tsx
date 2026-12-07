@@ -21,11 +21,8 @@ import {
   Message,
   Reminder,
   RUNTIME_PRESETS,
-  antigravityModeOptions,
-  antigravityModelOptions,
   antigravityReasoningEffortsForModel,
   modelLabel,
-  normalizeAntigravityReasoningEffortForModel,
   splitAntigravityLegacyModel,
 } from "../types";
 import { formatChannelNameLabel } from "../ui-utils";
@@ -82,10 +79,6 @@ type AgentDetailDrawerProps = {
   onResetSession: (agent: Agent) => void;
   onDistillMemory?: (agent: Agent, prompt: string) => Promise<void>;
   antigravityCapabilities?: AntigravityCapabilities | null;
-  onQuickUpdateAntigravity?: (
-    agent: Agent,
-    patch: { model?: string; reasoningEffort?: string; executionMode?: string },
-  ) => Promise<void>;
   watchedApps: string[];
   onSaveWatchedApps: (apps: string[]) => Promise<void>;
   onStopReminder: (reminder: Reminder) => void;
@@ -484,7 +477,7 @@ function antigravityEffortLabel(value: string) {
 function antigravityModeLabel(value: string | undefined, capabilities?: AntigravityCapabilities | null) {
   const normalized = (value ?? "").trim();
   if (!normalized) return "Runtime default";
-  const fromCaps = capabilities?.modes.find((mode) => mode.id === normalized);
+  const fromCaps = capabilities?.modes?.find((mode) => mode.id === normalized);
   if (fromCaps?.label) return fromCaps.label;
   return ANTIGRAVITY_EXECUTION_MODES.find((mode) => mode.value === normalized)?.label ?? normalized;
 }
@@ -535,7 +528,6 @@ export function AgentDetailDrawer({
   onResetSession,
   onDistillMemory,
   antigravityCapabilities,
-  onQuickUpdateAntigravity,
   watchedApps,
   onSaveWatchedApps,
   onStopReminder,
@@ -550,7 +542,6 @@ export function AgentDetailDrawer({
   const [workspaceLoadingPath, setWorkspaceLoadingPath] = useState<string | null>(null);
   const [workspacePreview, setWorkspacePreview] = useState<AgentWorkspaceFile | null>(null);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
-  const [quickSaving, setQuickSaving] = useState(false);
   const [activeDetailTab, setActiveDetailTab] = useState<AgentDetailTab>("activity");
   const [distillOpen, setDistillOpen] = useState(false);
   const [distillUpdateMemory, setDistillUpdateMemory] = useState(true);
@@ -783,28 +774,16 @@ export function AgentDetailDrawer({
     const isClaude = agent.runtime === "claude";
     const isAntigravity = agent.runtime === "antigravity";
     const antigravity = isAntigravity ? effectiveAntigravityModelAndEffort(agent) : null;
-    const agyModels = isAntigravity && antigravity
-      ? antigravityModelOptions(antigravity.model, antigravityCapabilities)
-      : [];
     const agyEfforts = isAntigravity && antigravity
       ? antigravityReasoningEffortsForModel(antigravity.model, antigravityCapabilities)
       : [];
-    const agyModes = isAntigravity ? antigravityModeOptions(antigravityCapabilities) : [];
-    const applyQuickAntigravity = async (patch: { model?: string; reasoningEffort?: string; executionMode?: string }) => {
-      if (!onQuickUpdateAntigravity || quickSaving) return;
-      setQuickSaving(true);
-      try {
-        await onQuickUpdateAntigravity(agent, patch);
-      } finally {
-        setQuickSaving(false);
-      }
-    };
+    const antigravityEffort = antigravity ? (antigravity.effort || agyEfforts[0]?.value || "") : "";
     return (
       <>
         <section className="detail-section model-section">
           <div className="detail-section-head">
             <h4>Model</h4>
-            <span>{isAntigravity && onQuickUpdateAntigravity ? "Live · no restart" : runtimeLabel(agent.runtime)}</span>
+            <span>{runtimeLabel(agent.runtime)}</span>
           </div>
           <div className="detail-grid">
             <div>
@@ -813,29 +792,7 @@ export function AgentDetailDrawer({
             </div>
             <div>
               <span>Model</span>
-              {isAntigravity && antigravity && onQuickUpdateAntigravity ? (
-                <select
-                  className="detail-inline-select"
-                  aria-label="Antigravity model"
-                  disabled={quickSaving}
-                  value={antigravity.model}
-                  onChange={(event) => {
-                    const nextModel = event.target.value;
-                    const nextEffort = normalizeAntigravityReasoningEffortForModel(
-                      nextModel,
-                      antigravity.effort,
-                      antigravityCapabilities,
-                    );
-                    void applyQuickAntigravity({ model: nextModel, reasoningEffort: nextEffort });
-                  }}
-                >
-                  {agyModels.map((item) => (
-                    <option key={item.id} value={item.id}>{item.label}</option>
-                  ))}
-                </select>
-              ) : (
-                <code>{modelLabel(antigravity ? antigravity.model : agent.model)}</code>
-              )}
+              <code>{modelLabel(antigravity ? antigravity.model : agent.model)}</code>
             </div>
             {isCodex && (
               <>
@@ -855,52 +812,20 @@ export function AgentDetailDrawer({
                 <code>{claudeEffortLabel(agent.reasoning_effort)}</code>
               </div>
             )}
-            {isAntigravity && antigravity && agyEfforts.length > 0 && (
+            {isAntigravity && antigravityEffort && (
               <div>
                 <span>Thinking</span>
-                {onQuickUpdateAntigravity ? (
-                  <select
-                    className="detail-inline-select"
-                    aria-label="Antigravity thinking level"
-                    disabled={quickSaving}
-                    value={antigravity.effort || agyEfforts[0].value}
-                    onChange={(event) => {
-                      void applyQuickAntigravity({ reasoningEffort: event.target.value });
-                    }}
-                  >
-                    {agyEfforts.map((effort) => (
-                      <option key={effort.value} value={effort.value}>{effort.label}</option>
-                    ))}
-                  </select>
-                ) : (
-                  <code>{antigravityEffortLabel(antigravity.effort)}</code>
-                )}
+                <code>{antigravityEffortLabel(antigravityEffort)}</code>
               </div>
             )}
             {isAntigravity && (
               <div>
                 <span>Mode</span>
-                {onQuickUpdateAntigravity ? (
-                  <select
-                    className="detail-inline-select"
-                    aria-label="Antigravity execution mode"
-                    disabled={quickSaving}
-                    value={agent.execution_mode ?? ""}
-                    onChange={(event) => {
-                      void applyQuickAntigravity({ executionMode: event.target.value });
-                    }}
-                  >
-                    {agyModes.map((mode) => (
-                      <option key={mode.value || "default"} value={mode.value}>{mode.label}</option>
-                    ))}
-                  </select>
-                ) : (
-                  <code>{antigravityModeLabel(agent.execution_mode, antigravityCapabilities)}</code>
-                )}
+                <code>{antigravityModeLabel(agent.execution_mode, antigravityCapabilities)}</code>
               </div>
             )}
           </div>
-          {(isCodex || isClaude) && (
+          {(isCodex || isClaude || isAntigravity) && (
             <AgentCliVersion key={agent.runtime} agent={agent} />
           )}
         </section>
@@ -1170,11 +1095,13 @@ export function AgentDetailDrawer({
             </div>
             <div className="performance-card">
               <span>Est. cost</span>
-              <strong>{formatCost(performance.costMicros)}</strong>
+              <strong>{isAntigravity && performance.costMicros === 0 ? "n/a" : formatCost(performance.costMicros)}</strong>
               <small>
                 {agent.daily_budget_micros > 0
                   ? `${formatCost(agent.daily_budget_micros)} daily budget`
-                  : "No daily limit"}
+                  : isAntigravity && performance.costMicros === 0
+                    ? "Not reported"
+                    : "No daily limit"}
               </small>
             </div>
           </div>

@@ -1063,7 +1063,7 @@ export const ANTIGRAVITY_EXECUTION_MODES = [
 ] as const;
 
 export function antigravityModeOptions(capabilities?: AntigravityCapabilities | null) {
-  if (!capabilities || capabilities.modes.length === 0) {
+  if (!capabilities?.modes?.length) {
     return [...ANTIGRAVITY_EXECUTION_MODES];
   }
   return [
@@ -1078,7 +1078,7 @@ export function antigravityModelOptions(
 ): Array<{ id: string; label: string }> {
   const normalizedCurrent = splitAntigravityLegacyModel(currentModel).model;
   const source: Array<{ id: string; label: string }> =
-    capabilities && capabilities.models.length > 0
+    capabilities?.models?.length
       ? capabilities.models.map((item) => ({ id: item.id, label: item.label || modelLabel(item.id) }))
       : RUNTIME_PRESETS.antigravity.models.map((id) => ({ id, label: modelLabel(id) }));
   if (!normalizedCurrent || source.some((item) => item.id === normalizedCurrent)) {
@@ -1102,7 +1102,7 @@ export function antigravityReasoningEffortsForModel(
   capabilities?: AntigravityCapabilities | null,
 ) {
   const normalizedModel = splitAntigravityLegacyModel(model).model.toLowerCase();
-  const dynamicModel = capabilities?.models.find((item) => item.id.toLowerCase() === normalizedModel);
+  const dynamicModel = capabilities?.models?.find((item) => item.id.toLowerCase() === normalizedModel);
   if (dynamicModel) {
     return dynamicModel.efforts
       .map((value) => ({
