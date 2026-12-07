@@ -708,7 +708,7 @@ function TriageFocusCard({
                 <strong>{triageItemActor(item)}</strong>
               </span>
               <span className="triage-meta-chip">#{item.item.task.channel_name}</span>
-              <span className="triage-meta-chip">#{item.item.task.number}</span>
+              <span className="triage-meta-chip is-number">#{item.item.task.number}</span>
               <span className={`triage-kind-pill is-${item.kind}`}>
                 <TriageKindIcon kind={item.kind} size={11} />
                 {triageKindLabel(item.kind)}
