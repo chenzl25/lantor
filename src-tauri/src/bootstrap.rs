@@ -182,169 +182,261 @@ async fn load_bootstrap_with_options(
     push_phase(&mut phases, "ui_event_cursor", started_at, None);
 
     let started_at = Instant::now();
-    let owner_profile = load_owner_profile(pool).await?;
-    push_phase(&mut phases, "owner_profile", started_at, Some(1));
-
-    let started_at = Instant::now();
     let channels = load_channels(pool).await?;
     push_phase(&mut phases, "channels", started_at, Some(channels.len()));
 
-    let started_at = Instant::now();
-    let mut thread_activities = load_thread_activities(pool).await?;
-    push_phase(
-        &mut phases,
-        "thread_activities",
-        started_at,
-        Some(thread_activities.len()),
-    );
-
-    let started_at = Instant::now();
-    let channel_members = load_channel_members(pool).await?;
-    push_phase(
-        &mut phases,
-        "channel_members",
-        started_at,
-        Some(channel_members.len()),
-    );
-
-    let started_at = Instant::now();
     let compact = options.compact_agent_activities;
-    let agents = if compact {
-        crate::agent_profile::load_agent_summaries(pool).await?
-    } else {
-        load_agents(pool).await?
+    let recent_channel_id = match options.messages {
+        BootstrapMessageLoad::RecentChannel(requested_channel_id, _) => requested_channel_id
+            .filter(|channel_id| channels.iter().any(|channel| channel.id == *channel_id))
+            .or_else(|| channels.first().map(|channel| channel.id)),
+        _ => None,
     };
-    push_phase(&mut phases, "agents", started_at, Some(agents.len()));
 
-    let started_at = Instant::now();
-    let messages = match options.messages {
-        BootstrapMessageLoad::All => load_messages(pool).await?,
-        BootstrapMessageLoad::RecentPerChannel(limit) => {
-            load_bootstrap_messages(pool, None, limit).await?
-        }
-        BootstrapMessageLoad::RecentChannel(requested_channel_id, limit) => {
-            let channel_id = requested_channel_id
-                .filter(|channel_id| channels.iter().any(|channel| channel.id == *channel_id))
-                .or_else(|| channels.first().map(|channel| channel.id));
-            match channel_id {
-                Some(channel_id) => load_bootstrap_messages(pool, Some(channel_id), limit).await?,
-                None => Vec::new(),
-            }
-        }
-    };
+    // Run independent read-only snapshot phases concurrently across SQLite WAL
+    // reader connections.
+    let (
+        (owner_profile, owner_ms),
+        (mut thread_activities, thread_activities_ms),
+        (channel_members, channel_members_ms),
+        (agents, agents_ms),
+        (messages, messages_ms),
+        (saved_messages, saved_messages_ms),
+        (github_inbox, github_inbox_ms),
+        (mut dismissed_inbox_items, dismissed_ms),
+        (mut read_inbox_items, read_ms),
+        (artifacts, artifacts_ms),
+        (tasks, tasks_ms),
+        (decisions, decisions_ms),
+        (reminders, reminders_ms),
+        (agent_runs, agent_runs_ms),
+        (agent_work_items, agent_work_items_ms),
+        (agent_activities, agent_activities_ms),
+        (supervisor, supervisor_ms),
+        (launch_agent, launch_agent_ms),
+    ) = tokio::try_join!(
+        async {
+            let s = Instant::now();
+            let v = load_owner_profile(pool).await?;
+            Ok::<_, String>((v, elapsed_ms(s)))
+        },
+        async {
+            let s = Instant::now();
+            let v = load_thread_activities(pool).await?;
+            Ok::<_, String>((v, elapsed_ms(s)))
+        },
+        async {
+            let s = Instant::now();
+            let v = load_channel_members(pool).await?;
+            Ok::<_, String>((v, elapsed_ms(s)))
+        },
+        async {
+            let s = Instant::now();
+            let v = if compact {
+                crate::agent_profile::load_agent_summaries(pool).await?
+            } else {
+                load_agents(pool).await?
+            };
+            Ok::<_, String>((v, elapsed_ms(s)))
+        },
+        async {
+            let s = Instant::now();
+            let v = match options.messages {
+                BootstrapMessageLoad::All => load_messages(pool).await?,
+                BootstrapMessageLoad::RecentPerChannel(limit) => {
+                    load_bootstrap_messages(pool, None, limit).await?
+                }
+                BootstrapMessageLoad::RecentChannel(_, limit) => match recent_channel_id {
+                    Some(channel_id) => {
+                        load_bootstrap_messages(pool, Some(channel_id), limit).await?
+                    }
+                    None => Vec::new(),
+                },
+            };
+            Ok::<_, String>((v, elapsed_ms(s)))
+        },
+        async {
+            let s = Instant::now();
+            let v = load_saved_messages(pool).await?;
+            Ok::<_, String>((v, elapsed_ms(s)))
+        },
+        async {
+            let s = Instant::now();
+            let v = crate::github::load_github_inbox(pool).await?;
+            Ok::<_, String>((v, elapsed_ms(s)))
+        },
+        async {
+            let s = Instant::now();
+            let v = load_dismissed_inbox_items(pool).await?;
+            Ok::<_, String>((v, elapsed_ms(s)))
+        },
+        async {
+            let s = Instant::now();
+            let v = load_read_inbox_items(pool).await?;
+            Ok::<_, String>((v, elapsed_ms(s)))
+        },
+        async {
+            let s = Instant::now();
+            let v = if options.include_artifact_content {
+                load_artifacts(pool).await?
+            } else {
+                load_artifact_summaries(pool).await?
+            };
+            Ok::<_, String>((v, elapsed_ms(s)))
+        },
+        async {
+            let s = Instant::now();
+            let v = load_tasks(pool).await?;
+            Ok::<_, String>((v, elapsed_ms(s)))
+        },
+        async {
+            let s = Instant::now();
+            let v = load_decisions(pool).await?;
+            Ok::<_, String>((v, elapsed_ms(s)))
+        },
+        async {
+            let s = Instant::now();
+            let v = load_reminders(pool).await?;
+            Ok::<_, String>((v, elapsed_ms(s)))
+        },
+        async {
+            let s = Instant::now();
+            let v = if options.include_run_logs {
+                load_agent_runs(pool).await?
+            } else {
+                load_agent_run_summaries(pool).await?
+            };
+            Ok::<_, String>((v, elapsed_ms(s)))
+        },
+        async {
+            let s = Instant::now();
+            let v = if compact {
+                crate::activity_store::load_agent_work_item_summaries(pool).await?
+            } else {
+                load_agent_work_items(pool).await?
+            };
+            Ok::<_, String>((v, elapsed_ms(s)))
+        },
+        async {
+            let s = Instant::now();
+            let v = if options.compact_agent_activities {
+                crate::activity_store::load_bootstrap_activities(pool).await?
+            } else {
+                load_agent_activities(pool).await?
+            };
+            Ok::<_, String>((v, elapsed_ms(s)))
+        },
+        async {
+            let s = Instant::now();
+            let v = load_supervisor_status(pool).await?;
+            Ok::<_, String>((v, elapsed_ms(s)))
+        },
+        async {
+            let s = Instant::now();
+            let v = launch_agent::load_launch_agent_status_cached().await?;
+            Ok::<_, String>((v, elapsed_ms(s)))
+        },
+    )?;
+
     let channel_message_history = match options.messages {
         BootstrapMessageLoad::All => Vec::new(),
-        BootstrapMessageLoad::RecentPerChannel(limit) => {
+        BootstrapMessageLoad::RecentPerChannel(limit)
+        | BootstrapMessageLoad::RecentChannel(_, limit) => {
             channel_message_history_from_messages(&messages, limit)
         }
-        BootstrapMessageLoad::RecentChannel(_, limit) => {
-            channel_message_history_from_messages(&messages, limit)
-        }
     };
-    push_phase(&mut phases, "messages", started_at, Some(messages.len()));
-
-    let started_at = Instant::now();
-    let saved_messages = load_saved_messages(pool).await?;
-    push_phase(
-        &mut phases,
-        "saved_messages",
-        started_at,
-        Some(saved_messages.len()),
-    );
-
-    let started_at = Instant::now();
-    let github_inbox = crate::github::load_github_inbox(pool).await?;
-    push_phase(
-        &mut phases,
-        "github_inbox",
-        started_at,
-        Some(github_inbox.items.len()),
-    );
-
-    let started_at = Instant::now();
-    let mut dismissed_inbox_items = load_dismissed_inbox_items(pool).await?;
-    push_phase(
-        &mut phases,
-        "dismissed_inbox_items",
-        started_at,
-        Some(dismissed_inbox_items.len()),
-    );
-
-    let started_at = Instant::now();
-    let mut read_inbox_items = load_read_inbox_items(pool).await?;
-    push_phase(
-        &mut phases,
-        "read_inbox_items",
-        started_at,
-        Some(read_inbox_items.len()),
-    );
-
-    let started_at = Instant::now();
-    let artifacts = if options.include_artifact_content {
-        load_artifacts(pool).await?
-    } else {
-        load_artifact_summaries(pool).await?
-    };
-    push_phase(&mut phases, "artifacts", started_at, Some(artifacts.len()));
-
-    let started_at = Instant::now();
-    let tasks = load_tasks(pool).await?;
-    push_phase(&mut phases, "tasks", started_at, Some(tasks.len()));
-
-    let started_at = Instant::now();
-    let decisions = load_decisions(pool).await?;
-    push_phase(&mut phases, "decisions", started_at, Some(decisions.len()));
-
-    let started_at = Instant::now();
-    let reminders = load_reminders(pool).await?;
-    push_phase(&mut phases, "reminders", started_at, Some(reminders.len()));
-
-    let started_at = Instant::now();
-    let agent_runs = if options.include_run_logs {
-        load_agent_runs(pool).await?
-    } else {
-        load_agent_run_summaries(pool).await?
-    };
-    push_phase(
-        &mut phases,
-        "agent_runs",
-        started_at,
-        Some(agent_runs.len()),
-    );
-
-    let started_at = Instant::now();
-    let agent_work_items = if compact {
-        crate::activity_store::load_agent_work_item_summaries(pool).await?
-    } else {
-        load_agent_work_items(pool).await?
-    };
-    push_phase(
-        &mut phases,
-        "agent_work_items",
-        started_at,
-        Some(agent_work_items.len()),
-    );
-
-    let started_at = Instant::now();
-    let agent_activities = if options.compact_agent_activities {
-        crate::activity_store::load_bootstrap_activities(pool).await?
-    } else {
-        load_agent_activities(pool).await?
-    };
-    push_phase(
-        &mut phases,
-        "agent_activities",
-        started_at,
-        Some(agent_activities.len()),
-    );
-
-    let started_at = Instant::now();
-    let supervisor = load_supervisor_status(pool).await?;
-    push_phase(&mut phases, "supervisor", started_at, None);
-
-    let started_at = Instant::now();
-    let launch_agent = launch_agent::load_launch_agent_status()?;
-    push_phase(&mut phases, "launch_agent", started_at, None);
+    phases.extend([
+        BootstrapPerfPhase {
+            name: "owner_profile".to_owned(),
+            duration_ms: owner_ms,
+            rows: Some(1),
+        },
+        BootstrapPerfPhase {
+            name: "thread_activities".to_owned(),
+            duration_ms: thread_activities_ms,
+            rows: Some(thread_activities.len()),
+        },
+        BootstrapPerfPhase {
+            name: "channel_members".to_owned(),
+            duration_ms: channel_members_ms,
+            rows: Some(channel_members.len()),
+        },
+        BootstrapPerfPhase {
+            name: "agents".to_owned(),
+            duration_ms: agents_ms,
+            rows: Some(agents.len()),
+        },
+        BootstrapPerfPhase {
+            name: "messages".to_owned(),
+            duration_ms: messages_ms,
+            rows: Some(messages.len()),
+        },
+        BootstrapPerfPhase {
+            name: "saved_messages".to_owned(),
+            duration_ms: saved_messages_ms,
+            rows: Some(saved_messages.len()),
+        },
+        BootstrapPerfPhase {
+            name: "github_inbox".to_owned(),
+            duration_ms: github_inbox_ms,
+            rows: Some(github_inbox.items.len()),
+        },
+        BootstrapPerfPhase {
+            name: "dismissed_inbox_items".to_owned(),
+            duration_ms: dismissed_ms,
+            rows: Some(dismissed_inbox_items.len()),
+        },
+        BootstrapPerfPhase {
+            name: "read_inbox_items".to_owned(),
+            duration_ms: read_ms,
+            rows: Some(read_inbox_items.len()),
+        },
+        BootstrapPerfPhase {
+            name: "artifacts".to_owned(),
+            duration_ms: artifacts_ms,
+            rows: Some(artifacts.len()),
+        },
+        BootstrapPerfPhase {
+            name: "tasks".to_owned(),
+            duration_ms: tasks_ms,
+            rows: Some(tasks.len()),
+        },
+        BootstrapPerfPhase {
+            name: "decisions".to_owned(),
+            duration_ms: decisions_ms,
+            rows: Some(decisions.len()),
+        },
+        BootstrapPerfPhase {
+            name: "reminders".to_owned(),
+            duration_ms: reminders_ms,
+            rows: Some(reminders.len()),
+        },
+        BootstrapPerfPhase {
+            name: "agent_runs".to_owned(),
+            duration_ms: agent_runs_ms,
+            rows: Some(agent_runs.len()),
+        },
+        BootstrapPerfPhase {
+            name: "agent_work_items".to_owned(),
+            duration_ms: agent_work_items_ms,
+            rows: Some(agent_work_items.len()),
+        },
+        BootstrapPerfPhase {
+            name: "agent_activities".to_owned(),
+            duration_ms: agent_activities_ms,
+            rows: Some(agent_activities.len()),
+        },
+        BootstrapPerfPhase {
+            name: "supervisor".to_owned(),
+            duration_ms: supervisor_ms,
+            rows: None,
+        },
+        BootstrapPerfPhase {
+            name: "launch_agent".to_owned(),
+            duration_ms: launch_agent_ms,
+            rows: None,
+        },
+    ]);
 
     if compact {
         let message_ids: std::collections::HashSet<_> =

@@ -51,7 +51,9 @@ pub(crate) async fn load_ui_state_request_in_pool(
                 )
                 .await?,
             ),
-            "agents" => serde_json::to_value(crate::agent_profile::load_agents(pool).await?),
+            "agents" => {
+                serde_json::to_value(crate::agent_profile::load_agent_summaries(pool).await?)
+            }
             "github_inbox" => serde_json::to_value(crate::github::load_github_inbox(pool).await?),
             "saved_messages" => {
                 serde_json::to_value(crate::message_store::load_saved_messages(pool).await?)
@@ -73,9 +75,9 @@ pub(crate) async fn load_ui_state_request_in_pool(
             "agent_runs" => {
                 serde_json::to_value(crate::activity_store::load_agent_run_summaries(pool).await?)
             }
-            "agent_work_items" => {
-                serde_json::to_value(crate::activity_store::load_agent_work_items(pool).await?)
-            }
+            "agent_work_items" => serde_json::to_value(
+                crate::activity_store::load_agent_work_item_summaries(pool).await?,
+            ),
             "agent_activities" => serde_json::to_value(
                 crate::activity_store::load_agent_activity_summaries(pool).await?,
             ),
@@ -83,7 +85,7 @@ pub(crate) async fn load_ui_state_request_in_pool(
                 crate::runtime::supervisor::load_supervisor_status(pool).await?,
             ),
             "launch_agent" => {
-                serde_json::to_value(crate::launch_agent::load_launch_agent_status()?)
+                serde_json::to_value(crate::launch_agent::load_launch_agent_status_cached().await?)
             }
             _ => return Err(format!("unsupported UI state scope: {scope}")),
         }

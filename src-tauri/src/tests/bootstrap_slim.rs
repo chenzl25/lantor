@@ -305,8 +305,10 @@ async fn compact_bootstrap_defers_details_and_bounds_thread_previews() {
             }
             "load_thread_messages" => assert_eq!(value.as_array().unwrap().len(), 9),
             _ => {
-                assert_eq!(value["agents"][0]["launch_command"], long);
-                assert_eq!(value["agent_work_items"][0]["context"], long);
+                assert_eq!(value["agents"][0]["details_loaded"], false);
+                assert_eq!(value["agents"][0]["launch_command"], "");
+                assert_eq!(value["agents"][0]["workspace_entries"], json!([]));
+                assert_eq!(value["agent_work_items"][0]["context"], "");
             }
         }
     }

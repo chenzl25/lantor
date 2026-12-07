@@ -88,7 +88,7 @@ pub(crate) struct OwnerProfile {
     pub(crate) watched_apps: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct AgentWorkspaceEntry {
     pub(crate) name: String,
     pub(crate) path: String,
@@ -469,7 +469,7 @@ pub(crate) struct SupervisorStatus {
     pub(crate) update_error: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct LaunchAgentStatus {
     pub(crate) label: String,
     pub(crate) plist_path: String,

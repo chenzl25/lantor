@@ -8,6 +8,7 @@ export type UiStateScope = "owner_profile" | "channels" | "channel_members" | "t
 export type UiStatePatch = Partial<Pick<Bootstrap, UiStateScope>>;
 export type UiStatePatchOptions = {
   threadActivitiesChannelId?: string;
+  invalidateAgentDetails?: boolean;
 };
 
 export function shallowEqualRecord<T>(current: Record<string, T>, next: Record<string, T>): boolean {
@@ -91,9 +92,51 @@ export function applyUiStatePatch(
   const nextThreadActivities = patch.thread_activities && options?.threadActivitiesChannelId
     ? mergeScopedThreadActivities(current.thread_activities, patch.thread_activities, options.threadActivitiesChannelId)
     : patch.thread_activities;
-  let next = nextThreadActivities
-    ? { ...current, ...patch, thread_activities: nextThreadActivities }
-    : { ...current, ...patch };
+  const nextAgents = patch.agents
+    ? (() => {
+      const existingById = new Map(current.agents.map((agent) => [agent.id, agent]));
+      return patch.agents.map((incoming) => {
+        if (options?.invalidateAgentDetails || incoming.details_loaded !== false) return incoming;
+        const existing = existingById.get(incoming.id);
+        if (!existing || existing.details_loaded === false || existing.working_directory !== incoming.working_directory) {
+          return incoming;
+        }
+        // Preserve detail-only fields hydrated via `load_agent_detail` while taking
+        // fresh summary fields (status, model, subscription_status, context_tokens).
+        return {
+          ...incoming,
+          launch_command: existing.launch_command,
+          environment_variables: existing.environment_variables,
+          workspace_exists: existing.workspace_exists,
+          workspace_memory_path: existing.workspace_memory_path,
+          workspace_memory_exists: existing.workspace_memory_exists,
+          workspace_entries: existing.workspace_entries,
+          details_loaded: true,
+        };
+      });
+    })()
+    : undefined;
+  const nextAgentWorkItems = patch.agent_work_items
+    ? (() => {
+      const existingContext = new Map<string, string>();
+      for (const item of current.agent_work_items) {
+        if (item.context) existingContext.set(item.id, item.context);
+      }
+      if (existingContext.size === 0) return patch.agent_work_items;
+      return patch.agent_work_items.map((incoming) => {
+        if (incoming.context) return incoming;
+        const hydrated = existingContext.get(incoming.id);
+        return hydrated ? { ...incoming, context: hydrated } : incoming;
+      });
+    })()
+    : undefined;
+  let next: Bootstrap = {
+    ...current,
+    ...patch,
+    ...(nextThreadActivities ? { thread_activities: nextThreadActivities } : {}),
+    ...(nextAgents ? { agents: nextAgents } : {}),
+    ...(nextAgentWorkItems ? { agent_work_items: nextAgentWorkItems } : {}),
+  };
   if (patch.channels) {
     const persisted = new Set(patch.channels.map((channel) => channel.id));
     const removed = new Set(current.channels.filter((channel) => !persisted.has(channel.id)

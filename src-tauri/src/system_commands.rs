@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::json;
 use sqlx::SqlitePool;
 use tauri::Manager;
+use tokio::process::Command as TokioCommand;
 
 use crate::{
     app::{to_string, CommandResult},
@@ -542,12 +543,14 @@ pub(crate) async fn check_runtime_in_env(runtime: String) -> CommandResult<Runti
     let script = format!(
         "if command -v {command} >/dev/null 2>&1; then {command} --version 2>&1 | head -n 1; else echo '{command} not found in PATH' >&2; exit 127; fi"
     );
-    let output = StdCommand::new("/bin/zsh")
+    let output = TokioCommand::new("/bin/zsh")
         .arg("-lc")
         .arg(script)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
+        .await
         .map_err(to_string)?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();

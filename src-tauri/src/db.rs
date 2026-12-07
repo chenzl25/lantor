@@ -1325,12 +1325,44 @@ pub(crate) async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     )
     .execute(pool)
     .await?;
-    backfill_agent_run_usage_from_logs(pool).await?;
+    sqlx::query(
+        r#"
+        create table if not exists lantor_migrations (
+            name text primary key,
+            applied_at text not null default (strftime('%Y-%m-%dT%H:%M:%f+00:00','now'))
+        )
+        "#,
+    )
+    .execute(pool)
+    .await?;
+    run_backfill_agent_run_usage_once(pool).await?;
     fold_legacy_owner_inbox_dismissals(pool).await?;
     migrate_legacy_antigravity_models(pool).await?;
     messages_fts::migrate(pool).await?;
     create_foreign_key_indexes(pool).await?;
+    create_performance_indexes(pool).await?;
 
+    Ok(())
+}
+
+const BACKFILL_RUN_USAGE_MIGRATION: &str = "backfill_agent_run_usage_from_logs_v1";
+
+/// Runs the legacy `agent_runs.log` token-usage backfill at most once per
+/// database so subsequent startups do not scan hundreds of megabytes of logs.
+async fn run_backfill_agent_run_usage_once(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let applied: bool =
+        sqlx::query_scalar("select exists(select 1 from lantor_migrations where name = $1)")
+            .bind(BACKFILL_RUN_USAGE_MIGRATION)
+            .fetch_one(pool)
+            .await?;
+    if applied {
+        return Ok(());
+    }
+    backfill_agent_run_usage_from_logs(pool).await?;
+    sqlx::query("insert or ignore into lantor_migrations (name) values ($1)")
+        .bind(BACKFILL_RUN_USAGE_MIGRATION)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -1435,6 +1467,35 @@ async fn create_foreign_key_indexes(pool: &SqlitePool) -> Result<(), sqlx::Error
         ))
         .execute(pool)
         .await?;
+    }
+    Ok(())
+}
+
+/// Partial and covering indexes for hot supervisor wake loops, orphan sweeps,
+/// agent context/spend lookups, thread pagination, and web-push polling.
+const PERFORMANCE_INDEX_STATEMENTS: &[&str] = &[
+    "create index if not exists agent_work_items_queued_created_idx on agent_work_items(created_at asc, updated_at) where status = 'queued'",
+    "create index if not exists agent_work_items_active_idx on agent_work_items(status, id) where status in ('queued', 'running', 'cancelling')",
+    "create index if not exists agent_work_items_running_idx on agent_work_items(status, id) where status in ('running', 'cancelling')",
+    "create index if not exists agent_work_items_agent_created_idx on agent_work_items(agent_id, created_at desc)",
+    "create index if not exists supervisor_commands_pending_idx on supervisor_commands(created_at asc) where status = 'pending'",
+    "create index if not exists supervisor_commands_running_idx on supervisor_commands(id) where status = 'running'",
+    "create index if not exists supervisor_commands_active_agent_idx on supervisor_commands(status, agent_id, command_type) where status in ('pending', 'running')",
+    "create index if not exists supervisor_commands_updated_idx on supervisor_commands(updated_at)",
+    "create index if not exists agent_event_receipts_created_idx on agent_event_receipts(created_at)",
+    "create index if not exists agent_control_rejections_created_idx on agent_control_rejections(created_at)",
+    "create index if not exists agent_runs_open_idx on agent_runs(status, started_at, agent_id) where stopped_at is null",
+    "create index if not exists agent_runs_agent_started_idx on agent_runs(agent_id, started_at desc, current_input_tokens, cost_micros, command_count, file_edit_count)",
+    "create index if not exists agent_runs_agent_stopped_idx on agent_runs(agent_id, stopped_at desc) where stopped_at is not null",
+    "create index if not exists messages_streaming_idx on messages(created_at) where delivery_state = 'streaming'",
+    "create index if not exists messages_thread_root_seq_idx on messages(thread_root_id, seq desc) where thread_root_id is not null",
+    "create index if not exists tasks_in_review_idx on tasks(status) where status = 'in_review'",
+    "create index if not exists decisions_open_idx on decisions(status) where status = 'open'",
+];
+
+async fn create_performance_indexes(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    for statement in PERFORMANCE_INDEX_STATEMENTS {
+        sqlx::query(statement).execute(pool).await?;
     }
     Ok(())
 }
@@ -1811,6 +1872,148 @@ mod tests {
                     .await
                     .map_err(|err| err.to_string())?;
             assert_eq!(current, ("gemini-4-carbon".to_owned(), "high".to_owned()));
+            Ok(())
+        }
+        .await;
+        drop_test_schema(pool, schema).await;
+        result.unwrap();
+    }
+
+    #[tokio::test]
+    async fn performance_indexes_eliminate_hot_table_scans_and_temp_sorts() {
+        let Some((pool, schema)) = test_pool().await else {
+            return;
+        };
+        let result: Result<(), String> = async {
+            let explain_detail = |sql: &str| {
+                let pool = pool.clone();
+                let sql = sql.to_owned();
+                async move {
+                    let rows: Vec<(i64, i64, i64, String)> =
+                        sqlx::query_as(&format!("explain query plan {sql}"))
+                            .fetch_all(&pool)
+                            .await
+                            .map_err(|err| err.to_string())?;
+                    Ok::<_, String>(
+                        rows.into_iter()
+                            .map(|(_, _, _, detail)| detail)
+                            .collect::<Vec<_>>()
+                            .join(" | "),
+                    )
+                }
+            };
+
+            let queued_plan =
+                explain_detail("select count(*) from agent_work_items where status = 'queued'")
+                    .await?;
+            assert!(
+                queued_plan.contains("agent_work_items_queued_created_idx"),
+                "queued count should use partial index: {queued_plan}"
+            );
+
+            let cmd_plan = explain_detail(
+                "select id from supervisor_commands where status = 'pending' order by created_at asc limit 1",
+            )
+            .await?;
+            assert!(
+                cmd_plan.contains("supervisor_commands_pending_idx")
+                    && !cmd_plan.contains("TEMP B-TREE"),
+                "pending command claim should use partial index without temp sort: {cmd_plan}"
+            );
+
+            let running_work_plan = explain_detail(
+                "select 1 from agent_work_items where status in ('running', 'cancelling')",
+            )
+            .await?;
+            assert!(
+                running_work_plan.contains("agent_work_items_running_idx")
+                    && !running_work_plan.contains("SCAN"),
+                "running work item check should seek partial running index: {running_work_plan}"
+            );
+
+            let running_cmd_plan = explain_detail(
+                "select 1 from supervisor_commands where status = 'running'",
+            )
+            .await?;
+            assert!(
+                running_cmd_plan.contains("supervisor_commands_running_idx")
+                    && running_cmd_plan.contains("USING COVERING INDEX"),
+                "running command check should use partial running index: {running_cmd_plan}"
+            );
+
+            let open_runs_plan = explain_detail(
+                "select id from agent_runs where stopped_at is null and status in ('starting','running','stopping') and started_at < '2026-01-01'",
+            )
+            .await?;
+            assert!(
+                open_runs_plan.contains("agent_runs_open_idx") && !open_runs_plan.contains("SCAN"),
+                "orphan run sweep should seek partial open-runs index: {open_runs_plan}"
+            );
+
+            let ctx_plan = explain_detail(
+                "select current_input_tokens from agent_runs where agent_id = X'00000000000000000000000000000001' and current_input_tokens > 0 order by started_at desc limit 1",
+            )
+            .await?;
+            assert!(
+                ctx_plan.contains("agent_runs_agent_started_idx")
+                    && !ctx_plan.contains("TEMP B-TREE"),
+                "agent context lookup should use covering composite index without temp sort: {ctx_plan}"
+            );
+
+            let streaming_plan = explain_detail(
+                "select id from messages where delivery_state = 'streaming' and created_at < '2026-01-01'",
+            )
+            .await?;
+            assert!(
+                streaming_plan.contains("messages_streaming_idx"),
+                "orphan streaming sweep should use partial streaming index: {streaming_plan}"
+            );
+
+            let thread_page_plan = explain_detail(
+                "select id from messages where thread_root_id = X'00000000000000000000000000000001' order by seq desc limit 20",
+            )
+            .await?;
+            assert!(
+                thread_page_plan.contains("messages_thread_root_seq_idx")
+                    && !thread_page_plan.contains("TEMP B-TREE"),
+                "thread pagination should use thread_root_id/seq index without temp sort: {thread_page_plan}"
+            );
+            Ok(())
+        }
+        .await;
+        drop_test_schema(pool, schema).await;
+        result.unwrap();
+    }
+
+    #[tokio::test]
+    async fn backfill_agent_run_usage_migration_runs_only_once() {
+        let Some((pool, schema)) = test_pool().await else {
+            return;
+        };
+        let result: Result<(), String> = async {
+            let agent_id = crate::test_support::insert_test_agent(&pool, "backfill-once").await?;
+            let run_id: uuid::Uuid = sqlx::query_scalar(
+                r#"
+                insert into agent_runs (agent_id, command, status, log, input_tokens, output_tokens, current_input_tokens)
+                values ($1, 'codex', 'completed', '{"params":{"tokenUsage":{"last":{"inputTokens":500,"outputTokens":40}}}}', 0, 0, 0)
+                returning id
+                "#,
+            )
+            .bind(agent_id)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+
+            // test_pool() already ran migrate() and marked the backfill applied,
+            // so a second migrate() skips scanning agent_runs.log.
+            migrate(&pool).await.map_err(|err| err.to_string())?;
+            let tokens: i64 =
+                sqlx::query_scalar("select input_tokens from agent_runs where id = $1")
+                    .bind(run_id)
+                    .fetch_one(&pool)
+                    .await
+                    .map_err(|err| err.to_string())?;
+            assert_eq!(tokens, 0, "already-migrated DB must not re-scan agent_runs.log");
             Ok(())
         }
         .await;

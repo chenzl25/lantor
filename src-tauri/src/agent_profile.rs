@@ -834,12 +834,29 @@ async fn load_agents_with_details(
     .await
     .map_err(to_string)?;
 
+    let workspaces = if include_details {
+        let directories: Vec<String> = rows
+            .iter()
+            .map(|row| row.get::<String, _>("working_directory"))
+            .collect();
+        tokio::task::spawn_blocking(move || {
+            directories
+                .into_iter()
+                .map(|dir| load_agent_workspace_summary(&dir))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .map_err(to_string)?
+    } else {
+        Vec::new()
+    };
+
     Ok(rows
         .into_iter()
-        .map(|row| {
+        .enumerate()
+        .map(|(index, row)| {
             let working_directory: String = row.get("working_directory");
-            let workspace =
-                include_details.then(|| load_agent_workspace_summary(&working_directory));
+            let workspace = workspaces.get(index);
             let subscription_provider = row.get::<Option<String>, _>("subscription_provider");
             let subscription_status = subscription_provider.and_then(|provider| {
                 let runtime = row.get::<String, _>("runtime");
@@ -886,15 +903,14 @@ async fn load_agents_with_details(
                 launch_command: row.get("launch_command"),
                 environment_variables: row.get("environment_variables"),
                 working_directory,
-                workspace_exists: workspace.as_ref().is_some_and(|value| value.exists),
+                workspace_exists: workspace.is_some_and(|value| value.exists),
                 workspace_memory_path: workspace
-                    .as_ref()
                     .map(|value| value.memory_path.clone())
                     .unwrap_or_default(),
-                workspace_memory_exists: workspace
-                    .as_ref()
-                    .is_some_and(|value| value.memory_exists),
-                workspace_entries: workspace.map(|value| value.entries).unwrap_or_default(),
+                workspace_memory_exists: workspace.is_some_and(|value| value.memory_exists),
+                workspace_entries: workspace
+                    .map(|value| value.entries.clone())
+                    .unwrap_or_default(),
                 details_loaded: include_details,
                 daily_budget_micros: row.get("daily_budget_micros"),
                 context_limit_tokens: row.get("context_limit_tokens"),

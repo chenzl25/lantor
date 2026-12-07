@@ -181,6 +181,7 @@ mod tests {
                         usage: RunUsage::default(),
                     }),
                     session_id: Some("11111111-1111-4111-8111-111111111111".to_owned()),
+                    persisted_session: None,
                     context_tokens: 0,
                     last_surface: None,
                     injected_memory_context: None,

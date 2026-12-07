@@ -197,6 +197,7 @@ struct CodexActiveTurn {
     channel_id: Option<Uuid>,
     thread_root_id: Option<Uuid>,
     stream_keys: HashSet<String>,
+    pending_key_adopted: bool,
     completed_agent_message_stream_keys: HashSet<String>,
     latest_agent_message_stream_key: Option<String>,
     pending_memory_context: Option<Option<String>>,
@@ -230,6 +231,7 @@ struct CodexAgentMessageStream {
     thread_root_id: Option<Uuid>,
     pending_stream_key: String,
     stream_key: String,
+    should_adopt_pending: bool,
     superseded_stream_key: Option<String>,
 }
 
@@ -239,6 +241,7 @@ fn track_codex_agent_message_stream(
 ) -> CodexAgentMessageStream {
     let pending_stream_key = codex_pending_stream_key(active.run_id);
     let stream_key = codex_stream_key(active.run_id, item_id);
+    let should_adopt_pending = !active.pending_key_adopted;
     let superseded_stream_key = active
         .latest_agent_message_stream_key
         .replace(stream_key.clone())
@@ -257,6 +260,7 @@ fn track_codex_agent_message_stream(
         thread_root_id: active.thread_root_id,
         pending_stream_key,
         stream_key,
+        should_adopt_pending,
         superseded_stream_key,
     }
 }
@@ -1039,6 +1043,7 @@ pub(crate) async fn supervisor_start_codex_streaming_agent(
                 channel_id,
                 thread_root_id,
                 stream_keys,
+                pending_key_adopted: false,
                 completed_agent_message_stream_keys: HashSet::new(),
                 latest_agent_message_stream_key: None,
                 pending_memory_context: next_injected_memory_context,
@@ -1427,12 +1432,24 @@ async fn handle_codex_warm_stdout_line(
                 .await?;
             }
             if let Some(channel_id) = stream.channel_id {
-                adopt_streaming_agent_message_key(
-                    pool,
-                    &stream.pending_stream_key,
-                    &stream.stream_key,
-                )
-                .await?;
+                if stream.should_adopt_pending {
+                    adopt_streaming_agent_message_key(
+                        pool,
+                        &stream.pending_stream_key,
+                        &stream.stream_key,
+                    )
+                    .await?;
+                    if let Some(active) = runtime
+                        .state
+                        .lock()
+                        .await
+                        .active
+                        .as_mut()
+                        .filter(|active| active.run_id == stream.run_id)
+                    {
+                        active.pending_key_adopted = true;
+                    }
+                }
                 append_streaming_agent_message_deferred_completion_batched(
                     pool,
                     agent_id,
@@ -1468,12 +1485,24 @@ async fn handle_codex_warm_stdout_line(
                 .await?;
             }
             if let Some(channel_id) = stream.channel_id {
-                adopt_streaming_agent_message_key(
-                    pool,
-                    &stream.pending_stream_key,
-                    &stream.stream_key,
-                )
-                .await?;
+                if stream.should_adopt_pending {
+                    adopt_streaming_agent_message_key(
+                        pool,
+                        &stream.pending_stream_key,
+                        &stream.stream_key,
+                    )
+                    .await?;
+                    if let Some(active) = runtime
+                        .state
+                        .lock()
+                        .await
+                        .active
+                        .as_mut()
+                        .filter(|active| active.run_id == stream.run_id)
+                    {
+                        active.pending_key_adopted = true;
+                    }
+                }
                 if streaming_message_body_is_empty(pool, &stream.stream_key).await? {
                     if let Some(text) = value
                         .pointer("/params/item/text")
@@ -1752,6 +1781,7 @@ mod tests {
                     channel_id: Some(channel_id),
                     thread_root_id: None,
                     stream_keys: HashSet::from([stream_key]),
+                    pending_key_adopted: false,
                     completed_agent_message_stream_keys: HashSet::new(),
                     latest_agent_message_stream_key: None,
                     pending_memory_context: None,
@@ -2084,6 +2114,7 @@ mod tests {
             channel_id: None,
             thread_root_id: None,
             stream_keys: HashSet::from([pending_stream_key]),
+            pending_key_adopted: false,
             completed_agent_message_stream_keys: HashSet::new(),
             latest_agent_message_stream_key: None,
             pending_memory_context: None,

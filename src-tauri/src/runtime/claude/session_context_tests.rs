@@ -74,6 +74,7 @@ async fn prompt_sent_to(delta_thread_id: &str) -> String {
                     alive: true,
                     active: None,
                     session_id: Some(SESSION.to_owned()),
+                    persisted_session: None,
                     context_tokens: 0,
                     last_surface: None,
                     injected_memory_context: None,
@@ -275,6 +276,49 @@ async fn a_compacted_session_is_given_everything_again() {
     assert_eq!(
         turn.runtime.state.lock().await.injected_memory_context,
         None
+    );
+    turn.close().await;
+}
+
+#[tokio::test]
+async fn streaming_deltas_with_same_session_id_do_not_rewrite_runtime_sessions() {
+    let turn = RunningTurn::new("claude-dedup-session").await;
+    sqlx::query(
+        r#"
+        create table runtime_session_writes (n integer not null);
+        insert into runtime_session_writes (n) values (0);
+        create trigger count_rs_insert after insert on runtime_sessions begin
+            update runtime_session_writes set n = n + 1;
+        end;
+        create trigger count_rs_update after update on runtime_sessions begin
+            update runtime_session_writes set n = n + 1;
+        end;
+        "#,
+    )
+    .execute(&turn.pool)
+    .await
+    .unwrap();
+
+    for i in 0..25 {
+        turn.send(json!({
+            "type": "stream_event",
+            "session_id": SESSION,
+            "event": {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": { "type": "text_delta", "text": format!("tok{i} ") }
+            }
+        }))
+        .await;
+    }
+
+    let writes: i64 = sqlx::query_scalar("select n from runtime_session_writes")
+        .fetch_one(&turn.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        writes, 1,
+        "25 streaming deltas with the same (session_id, status) must write runtime_sessions once, not 25 times"
     );
     turn.close().await;
 }

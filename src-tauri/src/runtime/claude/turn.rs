@@ -276,17 +276,19 @@ pub(super) async fn finish_warm_claude_active_turn(
             .map(|pid| format!("pid:{pid}"))
             .unwrap_or_else(|| "unknown".to_owned())
     });
-    keep_first_error(
-        &mut first_error,
-        upsert_runtime_thread_id(
-            pool,
-            agent_id,
-            "claude",
-            &provider_thread_id,
-            outcome.runtime_session_status,
-        )
-        .await,
-    );
+    let upsert_result = upsert_runtime_thread_id(
+        pool,
+        agent_id,
+        "claude",
+        &provider_thread_id,
+        outcome.runtime_session_status,
+    )
+    .await;
+    if upsert_result.is_ok() {
+        runtime.state.lock().await.persisted_session =
+            Some((provider_thread_id, outcome.runtime_session_status));
+    }
+    keep_first_error(&mut first_error, upsert_result);
     keep_first_error(
         &mut first_error,
         store_claude_context_tokens(pool, agent_id, context_tokens).await,

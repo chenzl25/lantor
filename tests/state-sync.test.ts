@@ -764,3 +764,130 @@ test("unicodeCodePointLength matches Array.from(text).length across ASCII, CJK, 
     assert.equal(unicodeCodePointLength(sample), Array.from(sample).length, `sample: ${sample.slice(0, 32)}`);
   }
 });
+
+test("applyUiStatePatch preserves hydrated agent details and work item context across summary patches", async () => {
+  const { applyUiStatePatch } = await import("../src/ui-state-sync");
+  const optimistic = {
+    messages: new Map(),
+    channels: new Map(),
+    removedChannelIds: new Set<string>(),
+    savedToggles: new Map(),
+  };
+  const hydratedAgent = agent("agent-1", {
+    handle: "Neon",
+    display_name: "Neon",
+    runtime: "antigravity",
+    model: "gemini-4-neon",
+    reasoning_effort: "high",
+    avatar: "N",
+    launch_command: "agy",
+    environment_variables: "FOO=1",
+    working_directory: "/tmp/neon",
+    workspace_exists: true,
+    workspace_memory_path: "/tmp/neon/MEMORY.md",
+    workspace_memory_exists: true,
+    workspace_entries: [
+      {
+        name: "MEMORY.md",
+        path: "/tmp/neon/MEMORY.md",
+        relative_path: "MEMORY.md",
+        kind: "file",
+        size_bytes: 128,
+      },
+    ],
+    details_loaded: true,
+  });
+  const hydratedWorkItem = {
+    id: "work-1",
+    agent_id: "agent-1",
+    agent_handle: "Neon",
+    channel_id: "ch-1",
+    channel_name: "lantor-dev",
+    thread_root_id: null,
+    source_message_id: null,
+    inbox_item_id: null,
+    task_id: null,
+    task_number: null,
+    source_kind: "mention",
+    title: "Check perf",
+    context: "Full hydrated prompt context",
+    status: "running",
+    run_id: null,
+    created_at: "2026-12-07T00:00:00Z",
+    updated_at: "2026-12-07T00:00:00Z",
+    completed_at: null,
+  };
+  const current = bootstrap({
+    agents: [hydratedAgent],
+    agent_work_items: [hydratedWorkItem],
+  });
+
+  // Summary patch with same working_directory keeps hydrated detail fields while taking live status.
+  const updated = applyUiStatePatch(current, {
+    agents: [{
+      ...hydratedAgent,
+      status: "running",
+      launch_command: "",
+      environment_variables: "",
+      workspace_exists: false,
+      workspace_memory_path: "",
+      workspace_memory_exists: false,
+      workspace_entries: [],
+      details_loaded: false,
+    }],
+    agent_work_items: [{
+      ...hydratedWorkItem,
+      status: "done",
+      context: "",
+    }],
+  }, optimistic);
+
+  assert.equal(updated.agents[0].status, "running");
+  assert.equal(updated.agents[0].details_loaded, true);
+  assert.equal(updated.agents[0].launch_command, "agy");
+  assert.equal(updated.agents[0].environment_variables, "FOO=1");
+  assert.equal(updated.agents[0].workspace_entries.length, 1);
+  assert.equal(updated.agent_work_items[0].status, "done");
+  assert.equal(updated.agent_work_items[0].context, "Full hydrated prompt context");
+
+  // Summary patch with a changed working_directory drops stale details so the drawer re-hydrates.
+  const moved = applyUiStatePatch(updated, {
+    agents: [{
+      ...hydratedAgent,
+      working_directory: "/tmp/neon-v2",
+      launch_command: "",
+      environment_variables: "",
+      workspace_exists: false,
+      workspace_memory_path: "",
+      workspace_memory_exists: false,
+      workspace_entries: [],
+      details_loaded: false,
+    }],
+  }, optimistic);
+  assert.equal(moved.agents[0].details_loaded, false);
+  assert.deepEqual(moved.agents[0].workspace_entries, []);
+
+  // Explicit agent detail invalidation (e.g. `agent_updated`) clears hydrated fields even when
+  // `working_directory` is unchanged so edited launch_command/env vars are re-fetched cleanly.
+  const invalidated = applyUiStatePatch(
+    updated,
+    {
+      agents: [{
+        ...hydratedAgent,
+        launch_command: "",
+        environment_variables: "",
+        workspace_exists: false,
+        workspace_memory_path: "",
+        workspace_memory_exists: false,
+        workspace_entries: [],
+        details_loaded: false,
+      }],
+    },
+    optimistic,
+    { invalidateAgentDetails: true },
+  );
+  assert.equal(invalidated.agents[0].details_loaded, false);
+  assert.equal(invalidated.agents[0].launch_command, "");
+  assert.equal(invalidated.agents[0].environment_variables, "");
+  assert.deepEqual(invalidated.agents[0].workspace_entries, []);
+});
