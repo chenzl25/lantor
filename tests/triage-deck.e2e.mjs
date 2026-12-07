@@ -501,7 +501,161 @@ try {
     assert.ok(requests.some((r) => r.path === "/api/update_task_status" && r.args.status === "done"), `${name}: D marked review done`);
     assert.ok(requests.some((r) => r.path === "/api/update_task_status" && r.args.status === "in_progress"), `${name}: Send back reopened task`);
 
-    // Close via Escape and ensure no page errors.
+    // Close via Escape, then verify desktop touch-screen gestures on a fresh deck.
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+
+    state = makeState({ idle: false });
+    requests = [];
+    await page.goto(origin, { waitUntil: "domcontentloaded" });
+    await page.locator(".conversation").waitFor();
+    await page.keyboard.press(`${mod}+j`);
+    await dialog.waitFor();
+    assert.equal(await dialog.locator(".triage-rail .triage-queue-row").count(), 3, `${name} touch: fresh 3-item deck`);
+
+    const pointerDrag = async (selector, { startX, endX, y = 320, pointerType = "touch", release = true, fireTrailingClick = false }) => {
+      await page.evaluate(({ selector, startX, endX, y, pointerType, release, fireTrailingClick }) => {
+        const el = document.querySelector(selector);
+        if (!el) throw new Error(`Missing swipe target: ${selector}`);
+        const steps = [startX, startX + (endX - startX) * 0.35, startX + (endX - startX) * 0.72, endX];
+        const send = (type, x) => {
+          el.dispatchEvent(new PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            pointerId: 7,
+            pointerType,
+            isPrimary: true,
+            button: 0,
+            buttons: type === "pointerup" ? 0 : 1,
+            clientX: x,
+            clientY: y,
+          }));
+        };
+        send("pointerdown", steps[0]);
+        for (const x of steps.slice(1)) send("pointermove", x);
+        if (release) {
+          send("pointerup", endX);
+          if (fireTrailingClick) {
+            el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: endX, clientY: y }));
+          }
+        }
+      }, { selector, startX, endX, y, pointerType, release, fireTrailingClick });
+    };
+
+    // Real mouse drags (synchronous pointerdown + mousedown) must never hijack text selection or trigger swipe.
+    const cardBox = await dialog.locator(".triage-card").boundingBox();
+    await page.mouse.move(cardBox.x + cardBox.width * 0.7, cardBox.y + 80);
+    await page.mouse.down();
+    await page.mouse.move(cardBox.x + cardBox.width * 0.25, cardBox.y + 80, { steps: 6 });
+    assert.equal(await dialog.locator(".triage-card-stage[data-swiping='true']").count(), 0, `${name} touch: real mouse drag does not engage swipe`);
+    await page.mouse.up();
+    assert.equal(await dialog.getByRole("region", { name: "Deferred" }).count(), 0, `${name} touch: real mouse drag does not defer`);
+    assert.equal(await dialog.locator(".needs-you-body").getAttribute("data-input-mode"), "pointer", `${name} touch: real mouse stays in pointer mode`);
+
+    // macOS 27 WKWebView direct touch: pointerType="mouse" with delayed mousedown (after first pointermove)
+    // promotes to touch swipe, defers the card, switches hints to touch mode, and can be undone cleanly.
+    await page.evaluate(async () => {
+      const card = document.querySelector(".triage-card");
+      const sendPtr = (type, x, buttons = 1) => {
+        card.dispatchEvent(new PointerEvent(type, {
+          bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse",
+          isPrimary: true, button: 0, buttons, clientX: x, clientY: 290,
+        }));
+      };
+      sendPtr("pointerdown", 920, 1);
+      await new Promise((r) => setTimeout(r, 45));
+      sendPtr("pointermove", 895, 1);
+      card.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, buttons: 1, clientX: 920, clientY: 290 }));
+      sendPtr("pointermove", 790, 1);
+      sendPtr("pointermove", 700, 1);
+      sendPtr("pointerup", 700, 0);
+    });
+    await dialog.locator(".triage-task-title", { hasText: "Improve mobile GitHub cache" }).waitFor();
+    await dialog.getByRole("region", { name: "Deferred" }).waitFor();
+    assert.equal(await dialog.locator(".needs-you-body").getAttribute("data-input-mode"), "touch", `${name} touch: macOS 27 direct touch switches to touch mode`);
+    await dialog.locator(".triage-undo-btn").click();
+    await dialog.locator(".decision-card").waitFor();
+    assert.equal(await dialog.getByRole("region", { name: "Deferred" }).count(), 0, `${name} touch: undo restores macOS 27 swiped decision`);
+
+    // Touch swipe left starting on a Decision option defers the card WITHOUT clicking that option.
+    await pointerDrag(".triage-card .decision-option", { startX: 840, endX: 660, pointerType: "touch", fireTrailingClick: true });
+    await dialog.locator(".triage-task-title", { hasText: "Improve mobile GitHub cache" }).waitFor();
+    await dialog.getByRole("region", { name: "Deferred" }).waitFor();
+    assert.equal(await dialog.locator(".needs-you-body").getAttribute("data-input-mode"), "touch", `${name} touch: switches to touch hint mode`);
+    assert.ok(await dialog.locator(".triage-shortcuts-hint").textContent().then((t) => t.includes("Swipe Approve & Done")), `${name} touch: footer shows touch gesture hints`);
+    assert.equal(requests.filter((r) => r.path === "/api/answer_decision").length, 0, `${name} touch: swipe starting on option does not submit`);
+
+    // 1-tap Undo restores the deferred decision back to the top without selecting its option.
+    await dialog.locator(".triage-undo-btn").click();
+    await dialog.locator(".decision-card").waitFor();
+    assert.equal(await dialog.locator(".decision-option.selected").count(), 0, `${name} touch: click suppression prevented option selection`);
+    assert.equal(await dialog.getByRole("region", { name: "Deferred" }).count(), 0, `${name} touch: undo restored deferred decision`);
+
+    // Move to review task #42 via a consecutive swipe (leaving is-swipe-entering active), wait for the enter
+    // animation to finish, then hold mid-swipe right and assert the card's computed transform ACTUALLY moves.
+    await pointerDrag(".triage-card", { startX: 840, endX: 660, pointerType: "touch" });
+    await dialog.locator(".triage-task-title", { hasText: "Improve mobile GitHub cache" }).waitFor();
+    await page.waitForTimeout(220);
+    await pointerDrag(".triage-card", { startX: 660, endX: 830, pointerType: "touch", release: false });
+    const armedRight = await page.evaluate(() => {
+      const stage = document.querySelector(".triage-card-stage");
+      const card = document.querySelector(".triage-card");
+      const matrix = new DOMMatrixReadOnly(getComputedStyle(card).transform);
+      return {
+        dir: stage?.getAttribute("data-swipe-dir"),
+        action: stage?.getAttribute("data-swipe-action"),
+        armed: stage?.getAttribute("data-swipe-armed"),
+        entering: stage?.classList.contains("is-swipe-entering") ?? false,
+        translateX: Math.round(matrix.m41),
+      };
+    });
+    assert.equal(armedRight.entering, true, `${name} touch: consecutive swiped card entered with swipe animation`);
+    assert.ok(armedRight.translateX >= 100, `${name} touch: finished enter animation must not pin transform over drag (${JSON.stringify(armedRight)})`);
+    assert.deepEqual(
+      { dir: armedRight.dir, action: armedRight.action, armed: armedRight.armed },
+      { dir: "right", action: "done", armed: "right" },
+      `${name} touch: right drag arms Approve & Done underlay`,
+    );
+    if (name === "chromium" && captureDir) {
+      await page.screenshot({ path: join(captureDir, "07-desktop-triage-swipe-done-armed.png") });
+    }
+    await page.evaluate(() => {
+      document.querySelector(".triage-card").dispatchEvent(new PointerEvent("pointerup", {
+        bubbles: true, cancelable: true, pointerId: 7, pointerType: "touch", isPrimary: true, clientX: 830, clientY: 320,
+      }));
+    });
+    await page.waitForFunction(() => document.querySelectorAll(".triage-rail .triage-queue-row").length === 2);
+    assert.ok(requests.some((r) => r.path === "/api/update_task_status" && r.args.taskId === id(501) && r.args.status === "done"), `${name} touch: card swipe right marks #42 done`);
+
+    // Undo restores task #42 right back into in_review.
+    await dialog.locator(".triage-undo-bar", { hasText: "Marked #42 done" }).waitFor();
+    if (name === "chromium" && captureDir) {
+      await page.screenshot({ path: join(captureDir, "08-desktop-triage-undo-bar.png") });
+    }
+    await dialog.locator(".triage-undo-btn").click();
+    await page.waitForFunction(() => document.querySelectorAll(".triage-rail .triage-queue-row").length === 3);
+    assert.ok(requests.some((r) => r.path === "/api/update_task_status" && r.args.taskId === id(501) && r.args.status === "in_review"), `${name} touch: undo restores #42 to in_review`);
+
+    // Desktop left-rail touch swipe: swipe a non-deferred review row left to move it into Deferred,
+    // and swipe the other review row right to mark it done straight from the rail.
+    const deferredRowsBefore = await dialog.getByRole("region", { name: "Deferred" }).locator(".triage-queue-row").count();
+    await pointerDrag(".triage-rail .triage-queue-row.is-review", { startX: 290, endX: 170, y: 180, pointerType: "touch" });
+    await page.waitForFunction(
+      (expected) => document.querySelectorAll('section[aria-label="Deferred"] .triage-queue-row').length === expected,
+      deferredRowsBefore + 1,
+    );
+    await pointerDrag(".triage-rail .triage-queue-row.is-review", { startX: 160, endX: 290, y: 200, pointerType: "touch" });
+    await page.waitForFunction(() => document.querySelectorAll(".triage-rail .triage-queue-row").length === 2);
+
+    // Filter down to the final remaining review task (#43) and verify right-swipe works even on a single card.
+    await dialog.locator(".triage-rail .triage-queue-row.is-decision .triage-queue-select").click();
+    await dialog.locator(".decision-card .decision-option").first().click();
+    await dialog.locator(".decision-card .decision-send").click();
+    await page.waitForFunction(() => document.querySelectorAll(".triage-rail .triage-queue-row").length === 1);
+    await pointerDrag(".triage-card", { startX: 660, endX: 840, pointerType: "touch" });
+    await dialog.locator(".triage-all-clear").waitFor();
+    await dialog.locator(".triage-undo-bar.is-inline").waitFor();
+
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "detached" });
     assert.deepEqual(errors, [], `${name}: no page errors`);

@@ -6091,6 +6091,7 @@ function App() {
           onOpenTask={openNeedsYouTask}
           onMarkTaskDone={(task) => updateTaskStatus(task, "done")}
           onReopenTask={(task) => updateTaskStatus(task, "in_progress")}
+          onRestoreTaskStatus={(task, status) => updateTaskStatus(task, status)}
           onOpenFleetEntry={openFleetEntry}
           onClose={() => closeAppModal("needs", () => dismissAppModal("needs"))}
         />

@@ -214,3 +214,141 @@ export function groupTriageItems(
   }
   return groups;
 }
+
+export type TriageSwipeDirection = "left" | "right";
+export type TriageSwipeAction = "done" | "defer" | "prev";
+export type TriageSwipeSurface = "card" | "rail";
+
+export type TriageSwipeCapabilities = {
+  left: TriageSwipeAction | null;
+  right: TriageSwipeAction | null;
+};
+
+export type TriageSwipeSample = {
+  x: number;
+  t: number;
+};
+
+export const TRIAGE_SWIPE_LOCK_PX = 12;
+export const TRIAGE_SWIPE_HORIZONTAL_RATIO = 1.25;
+export const TRIAGE_SWIPE_FLING_PX_PER_MS = 0.45;
+/**
+ * macOS 27 touchscreen WKWebView dispatches direct finger drags as
+ * `pointerType: "mouse"` while holding `mousedown` for ~40–130ms (often after
+ * the first `pointermove`) to disambiguate native touch scrolling. A real mouse
+ * or trackpad press dispatches `pointerdown` and `mousedown` synchronously (<2ms).
+ */
+export const DIRECT_TOUCH_MOUSEDOWN_DELAY_MS = 10;
+const TRIAGE_SWIPE_VELOCITY_WINDOW_MS = 100;
+const TRIAGE_SWIPE_KEPT_SAMPLES = 8;
+
+export function isDelayedDirectTouchMouseDown(delayMs: number): boolean {
+  return Number.isFinite(delayMs) && delayMs >= DIRECT_TOUCH_MOUSEDOWN_DELAY_MS;
+}
+
+/**
+ * Determines which horizontal touch actions are available for a triage item.
+ * Tasks can always be swiped right to Approve & Done (even as the final item)
+ * and swiped left to Defer when another item follows; decisions swipe left to
+ * Defer and right to step back on the focus card without auto-submitting an option.
+ */
+export function deriveTriageSwipeCapabilities(
+  item: Pick<TriageItem, "kind">,
+  itemCount: number,
+  surface: TriageSwipeSurface,
+): TriageSwipeCapabilities {
+  const canNavigate = itemCount > 1;
+  const left: TriageSwipeAction | null = canNavigate ? "defer" : null;
+  if (item.kind !== "decision") {
+    return { left, right: "done" };
+  }
+  return {
+    left,
+    right: surface === "card" && canNavigate ? "prev" : null,
+  };
+}
+
+export function triageSwipeThreshold(surfaceWidth: number, surface: TriageSwipeSurface): number {
+  if (surface === "rail") {
+    if (!Number.isFinite(surfaceWidth) || surfaceWidth <= 0) return 72;
+    return Math.min(84, Math.max(64, Math.round(surfaceWidth * 0.28)));
+  }
+  if (!Number.isFinite(surfaceWidth) || surfaceWidth <= 0) return 76;
+  return Math.min(112, Math.max(76, Math.round(surfaceWidth * 0.18)));
+}
+
+export function triageSwipeMaxTravel(surfaceWidth: number, surface: TriageSwipeSurface): number {
+  if (surface === "rail") {
+    if (!Number.isFinite(surfaceWidth) || surfaceWidth <= 0) return 104;
+    return Math.min(120, Math.max(92, Math.round(surfaceWidth * 0.42)));
+  }
+  if (!Number.isFinite(surfaceWidth) || surfaceWidth <= 0) return 140;
+  return Math.min(200, Math.max(140, Math.round(surfaceWidth * 0.34)));
+}
+
+/**
+ * Maps raw horizontal touch travel to rendered displacement. Supported directions
+ * track 1:1 up to `maxTravel` with a soft overdrag tail; unsupported directions
+ * rubber-band gently so the card feels tactile without implying an action.
+ */
+export function triageSwipeDisplacement(
+  rawDx: number,
+  capabilities: TriageSwipeCapabilities,
+  maxTravel: number,
+): { offset: number; direction: TriageSwipeDirection | null; action: TriageSwipeAction | null } {
+  if (!Number.isFinite(rawDx) || rawDx === 0) {
+    return { offset: 0, direction: null, action: null };
+  }
+  const direction: TriageSwipeDirection = rawDx > 0 ? "right" : "left";
+  const action = capabilities[direction];
+  const sign = rawDx > 0 ? 1 : -1;
+  const abs = Math.abs(rawDx);
+  if (!action) {
+    const damped = Math.min(26, Math.pow(abs, 0.72) * 1.35);
+    return { offset: sign * Math.round(damped * 10) / 10, direction, action: null };
+  }
+  if (abs <= maxTravel) {
+    return { offset: rawDx, direction, action };
+  }
+  const tail = Math.min(24, (abs - maxTravel) * 0.28);
+  return { offset: sign * Math.round((maxTravel + tail) * 10) / 10, direction, action };
+}
+
+export function addTriageSwipeSample(samples: TriageSwipeSample[], sample: TriageSwipeSample) {
+  samples.push(sample);
+  if (samples.length > TRIAGE_SWIPE_KEPT_SAMPLES) {
+    samples.splice(0, samples.length - TRIAGE_SWIPE_KEPT_SAMPLES);
+  }
+}
+
+/** Signed horizontal release velocity in px/ms over the last 100ms (positive = right). */
+export function triageSwipeReleaseVelocity(samples: readonly TriageSwipeSample[], now: number): number {
+  const recent = samples.filter((sample) => now - sample.t <= TRIAGE_SWIPE_VELOCITY_WINDOW_MS);
+  if (recent.length < 2) return 0;
+  const first = recent[0];
+  const last = recent[recent.length - 1];
+  return last.t > first.t ? (last.x - first.x) / (last.t - first.t) : 0;
+}
+
+export function resolveTriageSwipeRelease(input: {
+  dx: number;
+  velocity: number;
+  threshold: number;
+  capabilities: TriageSwipeCapabilities;
+  surface: TriageSwipeSurface;
+}): { action: TriageSwipeAction; direction: TriageSwipeDirection } | null {
+  const { dx, velocity, threshold, capabilities, surface } = input;
+  if (!Number.isFinite(dx) || dx === 0) return null;
+  const direction: TriageSwipeDirection = dx > 0 ? "right" : "left";
+  const action = capabilities[direction];
+  if (!action) return null;
+  const dirSign = direction === "right" ? 1 : -1;
+  // A brisk flick back toward center cancels even if the finger passed threshold.
+  if (velocity * dirSign <= -TRIAGE_SWIPE_FLING_PX_PER_MS) return null;
+  const absDx = Math.abs(dx);
+  const minFlickDistance = surface === "rail" ? 32 : 36;
+  if (absDx >= threshold || (absDx >= minFlickDistance && velocity * dirSign >= TRIAGE_SWIPE_FLING_PX_PER_MS)) {
+    return { action, direction };
+  }
+  return null;
+}

@@ -2,7 +2,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { deriveNeedsYou } from "../src/decisions";
 import { deriveFleetSnapshot, deriveFleetSurfaceSummary } from "../src/fleet-status";
-import { clampDeckIndex, compactTriageSnippet, deriveTriageItems, filterTriageItems, groupTriageItems, orderTriageItems } from "../src/triage-deck";
+import {
+  addTriageSwipeSample,
+  clampDeckIndex,
+  compactTriageSnippet,
+  deriveTriageItems,
+  deriveTriageSwipeCapabilities,
+  filterTriageItems,
+  groupTriageItems,
+  isDelayedDirectTouchMouseDown,
+  orderTriageItems,
+  resolveTriageSwipeRelease,
+  triageSwipeDisplacement,
+  triageSwipeReleaseVelocity,
+  triageSwipeThreshold,
+} from "../src/triage-deck";
 import type { Agent, AgentActivity, AgentRun, AgentWorkItem, Artifact, Channel, Decision, Message, Task, ThreadActivity } from "../src/types";
 
 const NOW = Date.parse("2026-12-05T12:00:00Z");
@@ -261,4 +275,97 @@ test("deriveFleetSnapshot stays hidden when workspace is idle and aggregates wor
     deriveFleetSurfaceSummary(localOnlyFleet, "ch-1", null),
     { offSurfaceCount: 1, allOnCurrentSurface: false },
   );
+});
+
+test("triage swipe capabilities, thresholds, rubber-banding, and velocity release rules", () => {
+  // Review & stalled tasks always support right-swipe Done, even as the final card;
+  // left-swipe Defer requires another item to step to.
+  assert.deepEqual(deriveTriageSwipeCapabilities({ kind: "review" }, 3, "card"), { left: "defer", right: "done" });
+  assert.deepEqual(deriveTriageSwipeCapabilities({ kind: "stalled" }, 1, "card"), { left: null, right: "done" });
+  assert.deepEqual(deriveTriageSwipeCapabilities({ kind: "review" }, 1, "rail"), { left: null, right: "done" });
+
+  // Decisions never auto-submit on swipe: left defers, right steps back on cards only.
+  assert.deepEqual(deriveTriageSwipeCapabilities({ kind: "decision" }, 3, "card"), { left: "defer", right: "prev" });
+  assert.deepEqual(deriveTriageSwipeCapabilities({ kind: "decision" }, 1, "card"), { left: null, right: null });
+  assert.deepEqual(deriveTriageSwipeCapabilities({ kind: "decision" }, 3, "rail"), { left: "defer", right: null });
+
+  // Adaptive thresholds scale safely with surface width.
+  assert.equal(triageSwipeThreshold(0, "card"), 76);
+  assert.equal(triageSwipeThreshold(360, "card"), 76);
+  assert.equal(triageSwipeThreshold(640, "card"), 112);
+  assert.equal(triageSwipeThreshold(280, "rail"), 78);
+
+  // Unsupported direction rubber-bands gently instead of claiming an action.
+  const rubber = triageSwipeDisplacement(-180, { left: null, right: "done" }, 140);
+  assert.equal(rubber.action, null);
+  assert.ok(rubber.offset < 0 && Math.abs(rubber.offset) <= 26);
+
+  // Supported direction tracks 1:1 up to maxTravel and softens smoothly past it.
+  const linear = triageSwipeDisplacement(90, { left: "defer", right: "done" }, 140);
+  assert.equal(linear.action, "done");
+  assert.equal(linear.offset, 90);
+  const overdrag = triageSwipeDisplacement(260, { left: "defer", right: "done" }, 140);
+  assert.ok(overdrag.offset > 140 && overdrag.offset <= 164);
+
+  // Recent velocity over the last 100ms commits quick flicks and cancels flick-backs.
+  const samples: Array<{ x: number; t: number }> = [];
+  addTriageSwipeSample(samples, { x: 100, t: 1000 });
+  addTriageSwipeSample(samples, { x: 130, t: 1040 });
+  addTriageSwipeSample(samples, { x: 165, t: 1080 });
+  const rightVelocity = triageSwipeReleaseVelocity(samples, 1090);
+  assert.ok(rightVelocity > 0.7);
+  assert.deepEqual(
+    resolveTriageSwipeRelease({
+      dx: 48,
+      velocity: rightVelocity,
+      threshold: 104,
+      capabilities: { left: "defer", right: "done" },
+      surface: "card",
+    }),
+    { action: "done", direction: "right" },
+  );
+
+  // Flicking back toward center cancels even past the distance threshold.
+  assert.equal(
+    resolveTriageSwipeRelease({
+      dx: 120,
+      velocity: -0.6,
+      threshold: 104,
+      capabilities: { left: "defer", right: "done" },
+      surface: "card",
+    }),
+    null,
+  );
+
+  // Distance past threshold commits even with zero release velocity (synthetic or paused release).
+  assert.deepEqual(
+    resolveTriageSwipeRelease({
+      dx: -115,
+      velocity: 0,
+      threshold: 104,
+      capabilities: { left: "defer", right: "done" },
+      surface: "card",
+    }),
+    { action: "defer", direction: "left" },
+  );
+
+  // Unsupported direction never commits regardless of distance or speed.
+  assert.equal(
+    resolveTriageSwipeRelease({
+      dx: -180,
+      velocity: -1.2,
+      threshold: 76,
+      capabilities: { left: null, right: "done" },
+      surface: "card",
+    }),
+    null,
+  );
+
+  // macOS 27 WKWebView direct-touch mousedown delay classification.
+  assert.equal(isDelayedDirectTouchMouseDown(0), false);
+  assert.equal(isDelayedDirectTouchMouseDown(2), false);
+  assert.equal(isDelayedDirectTouchMouseDown(9), false);
+  assert.equal(isDelayedDirectTouchMouseDown(10), true);
+  assert.equal(isDelayedDirectTouchMouseDown(57), true);
+  assert.equal(isDelayedDirectTouchMouseDown(127), true);
 });

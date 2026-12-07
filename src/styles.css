@@ -15914,6 +15914,7 @@ body.resizing-column * {
   flex-direction: column;
   gap: 14px;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   padding: 14px 12px;
   border-right: 1px solid var(--border-subtle);
@@ -15962,15 +15963,17 @@ body.resizing-column * {
 }
 
 .triage-detail {
-  display: grid;
-  grid-template-rows: minmax(0, 1fr) auto;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   min-height: 0;
   background: var(--surface-floating);
 }
 
 .triage-detail-scroll {
+  flex: 1 1 0;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   padding: 20px 24px 16px;
 }
@@ -16010,6 +16013,7 @@ body.resizing-column * {
 .triage-accordion-wrap {
   display: grid;
   gap: 10px;
+  overflow-x: hidden;
 }
 
 .triage-accordion {
@@ -16022,9 +16026,158 @@ body.resizing-column * {
   color: var(--ink-muted);
 }
 
+@keyframes triage-card-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.triage-card-stage {
+  position: relative;
+  border-radius: 18px;
+}
+
+.triage-card-stage.has-deck {
+  margin-bottom: 10px;
+}
+
+.triage-card-stage.has-deck::after {
+  content: "";
+  position: absolute;
+  inset: 10px 12px -8px;
+  z-index: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  background: var(--surface-recessed);
+  pointer-events: none;
+  transform-origin: center bottom;
+  transform: scale(calc(0.985 + var(--swipe-progress, 0) * 0.015));
+  transition: transform 160ms ease;
+}
+
+.triage-card-stage[data-swiping="true"]::after {
+  transition: opacity 120ms ease;
+}
+
+.triage-card-stage[data-swipe-dir]::after {
+  opacity: 0.45;
+}
+
+.triage-card-stage.is-swipe-entering .triage-card {
+  animation: triage-card-enter 170ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+
+.triage-card-stage[data-swiping="true"] .triage-card,
+.triage-card-stage[data-swipe-dir] .triage-card {
+  animation: none;
+}
+
+.triage-rail-row-stage {
+  position: relative;
+  border-radius: 12px;
+}
+
+.triage-swipe-underlay {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 18px;
+  border: 1px solid transparent;
+  border-radius: 18px;
+  background: var(--surface-recessed);
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 140ms ease, background 140ms ease, border-color 140ms ease;
+}
+
+.triage-swipe-underlay.is-rail {
+  padding: 0 12px;
+  border-radius: 12px;
+}
+
+[data-swipe-dir] > .triage-swipe-underlay {
+  visibility: visible;
+  opacity: clamp(0.28, var(--swipe-progress, 0), 1);
+}
+
+[data-swiping="true"] > .triage-swipe-underlay {
+  transition: none;
+}
+
+[data-swipe-action="done"] > .triage-swipe-underlay {
+  border-color: var(--status-success-border);
+  background: linear-gradient(var(--status-success-soft), var(--status-success-soft)), var(--surface-floating);
+  color: var(--status-success);
+}
+
+[data-swipe-action="defer"] > .triage-swipe-underlay {
+  border-color: var(--status-warning-border);
+  background: linear-gradient(var(--status-warning-soft), var(--status-warning-soft)), var(--surface-floating);
+  color: var(--status-warning);
+}
+
+[data-swipe-action="prev"] > .triage-swipe-underlay {
+  border-color: var(--accent-soft-border);
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--surface-floating);
+  color: var(--accent-soft-ink);
+}
+
+.triage-swipe-tray {
+  display: inline-flex;
+  align-items: center;
+  opacity: 0;
+  transform: scale(0.92);
+  transition: opacity 120ms ease, transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+[data-swipe-dir="right"] > .triage-swipe-underlay .triage-swipe-tray.is-right,
+[data-swipe-dir="left"] > .triage-swipe-underlay .triage-swipe-tray.is-left {
+  opacity: clamp(0.35, var(--swipe-progress, 0), 1);
+  transform: scale(calc(0.92 + var(--swipe-progress, 0) * 0.08));
+}
+
+[data-swipe-armed="right"] > .triage-swipe-underlay .triage-swipe-tray.is-right,
+[data-swipe-armed="left"] > .triage-swipe-underlay .triage-swipe-tray.is-left {
+  opacity: 1;
+  transform: scale(1.06);
+}
+
+.triage-swipe-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 13px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  background: var(--surface-floating);
+  font-size: var(--type-size-meta);
+  font-weight: var(--type-weight-bold);
+  white-space: nowrap;
+}
+
+.triage-swipe-underlay.is-rail .triage-swipe-pill {
+  gap: 5px;
+  padding: 4px 10px;
+  font-size: var(--type-size-caption);
+}
+
+[data-swipe-armed] > .triage-swipe-underlay .triage-swipe-pill {
+  background: var(--surface-panel-strong);
+  box-shadow: var(--state-selected-shadow);
+}
+
 .triage-card {
   position: relative;
-  z-index: 1;
+  z-index: 2;
   display: grid;
   gap: 14px;
   padding: 18px 20px;
@@ -16034,6 +16187,16 @@ body.resizing-column * {
   background: var(--surface-floating);
   box-shadow: var(--state-selected-shadow);
   will-change: transform;
+}
+
+.triage-card.is-swipeable {
+  touch-action: pan-y;
+}
+
+[data-swiping="true"] > .triage-card,
+[data-swiping="true"] > .triage-queue-row {
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .triage-card.is-decision {
@@ -16222,6 +16385,54 @@ body.resizing-column * {
   color: var(--status-success);
 }
 
+.triage-undo-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 18px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-recessed);
+  font-size: var(--type-size-meta);
+}
+
+.triage-undo-bar.is-inline {
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  padding: 6px 8px 6px 14px;
+}
+
+.triage-undo-bar.is-mobile {
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 8px 10px 8px 14px;
+}
+
+.triage-undo-label {
+  color: var(--ink-secondary);
+  font-weight: var(--type-weight-medium);
+}
+
+.triage-undo-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--accent-soft-border);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+  font-size: var(--type-size-caption);
+  font-weight: var(--type-weight-semibold);
+}
+
+.triage-undo-btn:hover:not(:disabled) {
+  border-color: var(--accent-soft-hover-border);
+  background: var(--accent-soft-hover);
+  color: var(--accent-soft-hover-ink);
+}
+
 .triage-shortcuts-hint {
   display: flex;
   flex-wrap: wrap;
@@ -16240,7 +16451,35 @@ body.resizing-column * {
   gap: 4px;
 }
 
+.triage-touch-hint-chip {
+  padding: 2px 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--surface-recessed);
+  color: var(--ink-secondary);
+  font-weight: var(--type-weight-semibold);
+}
+
+.triage-touch-hint-chip.is-success {
+  border-color: var(--status-success-border);
+  background: var(--status-success-soft);
+  color: var(--status-success);
+}
+
+.triage-touch-hint-muted {
+  color: var(--ink-muted);
+}
+
+.needs-you-body[data-input-mode="touch"] .triage-primary-action,
+.needs-you-body[data-input-mode="touch"] .triage-secondary-action,
+.needs-you-body[data-input-mode="touch"] .triage-defer-btn,
+.needs-you-body[data-input-mode="touch"] .triage-undo-btn {
+  min-height: 42px;
+}
+
 .triage-queue-row {
+  position: relative;
+  z-index: 2;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
@@ -16249,6 +16488,23 @@ body.resizing-column * {
   border: 1px solid var(--border-subtle);
   border-radius: 12px;
   background: var(--surface-elevated);
+  will-change: transform;
+}
+
+.triage-queue-row.is-swipeable {
+  touch-action: pan-y;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .triage-card-stage.is-swipe-entering .triage-card {
+    animation: none;
+  }
+
+  .triage-card-stage.has-deck::after,
+  .triage-swipe-underlay,
+  .triage-swipe-tray {
+    transition: none;
+  }
 }
 
 .triage-queue-row.is-active {
@@ -16934,10 +17190,15 @@ body.resizing-column * {
     padding: 0 11px;
   }
 
+  .triage-card-stage,
+  .triage-swipe-underlay,
+  .triage-card {
+    border-radius: 16px;
+  }
+
   .triage-card {
     gap: 12px;
     padding: 14px;
-    border-radius: 16px;
   }
 
   .triage-card-meta {
