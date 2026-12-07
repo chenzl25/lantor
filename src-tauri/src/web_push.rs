@@ -617,6 +617,14 @@ async fn load_unannounced_items(pool: &SqlitePool, badge: i64) -> CommandResult<
 /// Forget items that left the needs-you state, so a task that goes back to
 /// review later is announced again.
 async fn forget_resolved_items(pool: &SqlitePool) -> CommandResult<()> {
+    let has_announced: bool =
+        sqlx::query_scalar("select exists(select 1 from push_announced_items)")
+            .fetch_one(pool)
+            .await
+            .map_err(to_string)?;
+    if !has_announced {
+        return Ok(());
+    }
     sqlx::query(
         r#"
         delete from push_announced_items
@@ -631,6 +639,13 @@ async fn forget_resolved_items(pool: &SqlitePool) -> CommandResult<()> {
     .await
     .map_err(to_string)?;
     Ok(())
+}
+
+pub(crate) async fn has_push_subscriptions(pool: &SqlitePool) -> CommandResult<bool> {
+    sqlx::query_scalar("select exists(select 1 from push_subscriptions)")
+        .fetch_one(pool)
+        .await
+        .map_err(to_string)
 }
 
 /// Announce each new needs-you item once. Returns the items that were fresh
@@ -671,8 +686,14 @@ pub(crate) async fn announce_new_items(
 pub(crate) fn spawn_push_worker(pool: SqlitePool) {
     tauri::async_runtime::spawn(async move {
         loop {
-            if let Err(err) = announce_new_items(&pool, Utc::now()).await {
-                eprintln!("Lantor push worker failed: {err}");
+            match has_push_subscriptions(&pool).await {
+                Ok(true) => {
+                    if let Err(err) = announce_new_items(&pool, Utc::now()).await {
+                        eprintln!("Lantor push worker failed: {err}");
+                    }
+                }
+                Ok(false) => {}
+                Err(err) => eprintln!("Lantor push worker failed: {err}"),
             }
             sleep(SCAN_INTERVAL).await;
         }

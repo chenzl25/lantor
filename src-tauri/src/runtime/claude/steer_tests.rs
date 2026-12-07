@@ -89,6 +89,7 @@ impl Fixture {
                     usage: RunUsage::default(),
                 }),
                 session_id: Some("test-claude-session".to_owned()),
+                persisted_session: None,
                 context_tokens: 0,
                 last_surface: None,
                 injected_memory_context: None,

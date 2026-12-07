@@ -2,7 +2,11 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
     process::{Command as StdCommand, Stdio},
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
 };
+
+use tokio::process::Command as TokioCommand;
 
 use crate::{
     app::{to_string, CommandResult},
@@ -10,6 +14,18 @@ use crate::{
 };
 
 const LAUNCH_AGENT_LABEL: &str = "local.lantor.supervisor";
+const LAUNCH_AGENT_STATUS_TTL: Duration = Duration::from_secs(10);
+
+fn status_cache() -> &'static Mutex<Option<(Instant, LaunchAgentStatus)>> {
+    static CACHE: OnceLock<Mutex<Option<(Instant, LaunchAgentStatus)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn invalidate_status_cache() {
+    *status_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
 
 pub(crate) fn spawn_supervisor_process(database_url: &str) {
     let Ok(exe) = env::current_exe() else {
@@ -45,12 +61,57 @@ pub(crate) fn load_launch_agent_status() -> CommandResult<LaunchAgentStatus> {
         })
         .unwrap_or(false);
 
-    Ok(LaunchAgentStatus {
+    let status = LaunchAgentStatus {
         label: LAUNCH_AGENT_LABEL.to_owned(),
         plist_path: plist_path.to_string_lossy().to_string(),
         installed,
         loaded,
-    })
+    };
+    *status_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((Instant::now(), status.clone()));
+    Ok(status)
+}
+
+/// Non-blocking, short-TTL cached launchd status lookup so `bootstrap` and
+/// `load_ui_state` do not spawn blocking `id`/`launchctl` subprocesses on
+/// Tokio worker threads.
+pub(crate) async fn load_launch_agent_status_cached() -> CommandResult<LaunchAgentStatus> {
+    {
+        let cache = status_cache()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((cached_at, status)) = cache.as_ref() {
+            if cached_at.elapsed() < LAUNCH_AGENT_STATUS_TTL {
+                return Ok(status.clone());
+            }
+        }
+    }
+    let plist_path = launch_agent_plist_path()?;
+    let installed = plist_path.exists();
+    let loaded = match launch_agent_domain_async().await {
+        Ok(domain) => TokioCommand::new("launchctl")
+            .arg("print")
+            .arg(launch_agent_service_target(&domain))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await
+            .map(|status| status.success())
+            .unwrap_or(false),
+        Err(_) => false,
+    };
+    let status = LaunchAgentStatus {
+        label: LAUNCH_AGENT_LABEL.to_owned(),
+        plist_path: plist_path.to_string_lossy().to_string(),
+        installed,
+        loaded,
+    };
+    *status_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((Instant::now(), status.clone()));
+    Ok(status)
 }
 
 pub(crate) fn install_supervisor_service(database_url: &str) -> CommandResult<LaunchAgentStatus> {
@@ -73,6 +134,7 @@ pub(crate) fn install_supervisor_service(database_url: &str) -> CommandResult<La
     run_launchctl(&["bootstrap", &domain, &plist_path.to_string_lossy()])?;
     run_launchctl(&["kickstart", "-k", &service])?;
 
+    invalidate_status_cache();
     load_launch_agent_status()
 }
 
@@ -86,6 +148,7 @@ pub(crate) fn uninstall_supervisor_service() -> CommandResult<LaunchAgentStatus>
 
     remove_plist_if_exists(&launch_agent_plist_path()?)?;
 
+    invalidate_status_cache();
     load_launch_agent_status()
 }
 
@@ -110,7 +173,15 @@ fn launch_agent_plist_path_for_label(label: &str) -> CommandResult<PathBuf> {
         .join(format!("{label}.plist")))
 }
 
+fn cached_domain_slot() -> &'static OnceLock<String> {
+    static DOMAIN: OnceLock<String> = OnceLock::new();
+    &DOMAIN
+}
+
 fn launch_agent_domain() -> CommandResult<String> {
+    if let Some(domain) = cached_domain_slot().get() {
+        return Ok(domain.clone());
+    }
     let output = StdCommand::new("id")
         .arg("-u")
         .output()
@@ -122,7 +193,31 @@ fn launch_agent_domain() -> CommandResult<String> {
     if uid.is_empty() {
         return Err("failed to resolve current uid".to_owned());
     }
-    Ok(format!("gui/{uid}"))
+    let domain = format!("gui/{uid}");
+    let _ = cached_domain_slot().set(domain.clone());
+    Ok(domain)
+}
+
+async fn launch_agent_domain_async() -> CommandResult<String> {
+    if let Some(domain) = cached_domain_slot().get() {
+        return Ok(domain.clone());
+    }
+    let output = TokioCommand::new("id")
+        .arg("-u")
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .map_err(to_string)?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    let uid = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if uid.is_empty() {
+        return Err("failed to resolve current uid".to_owned());
+    }
+    let domain = format!("gui/{uid}");
+    let _ = cached_domain_slot().set(domain.clone());
+    Ok(domain)
 }
 
 fn launch_agent_service_target(domain: &str) -> String {

@@ -136,6 +136,10 @@ pub(crate) struct WarmClaudeState {
     alive: bool,
     active: Option<ClaudeActiveTurn>,
     session_id: Option<String>,
+    /// Last `(provider_thread_id, status)` written to `runtime_sessions`, so
+    /// every streaming delta carrying the same `session_id` does not commit a
+    /// redundant SQLite write transaction.
+    persisted_session: Option<(String, &'static str)>,
     /// Context size of the latest main-conversation request, persisted at turn
     /// end so a respawn can report the size of the session it resumes.
     context_tokens: i64,
@@ -455,6 +459,7 @@ async fn spawn_warm_claude_runtime(
             alive: true,
             active: None,
             session_id: session_id.clone(),
+            persisted_session: None,
             context_tokens,
             last_surface,
             injected_memory_context,
@@ -471,6 +476,7 @@ async fn spawn_warm_claude_runtime(
             .unwrap_or_else(|| "warming".to_owned())
     });
     upsert_runtime_thread_id(pool, agent_id, "claude", &provider_thread_id, "idle").await?;
+    runtime.state.lock().await.persisted_session = Some((provider_thread_id, "idle"));
     store_claude_context_tokens(pool, agent_id, context_tokens).await?;
     record_agent_activity(
         pool,
@@ -1017,17 +1023,29 @@ async fn apply_claude_warm_stdout_line(
     }
 
     if let Some(session_id) = claude_session_id(&value) {
-        {
-            let mut state = runtime.state.lock().await;
-            state.session_id = Some(session_id.to_owned());
-            state.last_activity = Instant::now();
-        }
         let status = if active_run_id.is_some() {
             "running"
         } else {
             "idle"
         };
-        let _ = upsert_runtime_thread_id(pool, agent_id, "claude", session_id, status).await;
+        let should_persist = {
+            let mut state = runtime.state.lock().await;
+            state.session_id = Some(session_id.to_owned());
+            state.last_activity = Instant::now();
+            !state
+                .persisted_session
+                .as_ref()
+                .is_some_and(|(persisted_id, persisted_status)| {
+                    persisted_id == session_id && *persisted_status == status
+                })
+        };
+        if should_persist
+            && upsert_runtime_thread_id(pool, agent_id, "claude", session_id, status)
+                .await
+                .is_ok()
+        {
+            runtime.state.lock().await.persisted_session = Some((session_id.to_owned(), status));
+        }
     }
 
     if let Some(context_tokens) = claude_context_tokens(&value) {
@@ -1252,6 +1270,7 @@ mod tests {
                     usage: RunUsage::default(),
                 }),
                 session_id: Some("test-claude-session".to_owned()),
+                persisted_session: None,
                 context_tokens: 0,
                 last_surface: None,
                 injected_memory_context: None,

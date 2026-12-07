@@ -80,41 +80,79 @@ async fn load_agent_work_items_with_context(
     include_context: bool,
     agent_id: Option<Uuid>,
 ) -> CommandResult<Vec<AgentWorkItem>> {
-    let rows = sqlx::query(
-        r#"
-        select
-            w.id,
-            w.agent_id,
-            a.handle as agent_handle,
-            w.channel_id,
-            c.name as channel_name,
-            w.thread_root_id,
-            w.source_message_id,
-            w.inbox_item_id,
-            w.task_id,
-            t.number as task_number,
-            w.source_kind,
-            w.title,
-            case when $1 then w.context else '' end as context,
-            w.status,
-            w.run_id,
-            w.created_at,
-            w.updated_at,
-            w.completed_at
-        from agent_work_items w
-        join agents a on a.id = w.agent_id
-        left join channels c on c.id = w.channel_id
-        left join tasks t on t.id = w.task_id
-        where ($2 is null or w.agent_id = $2)
-        order by w.created_at desc
-        limit 80
-        "#,
-    )
-    .bind(include_context)
-    .bind(agent_id)
-    .fetch_all(pool)
-    .await
-    .map_err(to_string)?;
+    // Separate SQL branches so SQLite uses `agent_work_items_agent_created_idx`
+    // for per-agent queries instead of scanning `created_at desc` with OR-NULL.
+    let rows = if let Some(agent_id) = agent_id {
+        sqlx::query(
+            r#"
+            select
+                w.id,
+                w.agent_id,
+                a.handle as agent_handle,
+                w.channel_id,
+                c.name as channel_name,
+                w.thread_root_id,
+                w.source_message_id,
+                w.inbox_item_id,
+                w.task_id,
+                t.number as task_number,
+                w.source_kind,
+                w.title,
+                case when $1 then w.context else '' end as context,
+                w.status,
+                w.run_id,
+                w.created_at,
+                w.updated_at,
+                w.completed_at
+            from agent_work_items w
+            join agents a on a.id = w.agent_id
+            left join channels c on c.id = w.channel_id
+            left join tasks t on t.id = w.task_id
+            where w.agent_id = $2
+            order by w.created_at desc
+            limit 80
+            "#,
+        )
+        .bind(include_context)
+        .bind(agent_id)
+        .fetch_all(pool)
+        .await
+        .map_err(to_string)?
+    } else {
+        sqlx::query(
+            r#"
+            select
+                w.id,
+                w.agent_id,
+                a.handle as agent_handle,
+                w.channel_id,
+                c.name as channel_name,
+                w.thread_root_id,
+                w.source_message_id,
+                w.inbox_item_id,
+                w.task_id,
+                t.number as task_number,
+                w.source_kind,
+                w.title,
+                case when $1 then w.context else '' end as context,
+                w.status,
+                w.run_id,
+                w.created_at,
+                w.updated_at,
+                w.completed_at
+            from agent_work_items w
+            join agents a on a.id = w.agent_id
+            left join channels c on c.id = w.channel_id
+            left join tasks t on t.id = w.task_id
+            order by w.created_at desc
+            limit 80
+            "#,
+        )
+        .bind(include_context)
+        .fetch_all(pool)
+        .await
+        .map_err(to_string)?
+    };
 
     Ok(rows
         .into_iter()

@@ -1098,6 +1098,7 @@ function App() {
   const backendSubscriptionRef = useRef<EventSubscription | null>(null);
   const uiStateScopesRef = useRef(new Set<UiStateScope>());
   const uiStateThreadActivitiesChannelRef = useRef<string | null | undefined>(undefined);
+  const uiStateInvalidateAgentDetailsRef = useRef(false);
   const uiStateLoadingScopesRef = useRef(new Set<UiStateScope>());
   const uiStateVersionsRef = useRef(new Map<UiStateScope, number>());
   const uiStatePromiseRef = useRef<Promise<void> | null>(null);
@@ -1473,6 +1474,9 @@ function App() {
       uiStateScopesRef.current.add(scope);
       uiStateVersionsRef.current.set(scope, (uiStateVersionsRef.current.get(scope) ?? 0) + 1);
     }
+    if (scopes.includes("agents") && options?.invalidateAgentDetails) {
+      uiStateInvalidateAgentDetailsRef.current = true;
+    }
     if (scopes.includes("thread_activities")) {
       const requestedChannel = options?.threadActivitiesChannelId ?? null;
       const pendingChannel = uiStateThreadActivitiesChannelRef.current;
@@ -1499,6 +1503,12 @@ function App() {
         if (scopes.includes("thread_activities")) {
           uiStateThreadActivitiesChannelRef.current = undefined;
         }
+        const invalidateAgentDetails = scopes.includes("agents")
+          ? uiStateInvalidateAgentDetailsRef.current
+          : false;
+        if (scopes.includes("agents")) {
+          uiStateInvalidateAgentDetailsRef.current = false;
+        }
         const versions = new Map(uiStateVersionsRef.current);
         uiStateLoadingScopesRef.current = new Set(scopes);
         let patch;
@@ -1511,6 +1521,9 @@ function App() {
           failed = true;
           // Retain failed invalidations for the next foreground/periodic retry.
           for (const scope of scopes) uiStateScopesRef.current.add(scope);
+          if (scopes.includes("agents") && invalidateAgentDetails) {
+            uiStateInvalidateAgentDetailsRef.current = true;
+          }
           if (scopes.includes("thread_activities")) {
             uiStateThreadActivitiesChannelRef.current = null;
           }
@@ -1527,7 +1540,12 @@ function App() {
           removedChannelIds: new Set(optimisticRemovedChannelsRef.current),
           savedToggles: new Map(pendingSavedToggleOverridesRef.current),
         };
-        const patchOptions = threadActivitiesChannelId ? { threadActivitiesChannelId } : undefined;
+        const patchOptions = (threadActivitiesChannelId || invalidateAgentDetails)
+          ? {
+            ...(threadActivitiesChannelId ? { threadActivitiesChannelId } : {}),
+            ...(invalidateAgentDetails ? { invalidateAgentDetails: true } : {}),
+          }
+          : undefined;
         setData((current) => current ? applyUiStatePatch(current, patch, optimistic, patchOptions) : current);
         if (patch.channels) {
           const channels = patch.channels;
@@ -1589,14 +1607,26 @@ function App() {
       setData((current) => {
         if (!current) return current;
         const liveAgent = current.agents.find((agent) => agent.id === agentId);
-        // A live subscription update can replace a compact profile during this
-        // request. Preserve it and let the versioned collection reader fill details.
-        if (liveAgent?.details_loaded === false && liveAgent !== baselineAgents.get(agentId)) {
-          requestUiState(["agents"]);
-        }
+        // A live subscription/status update can replace a compact profile while
+        // `load_agent_detail` is in flight. Merge detail-only fields onto the
+        // newer live agent instead of triggering another collection fetch.
+        const mergedAgents = liveAgent && liveAgent !== baselineAgents.get(agentId)
+          ? current.agents.map((agent) => agent.id === agentId
+            ? {
+              ...agent,
+              launch_command: detail.agent.launch_command,
+              environment_variables: detail.agent.environment_variables,
+              workspace_exists: detail.agent.workspace_exists,
+              workspace_memory_path: detail.agent.workspace_memory_path,
+              workspace_memory_exists: detail.agent.workspace_memory_exists,
+              workspace_entries: detail.agent.workspace_entries,
+              details_loaded: true,
+            }
+            : agent)
+          : mergeHydratedRows(current.agents, [detail.agent], baselineAgents);
         return {
           ...current,
-          agents: mergeHydratedRows(current.agents, [detail.agent], baselineAgents),
+          agents: mergedAgents,
           agent_activities: mergeHydratedRows(current.agent_activities, detail.agent_activities, baselineActivities),
           agent_work_items: mergeHydratedRows(current.agent_work_items, detail.agent_work_items, baselineWork),
         };
@@ -2295,7 +2325,12 @@ function App() {
             notifyGithubInboxDetailsUpdated();
           }
           const scopes = scopesForRefresh(event.reason);
-          if (scopes) requestUiState(scopes);
+          if (scopes) {
+            requestUiState(
+              scopes,
+              event.reason === "agent_updated" ? { invalidateAgentDetails: true } : undefined,
+            );
+          }
           else requestRefresh(`Failed to recover ${APP_DISPLAY_NAME} state (${event.reason ?? "unknown event"})`);
           continue;
         }

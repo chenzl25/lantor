@@ -135,6 +135,7 @@ pub(super) async fn restart_after_missing_session(
         let mut state = runtime.state.lock().await;
         state.alive = false;
         state.session_id = None;
+        state.persisted_session = None;
         state.active.take()
     };
     sqlx::query(
