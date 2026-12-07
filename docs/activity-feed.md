@@ -32,11 +32,14 @@ product-level audit trail.
   into a single view without mode switching—a desktop Master-Detail split (left
   grouped queue rail with category filters and quick `Done`, right focused item
   card with inline 3-second context slices from recent thread replies) and a
-  mobile Focus Accordion (first item expanded in place with horizontal swipe to
-  defer, remaining items collapsed below for one-tap expansion). Supports full
-  keyboard triage (`J`/`K` or arrows navigate, `1`–`6` pick option, `Enter`
-  send, `N` note, `D` mark task done, `O` open thread, `S` defer to back), and
-  `Mod+J` opens or closes it from anywhere.
+  mobile Focus Accordion (first item expanded in place, remaining items
+  collapsed below for one-tap expansion). Supports full keyboard triage
+  (`J`/`K` or arrows navigate, `1`–`6` pick option, `Enter` send, `N` note, `D`
+  mark task done, `O` open thread, `S` defer to back), direct touch/pen swipe
+  gestures on both desktop and mobile (swipe task cards or desktop rail rows
+  right to approve & mark done, swipe left to defer with a 1-tap Undo bar, and
+  swipe decision cards right to step back while leaving mouse clicks and text
+  selection untouched), and `Mod+J` opens or closes it from anywhere.
 - **Live Fleet header indicator** (`src/components/FleetIsland.tsx`,
   `src/fleet-status.ts`): aggregates live running, queued, and errored agents
   across every channel into a docked in-flow header pill—inside the channel
