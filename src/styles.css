@@ -15471,15 +15471,43 @@ body.resizing-column * {
 
 .github-inbox-author {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
+  gap: 4px 5px;
   min-width: 0;
+  max-width: 100%;
   color: var(--ink-secondary);
 }
 
 .github-inbox-author-login {
   font-weight: var(--type-weight-medium);
   white-space: nowrap;
+}
+
+.github-inbox-author-org {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 180px;
+  padding: 0 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-recessed);
+  color: var(--ink-secondary);
+  font-size: var(--type-size-caption);
+  font-weight: var(--type-weight-medium);
+  line-height: 17px;
+  white-space: nowrap;
+}
+
+.github-inbox-author-org svg {
+  flex: 0 0 auto;
+  color: var(--ink-muted);
+}
+
+.github-inbox-author-org-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .github-inbox-avatar {
@@ -15789,6 +15817,10 @@ body.resizing-column * {
 
   .github-inbox-row h3 {
     -webkit-line-clamp: 3;
+  }
+
+  .github-inbox-author-org {
+    max-width: 140px;
   }
 
   .github-inbox-done {

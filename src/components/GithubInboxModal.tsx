@@ -124,11 +124,17 @@ export function GithubInboxModal({
     if (item.unread) void mark(item, "read");
   }
 
-  function startReview(item: GithubInboxItem, authorLogin?: string | null) {
+  function startReview(item: GithubInboxItem, authorLogin?: string | null, authorOrg?: string | null) {
     if (!item.channel_id || item.number === null) return;
     setReview({
       channelId: item.channel_id,
-      target: { repository: item.repository, number: item.number, title: item.title, authorLogin: authorLogin ?? null },
+      target: {
+        repository: item.repository,
+        number: item.number,
+        title: item.title,
+        authorLogin: authorLogin ?? null,
+        authorOrg: authorOrg ?? null,
+      },
     });
   }
 

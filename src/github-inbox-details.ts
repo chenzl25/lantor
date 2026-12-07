@@ -46,6 +46,7 @@ const RESUME_DETAIL_LIMIT = 120;
 
 const lookups = new Map<string, LookupEntry>();
 const listeners = new Set<() => void>();
+let detailsVersion = 0;
 let queued = new Map<string, QueuedLookup>();
 const revalidatingItems = new Map<string, { item: QueuedLookup; fallbacks: number }>();
 let queueSequence = 0;
@@ -98,7 +99,12 @@ export function subscribeGithubInboxDetails(listener: () => void) {
 }
 
 function emitChange() {
+  detailsVersion += 1;
   listeners.forEach((listener) => listener());
+}
+
+export function getGithubInboxDetailsVersion(): number {
+  return detailsVersion;
 }
 
 export function getGithubInboxDetail(key: string): GithubInboxDetail | null {
@@ -130,6 +136,19 @@ function actorsEqual(left: readonly GithubActorSummary[], right: readonly Github
   return true;
 }
 
+function stringArraysEqual(
+  left: readonly string[] | undefined,
+  right: readonly string[] | undefined,
+) {
+  const a = left ?? [];
+  const b = right ?? [];
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 function detailsEqual(left: GithubInboxDetail | null, right: GithubInboxDetail | null) {
   if (left === right) return true;
   if (!left || !right) return false;
@@ -139,6 +158,9 @@ function detailsEqual(left: GithubInboxDetail | null, right: GithubInboxDetail |
     || left.author_login !== right.author_login
     || left.author_avatar_url !== right.author_avatar_url
     || left.author_association !== right.author_association
+    || (left.author_org ?? "") !== (right.author_org ?? "")
+    || (left.author_org_source ?? "") !== (right.author_org_source ?? "")
+    || !stringArraysEqual(left.author_orgs, right.author_orgs)
     || left.author_pr_count !== right.author_pr_count
     || left.author_merged_pr_count !== right.author_merged_pr_count
     || left.review_decision !== right.review_decision
@@ -574,6 +596,43 @@ const ASSOCIATION_LABELS: Record<string, string> = {
   FIRST_TIMER: "First-time contributor",
 };
 
+const ORG_SOURCE_LABELS: Record<string, string> = {
+  company: "GitHub profile company",
+  commit_email: "PR commit email domain",
+  profile_email: "GitHub profile email domain",
+  fork_org: "PR source organization fork",
+  public_org: "Public GitHub organization",
+};
+
+export type GithubAuthorOrgBadge = {
+  label: string;
+  title: string;
+};
+
+export function githubAuthorOrgBadge(detail: GithubInboxDetail): GithubAuthorOrgBadge | null {
+  const org = detail.author_org?.trim();
+  if (!org) return null;
+  const parts = [org];
+  const sourceLabel = detail.author_org_source ? ORG_SOURCE_LABELS[detail.author_org_source] : undefined;
+  if (sourceLabel) parts.push(sourceLabel);
+  const publicOrgs = (detail.author_orgs ?? []).filter((entry) => entry.trim().length > 0);
+  if (publicOrgs.length > 0) {
+    parts.push(`GitHub orgs: ${publicOrgs.join(", ")}`);
+  }
+  return {
+    label: org,
+    title: parts.join(" · "),
+  };
+}
+
+export function githubAuthorOrgSearchTerms(detail: GithubInboxDetail | null): string[] {
+  if (!detail) return [];
+  const terms: string[] = [];
+  if (detail.author_org?.trim()) terms.push(detail.author_org.trim());
+  if (detail.author_orgs?.length) terms.push(...detail.author_orgs);
+  return terms;
+}
+
 export type GithubAuthorPrBadge = {
   label: string;
   title: string;
@@ -705,6 +764,7 @@ export function resetGithubInboxDetailsForTest() {
   queued.clear();
   revalidatingItems.clear();
   listeners.clear();
+  detailsVersion = 0;
   queueSequence = 0;
   inFlightBatches = 0;
   lookupErrorShown = false;

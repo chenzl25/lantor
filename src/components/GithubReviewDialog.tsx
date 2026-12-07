@@ -11,6 +11,7 @@ export type GithubReviewTarget = {
   number: number;
   title: string;
   authorLogin: string | null;
+  authorOrg?: string | null;
 };
 
 type GithubReviewDialogProps = {
@@ -78,7 +79,12 @@ export function GithubReviewDialog({ target, agents, onStart, onClose }: GithubR
             <GitPullRequest size={20} />
             <div>
               <strong>{target.title}</strong>
-              {target.authorLogin && <span>by @{target.authorLogin}</span>}
+              {target.authorLogin && (
+                <span>
+                  by @{target.authorLogin}
+                  {target.authorOrg ? ` · ${target.authorOrg}` : ""}
+                </span>
+              )}
             </div>
           </div>
           <div className="modal-field github-agent-assignment">

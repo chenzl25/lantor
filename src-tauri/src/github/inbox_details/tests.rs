@@ -16,7 +16,13 @@ const DETAIL_BATCH_FIXTURE: &str = r#"{
             "updatedAt": "2026-12-04T10:00:00Z",
             "authorAssociation": "CONTRIBUTOR",
             "reviewDecision": "APPROVED",
-            "author": {"login": "alice", "avatarUrl": "https://avatars.githubusercontent.com/u/1?s=64"},
+            "author": {
+                "login": "alice",
+                "avatarUrl": "https://avatars.githubusercontent.com/u/1?s=64",
+                "company": "@Acme Corp",
+                "email": "alice@gmail.com",
+                "organizations": {"nodes": [{"login": "org"}, {"login": "acme-hq"}]}
+            },
             "latestOpinionatedReviews": {"nodes": [
                 {"state": "APPROVED", "submittedAt": "2026-12-04T09:30:00Z", "author": {"login": "bob", "avatarUrl": "https://avatars.githubusercontent.com/u/2?s=64"}},
                 {"state": "APPROVED", "submittedAt": "2026-12-04T09:45:00Z", "author": {"login": "carol", "avatarUrl": "https://avatars.githubusercontent.com/u/3?s=64"}}
@@ -117,6 +123,9 @@ async fn lookup_fetches_details_and_author_pr_counts_with_caching() {
     let pr = lookup.items.iter().find(|item| item.number == 101).unwrap();
     assert_eq!(pr.kind, "pull");
     assert_eq!(pr.author_login, "alice");
+    assert_eq!(pr.author_org, "Acme Corp");
+    assert_eq!(pr.author_org_source, "company");
+    assert_eq!(pr.author_orgs, vec!["org", "acme-hq"]);
     assert_eq!(pr.author_pr_count, Some(14));
     assert_eq!(pr.author_merged_pr_count, Some(11));
     assert_eq!(pr.review_decision, "APPROVED");
@@ -159,6 +168,9 @@ async fn lookup_fetches_details_and_author_pr_counts_with_caching() {
     assert!(calls.lock().unwrap().is_empty());
     assert_eq!(cached.items.len(), 2);
     assert_eq!(cached.items[0].author_pr_count, Some(14));
+    assert_eq!(cached.items[0].author_org, "Acme Corp");
+    assert_eq!(cached.items[0].author_org_source, "company");
+    assert_eq!(cached.items[0].author_orgs, vec!["org", "acme-hq"]);
 
     // Newer notification updated_at invalidates the PR even within 10 minutes,
     // while author PR counts stay cached for 24 hours (only 1 detail query).
@@ -171,7 +183,13 @@ async fn lookup_fetches_details_and_author_pr_counts_with_caching() {
             "updatedAt": "2026-12-04T10:11:00Z",
             "authorAssociation": "CONTRIBUTOR",
             "reviewDecision": "CHANGES_REQUESTED",
-            "author": {"login": "alice", "avatarUrl": "https://avatars.githubusercontent.com/u/1?s=64"},
+            "author": {
+                "login": "alice",
+                "avatarUrl": "https://avatars.githubusercontent.com/u/1?s=64",
+                "company": "@Acme Corp",
+                "email": "alice@gmail.com",
+                "organizations": {"nodes": [{"login": "org"}, {"login": "acme-hq"}]}
+            },
             "latestOpinionatedReviews": {"nodes": [
                 {"state": "CHANGES_REQUESTED", "submittedAt": "2026-12-04T10:11:00Z", "author": {"login": "bob", "avatarUrl": "https://avatars.githubusercontent.com/u/2?s=64"}}
             ]},
@@ -396,8 +414,264 @@ async fn load_github_inbox_inlines_cached_details() {
     assert_eq!(inbox.details.len(), 1);
     assert_eq!(inbox.details[0].number, 101);
     assert_eq!(inbox.details[0].author_login, "alice");
+    assert_eq!(inbox.details[0].author_org, "Acme Corp");
+    assert_eq!(inbox.details[0].author_org_source, "company");
     assert_eq!(inbox.details[0].author_pr_count, Some(14));
     assert!(!inbox.details[0].stale);
+
+    drop_test_schema(pool, schema).await;
+}
+
+#[test]
+fn resolves_author_org_across_signals_and_filters_noise() {
+    let payload = r#"{
+        "data": {"repository": {
+            "n1": {
+                "__typename": "PullRequest",
+                "number": 1,
+                "state": "OPEN",
+                "isDraft": false,
+                "updatedAt": "2026-12-07T01:00:00Z",
+                "authorAssociation": "CONTRIBUTOR",
+                "author": {
+                    "login": "alice",
+                    "avatarUrl": "",
+                    "company": "  @Acme   Labs  ",
+                    "email": "alice@other.io",
+                    "organizations": {"nodes": [{"login": "org"}, {"login": "acme-labs"}]}
+                },
+                "headRepositoryOwner": {"__typename": "Organization", "login": "fork-org"},
+                "commits": {"nodes": [{"commit": {"author": {"email": "alice@corp.dev", "user": {"login": "alice"}}}}]}
+            },
+            "n2": {
+                "__typename": "PullRequest",
+                "number": 2,
+                "state": "OPEN",
+                "isDraft": false,
+                "updatedAt": "2026-12-07T01:00:00Z",
+                "authorAssociation": "CONTRIBUTOR",
+                "author": {
+                    "login": "bob",
+                    "avatarUrl": "",
+                    "company": "N/A",
+                    "email": "",
+                    "organizations": {"nodes": [{"login": "hobby-club"}]}
+                },
+                "commits": {"nodes": [
+                    {"commit": {"author": {"email": "reviewer@othercorp.com", "user": {"login": "maintainer"}}}},
+                    {"commit": {"author": {"email": "bob@ie.examplecorp.com", "user": {"login": "bob"}}}}
+                ]}
+            },
+            "n3": {
+                "__typename": "PullRequest",
+                "number": 3,
+                "state": "OPEN",
+                "isDraft": false,
+                "updatedAt": "2026-12-07T01:00:00Z",
+                "authorAssociation": "CONTRIBUTOR",
+                "author": {
+                    "login": "carol",
+                    "avatarUrl": "",
+                    "company": null,
+                    "email": "carol@cs.univ.edu.cn",
+                    "organizations": {"nodes": []}
+                },
+                "commits": {"nodes": [
+                    {"commit": {"author": {"email": "123+carol@users.noreply.github.com", "user": {"login": "carol"}}}}
+                ]}
+            },
+            "n4": {
+                "__typename": "PullRequest",
+                "number": 4,
+                "state": "OPEN",
+                "isDraft": false,
+                "updatedAt": "2026-12-07T01:00:00Z",
+                "authorAssociation": "CONTRIBUTOR",
+                "author": {
+                    "login": "dave",
+                    "avatarUrl": "",
+                    "company": null,
+                    "email": "dave@gmail.com",
+                    "organizations": {"nodes": []}
+                },
+                "headRepositoryOwner": {"__typename": "Organization", "login": "partner-org"},
+                "commits": {"nodes": [
+                    {"commit": {"author": {"email": "dave@outlook.com", "user": {"login": "dave"}}}}
+                ]}
+            },
+            "n5": {
+                "__typename": "PullRequest",
+                "number": 5,
+                "state": "OPEN",
+                "isDraft": false,
+                "updatedAt": "2026-12-07T01:00:00Z",
+                "authorAssociation": "MEMBER",
+                "author": {
+                    "login": "erin",
+                    "avatarUrl": "",
+                    "company": null,
+                    "email": null,
+                    "organizations": {"nodes": [{"login": "org"}, {"login": "cloud-team"}]}
+                },
+                "headRepositoryOwner": {"__typename": "Organization", "login": "org"},
+                "commits": {"nodes": []}
+            },
+            "n6": {
+                "__typename": "PullRequest",
+                "number": 6,
+                "state": "OPEN",
+                "isDraft": false,
+                "updatedAt": "2026-12-07T01:00:00Z",
+                "authorAssociation": "CONTRIBUTOR",
+                "author": {
+                    "login": "frank",
+                    "avatarUrl": "",
+                    "company": null,
+                    "email": "",
+                    "organizations": {"nodes": []}
+                },
+                "commits": {"nodes": [
+                    {"commit": {"author": {"email": "frank@unlinked-work.ai", "user": null}}}
+                ]}
+            },
+            "n7": {
+                "__typename": "PullRequest",
+                "number": 7,
+                "state": "OPEN",
+                "isDraft": false,
+                "updatedAt": "2026-12-07T01:00:00Z",
+                "authorAssociation": "NONE",
+                "author": {
+                    "login": "dependabot[bot]",
+                    "avatarUrl": "",
+                    "company": "GitHub"
+                },
+                "commits": {"nodes": []}
+            }
+        }}
+    }"#;
+
+    let outcomes =
+        parse_detail_batch(payload.as_bytes(), "org/repo", &[1, 2, 3, 4, 5, 6, 7]).unwrap();
+    let detail = |num: i64| -> StoredDetail {
+        match outcomes.iter().find(|(n, _)| *n == num).unwrap() {
+            (_, Outcome::Found(d)) => (**d).clone(),
+            _ => panic!("expected Found for #{num}"),
+        }
+    };
+
+    let d1 = detail(1);
+    assert_eq!(d1.author_org, "Acme Labs");
+    assert_eq!(d1.author_org_source, "company");
+    assert_eq!(d1.author_orgs, vec!["org", "acme-labs"]);
+
+    // Placeholder company falls back to matching author's corporate commit email
+    // (ignoring other committers and normalizing subdomains).
+    let d2 = detail(2);
+    assert_eq!(d2.author_org, "examplecorp.com");
+    assert_eq!(d2.author_org_source, "commit_email");
+    assert_eq!(d2.author_orgs, vec!["hobby-club"]);
+
+    // Noreply commit email falls back to profile email with multi-part TLD preserved.
+    let d3 = detail(3);
+    assert_eq!(d3.author_org, "univ.edu.cn");
+    assert_eq!(d3.author_org_source, "profile_email");
+
+    // Personal email falls back to non-repo organization fork owner.
+    let d4 = detail(4);
+    assert_eq!(d4.author_org, "partner-org");
+    assert_eq!(d4.author_org_source, "fork_org");
+
+    // Same-repo org fork is skipped; public org fallback prefers non-repo org.
+    let d5 = detail(5);
+    assert_eq!(d5.author_org, "cloud-team");
+    assert_eq!(d5.author_org_source, "public_org");
+
+    // Unlinked commit email (user: null) still resolves when no linked author commit exists.
+    let d6 = detail(6);
+    assert_eq!(d6.author_org, "unlinked-work.ai");
+    assert_eq!(d6.author_org_source, "commit_email");
+
+    // Bots are never assigned an author organization.
+    let d7 = detail(7);
+    assert_eq!(d7.author_org, "");
+    assert_eq!(d7.author_org_source, "");
+}
+
+#[tokio::test]
+async fn legacy_v1_cached_merged_pr_revalidates_once_to_backfill_author_org() {
+    let (pool, schema) = test_pool().await.expect("create test database");
+    sqlx::query(
+        r#"
+        insert into github_inbox_detail_cache (
+            repository_key, number, kind, name_with_owner, state, is_draft,
+            author_login, author_avatar_url, author_association,
+            author_org, author_org_source, author_orgs_json, detail_schema_version,
+            review_decision, approvers_json, changes_requested_by_json, reactions_json,
+            comments_count, reviews_count, last_comment_at, last_comment_author,
+            last_activity_kind, last_activity_at, last_activity_author,
+            github_updated_at, fetched_at
+        )
+        values (
+            'org/repo', 101, 'pull', 'org/repo', 'merged', 0,
+            'alice', '', 'CONTRIBUTOR',
+            '', '', '[]', 1,
+            'APPROVED', '[]', '[]', '[]',
+            0, 0, '', '',
+            'merged', '2026-12-04T10:00:00Z', 'bob',
+            '2026-12-04T10:00:00Z', '2026-12-04T10:05:00Z'
+        )
+        "#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Even though the PR is merged, schema_version 1 marks it stale so SWR
+    // serves it immediately and schedules one backfill refresh.
+    let (sync_calls, sync_run) = runner(Vec::new());
+    let mut scheduled = Vec::new();
+    let swr = lookup_swr_with(
+        &pool,
+        vec![key("org/repo", 101, Some("2026-12-04T10:00:00Z"))],
+        at("2026-12-04T10:06:00Z"),
+        &sync_run,
+        |refresh_needed| {
+            scheduled = refresh_needed;
+            true
+        },
+    )
+    .await
+    .unwrap();
+    assert!(sync_calls.lock().unwrap().is_empty());
+    assert!(swr.revalidating);
+    assert_eq!(swr.items.len(), 1);
+    assert!(swr.items[0].stale);
+    assert_eq!(scheduled.len(), 1);
+
+    // After backfill runs, schema_version 2 is persisted and the merged PR stays fresh.
+    let (_, refresh_run) = runner(vec![Ok(DETAIL_BATCH_FIXTURE), Ok(AUTHOR_STATS_FIXTURE)]);
+    let refreshed = lookup_with(
+        &pool,
+        vec![key("org/repo", 101, Some("2026-12-04T10:00:00Z"))],
+        at("2026-12-04T10:06:00Z"),
+        &refresh_run,
+    )
+    .await
+    .unwrap();
+    assert_eq!(refreshed.items[0].author_org, "Acme Corp");
+
+    let (no_calls, no_run) = runner(Vec::new());
+    let after = lookup_with(
+        &pool,
+        vec![key("org/repo", 101, Some("2026-12-04T10:00:00Z"))],
+        at("2026-12-04T10:07:00Z"),
+        &no_run,
+    )
+    .await
+    .unwrap();
+    assert!(no_calls.lock().unwrap().is_empty());
+    assert_eq!(after.items[0].author_org, "Acme Corp");
 
     drop_test_schema(pool, schema).await;
 }

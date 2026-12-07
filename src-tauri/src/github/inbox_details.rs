@@ -37,6 +37,8 @@ const AUTHOR_STATS_BATCH_SIZE: usize = 5;
 /// Cap author search lookups per request to stay well clear of search limits.
 const MAX_AUTHOR_STATS_PER_REQUEST: usize = 20;
 const MISSING_KIND: &str = "missing";
+/// Bump when cached detail rows need a one-time background backfill for new fields.
+const DETAIL_SCHEMA_VERSION: i64 = 2;
 pub(crate) const DETAILS_UPDATED_REASON: &str = "github_inbox_details_updated";
 
 /// Deduplicates concurrent background revalidations / pre-warms for the same item.
@@ -97,6 +99,13 @@ pub(crate) struct GithubInboxDetail {
     pub(crate) author_login: String,
     pub(crate) author_avatar_url: String,
     pub(crate) author_association: String,
+    #[serde(default)]
+    pub(crate) author_org: String,
+    /// `company`, `commit_email`, `profile_email`, `fork_org`, `public_org`, or empty.
+    #[serde(default)]
+    pub(crate) author_org_source: String,
+    #[serde(default)]
+    pub(crate) author_orgs: Vec<String>,
     pub(crate) author_pr_count: Option<i64>,
     pub(crate) author_merged_pr_count: Option<i64>,
     /// `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`, or empty.
@@ -140,6 +149,9 @@ struct StoredDetail {
     author_login: String,
     author_avatar_url: String,
     author_association: String,
+    author_org: String,
+    author_org_source: String,
+    author_orgs: Vec<String>,
     review_decision: String,
     approvers: Vec<GithubActorSummary>,
     changes_requested_by: Vec<GithubActorSummary>,
@@ -157,6 +169,7 @@ struct StoredDetail {
 struct CachedDetailEntry {
     detail: Option<StoredDetail>,
     fetched_at: DateTime<Utc>,
+    schema_version: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -304,6 +317,9 @@ fn build_inbox_detail(
         author_login: detail.author_login,
         author_avatar_url: detail.author_avatar_url,
         author_association: detail.author_association,
+        author_org: detail.author_org,
+        author_org_source: detail.author_org_source,
+        author_orgs: detail.author_orgs,
         author_pr_count: stats.map(|entry| entry.pr_count),
         author_merged_pr_count: stats.map(|entry| entry.merged_pr_count),
         review_decision: detail.review_decision,
@@ -712,6 +728,9 @@ fn is_detail_fresh(
     hint_updated_at: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> bool {
+    if entry.detail.is_some() && entry.schema_version < DETAIL_SCHEMA_VERSION {
+        return false;
+    }
     if let (Some(hint), Some(detail)) = (hint_updated_at, &entry.detail) {
         if hint > entry.fetched_at {
             let newer_than_cached = parse_rfc3339(&detail.updated_at)
@@ -744,7 +763,9 @@ async fn load_cached_details(
         r#"
         select
             repository_key, number, kind, name_with_owner, state, is_draft,
-            author_login, author_avatar_url, author_association, review_decision,
+            author_login, author_avatar_url, author_association,
+            author_org, author_org_source, author_orgs_json, detail_schema_version,
+            review_decision,
             approvers_json, changes_requested_by_json, reactions_json,
             comments_count, reviews_count, last_comment_at, last_comment_author,
             last_activity_kind, last_activity_at, last_activity_author,
@@ -766,6 +787,7 @@ async fn load_cached_details(
         let Some(fetched_at) = parse_rfc3339(row.get::<&str, _>("fetched_at")) else {
             continue;
         };
+        let schema_version: i64 = row.get("detail_schema_version");
         let kind: String = row.get("kind");
         let detail = match kind.as_str() {
             "pull" | "issue" => Some(StoredDetail {
@@ -777,6 +799,10 @@ async fn load_cached_details(
                 author_login: row.get("author_login"),
                 author_avatar_url: row.get("author_avatar_url"),
                 author_association: row.get("author_association"),
+                author_org: row.get("author_org"),
+                author_org_source: row.get("author_org_source"),
+                author_orgs: serde_json::from_str(row.get::<&str, _>("author_orgs_json"))
+                    .unwrap_or_default(),
                 review_decision: row.get("review_decision"),
                 approvers: serde_json::from_str(row.get::<&str, _>("approvers_json"))
                     .unwrap_or_default(),
@@ -799,7 +825,11 @@ async fn load_cached_details(
         };
         cached.insert(
             (row.get("repository_key"), row.get("number")),
-            CachedDetailEntry { detail, fetched_at },
+            CachedDetailEntry {
+                detail,
+                fetched_at,
+                schema_version,
+            },
         );
     }
     Ok(cached)
@@ -831,6 +861,9 @@ async fn store_details(
                     author_login: String::new(),
                     author_avatar_url: String::new(),
                     author_association: String::new(),
+                    author_org: String::new(),
+                    author_org_source: String::new(),
+                    author_orgs: Vec::new(),
                     review_decision: String::new(),
                     approvers: Vec::new(),
                     changes_requested_by: Vec::new(),
@@ -848,6 +881,7 @@ async fn store_details(
             }
             Outcome::Failed => continue,
         };
+        let author_orgs_json = serde_json::to_string(&detail.author_orgs).map_err(to_string)?;
         let approvers_json = serde_json::to_string(&detail.approvers).map_err(to_string)?;
         let changes_json =
             serde_json::to_string(&detail.changes_requested_by).map_err(to_string)?;
@@ -856,7 +890,9 @@ async fn store_details(
             r#"
             insert into github_inbox_detail_cache (
                 repository_key, number, kind, name_with_owner, state, is_draft,
-                author_login, author_avatar_url, author_association, review_decision,
+                author_login, author_avatar_url, author_association,
+                author_org, author_org_source, author_orgs_json, detail_schema_version,
+                review_decision,
                 approvers_json, changes_requested_by_json, reactions_json,
                 comments_count, reviews_count, last_comment_at, last_comment_author,
                 last_activity_kind, last_activity_at, last_activity_author,
@@ -864,11 +900,13 @@ async fn store_details(
             )
             values (
                 $1, $2, $3, $4, $5, $6,
-                $7, $8, $9, $10,
-                $11, $12, $13,
-                $14, $15, $16, $17,
-                $18, $19, $20,
-                $21, $22
+                $7, $8, $9,
+                $10, $11, $12, $13,
+                $14,
+                $15, $16, $17,
+                $18, $19, $20, $21,
+                $22, $23, $24,
+                $25, $26
             )
             on conflict (repository_key, number) do update set
                 kind = excluded.kind,
@@ -878,6 +916,10 @@ async fn store_details(
                 author_login = excluded.author_login,
                 author_avatar_url = excluded.author_avatar_url,
                 author_association = excluded.author_association,
+                author_org = excluded.author_org,
+                author_org_source = excluded.author_org_source,
+                author_orgs_json = excluded.author_orgs_json,
+                detail_schema_version = excluded.detail_schema_version,
                 review_decision = excluded.review_decision,
                 approvers_json = excluded.approvers_json,
                 changes_requested_by_json = excluded.changes_requested_by_json,
@@ -902,6 +944,10 @@ async fn store_details(
         .bind(&detail.author_login)
         .bind(&detail.author_avatar_url)
         .bind(&detail.author_association)
+        .bind(&detail.author_org)
+        .bind(&detail.author_org_source)
+        .bind(author_orgs_json)
+        .bind(DETAIL_SCHEMA_VERSION)
         .bind(&detail.review_decision)
         .bind(approvers_json)
         .bind(changes_json)
@@ -1128,7 +1174,17 @@ fn detail_batch_query(numbers: &[i64]) -> String {
             __typename
             ... on PullRequest {{
                 number state isDraft updatedAt authorAssociation reviewDecision
-                author {{ login avatarUrl(size: 64) }}
+                headRepositoryOwner {{ __typename login }}
+                author {{
+                    login avatarUrl(size: 64)
+                    ... on User {{
+                        company email
+                        organizations(first: 10) {{ nodes {{ login }} }}
+                    }}
+                }}
+                commits(first: 5) {{
+                    nodes {{ commit {{ author {{ email user {{ login }} }} }} }}
+                }}
                 latestOpinionatedReviews(first: 20) {{
                     nodes {{ state submittedAt author {{ login avatarUrl(size: 64) }} }}
                 }}
@@ -1159,7 +1215,13 @@ fn detail_batch_query(numbers: &[i64]) -> String {
             }}
             ... on Issue {{
                 number state updatedAt authorAssociation
-                author {{ login avatarUrl(size: 64) }}
+                author {{
+                    login avatarUrl(size: 64)
+                    ... on User {{
+                        company email
+                        organizations(first: 10) {{ nodes {{ login }} }}
+                    }}
+                }}
                 reactionGroups {{
                     content
                     reactors {{ totalCount }}
@@ -1210,6 +1272,66 @@ struct ActorNode {
     login: String,
     #[serde(default)]
     avatar_url: String,
+}
+
+#[derive(Deserialize)]
+struct AuthorOrganizationNode {
+    #[serde(default)]
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct AuthorOrganizationsConnection {
+    #[serde(default)]
+    nodes: Vec<Option<AuthorOrganizationNode>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AuthorActorNode {
+    login: String,
+    #[serde(default)]
+    avatar_url: String,
+    #[serde(default)]
+    company: Option<String>,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    organizations: Option<AuthorOrganizationsConnection>,
+}
+
+#[derive(Deserialize)]
+struct HeadRepositoryOwnerNode {
+    #[serde(rename = "__typename", default)]
+    typename: String,
+    #[serde(default)]
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct PullCommitAuthorNode {
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    user: Option<CommitUserNode>,
+}
+
+#[derive(Deserialize)]
+struct PullCommitInnerNode {
+    #[serde(default)]
+    author: Option<PullCommitAuthorNode>,
+}
+
+#[derive(Deserialize)]
+struct PullCommitNode {
+    #[serde(default)]
+    commit: Option<PullCommitInnerNode>,
+}
+
+#[derive(Deserialize)]
+struct PullCommitsConnection {
+    #[serde(default)]
+    nodes: Vec<Option<PullCommitNode>>,
 }
 
 #[derive(Deserialize)]
@@ -1329,9 +1451,13 @@ struct DetailNode {
     is_draft: bool,
     updated_at: String,
     #[serde(default)]
-    author: Option<ActorNode>,
+    author: Option<AuthorActorNode>,
     #[serde(default)]
     author_association: String,
+    #[serde(default)]
+    head_repository_owner: Option<HeadRepositoryOwnerNode>,
+    #[serde(default)]
+    commits: Option<PullCommitsConnection>,
     #[serde(default)]
     review_decision: Option<String>,
     #[serde(default)]
@@ -1513,6 +1639,278 @@ fn extract_last_activity(
     (String::new(), String::new(), String::new())
 }
 
+const PLACEHOLDER_COMPANIES: &[&str] = &[
+    "none",
+    "n/a",
+    "na",
+    "null",
+    "nil",
+    "-",
+    "--",
+    "self",
+    "self-employed",
+    "independent",
+    "freelance",
+    "freelancer",
+    "individual",
+    "personal",
+    "student",
+    "unknown",
+];
+
+const FREE_EMAIL_DOMAINS: &[&str] = &[
+    "gmail.com",
+    "googlemail.com",
+    "outlook.com",
+    "hotmail.com",
+    "live.com",
+    "msn.com",
+    "icloud.com",
+    "me.com",
+    "mac.com",
+    "yahoo.com",
+    "ymail.com",
+    "proton.me",
+    "protonmail.com",
+    "pm.me",
+    "fastmail.com",
+    "fastmail.fm",
+    "qq.com",
+    "foxmail.com",
+    "163.com",
+    "126.com",
+    "yeah.net",
+    "sina.com",
+    "sohu.com",
+    "aliyun.com",
+    "yandex.ru",
+    "yandex.com",
+    "mail.ru",
+    "gmx.com",
+    "gmx.de",
+    "gmx.net",
+    "web.de",
+    "tutanota.com",
+    "tuta.io",
+    "hey.com",
+    "zoho.com",
+    "aol.com",
+    "duck.com",
+    "example.com",
+    "example.org",
+    "example.net",
+    "localhost",
+];
+
+const MULTIPART_PUBLIC_SUFFIXES: &[&str] = &[
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "com.cn", "edu.cn", "org.cn", "net.cn", "gov.cn",
+    "ac.cn", "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp", "com.au", "edu.au", "org.au", "com.br",
+    "com.tw", "edu.tw", "org.tw", "com.hk", "edu.hk", "com.sg", "edu.sg", "co.kr", "ac.kr",
+    "co.in", "ac.in", "co.il", "ac.il", "co.nz", "ac.nz", "edu.my", "com.my", "com.tr", "edu.tr",
+    "co.za", "ac.za",
+];
+
+fn clean_company(raw: &str) -> Option<String> {
+    let cleaned = raw
+        .split_whitespace()
+        .map(|token| {
+            if let Some(rest) = token.strip_prefix('@') {
+                if !rest.is_empty() && !rest.contains('@') {
+                    return rest;
+                }
+            }
+            token
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let trimmed = cleaned
+        .trim()
+        .trim_matches(|ch: char| ch == ',' || ch == ';')
+        .trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if PLACEHOLDER_COMPANIES.contains(&lower.as_str()) {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn registrable_domain(domain: &str) -> String {
+    let labels: Vec<&str> = domain.split('.').collect();
+    if labels.len() <= 2 {
+        return domain.to_owned();
+    }
+    let last_two = format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]);
+    if MULTIPART_PUBLIC_SUFFIXES.contains(&last_two.as_str()) && labels.len() >= 3 {
+        return format!(
+            "{}.{}.{}",
+            labels[labels.len() - 3],
+            labels[labels.len() - 2],
+            labels[labels.len() - 1]
+        );
+    }
+    last_two
+}
+
+fn is_free_or_noreply_domain(raw_domain: &str, registrable: &str) -> bool {
+    raw_domain == "github.com"
+        || raw_domain.ends_with(".github.com")
+        || FREE_EMAIL_DOMAINS.contains(&raw_domain)
+        || FREE_EMAIL_DOMAINS.contains(&registrable)
+}
+
+fn extract_corporate_email_domain(email: &str) -> Option<String> {
+    let trimmed = email.trim();
+    let (local, raw_domain) = trimmed.split_once('@')?;
+    if local.is_empty() || local.contains(char::is_whitespace) {
+        return None;
+    }
+    let local_lower = local.to_ascii_lowercase();
+    if local_lower.contains("noreply") || local_lower.ends_with("[bot]") {
+        return None;
+    }
+    let domain = raw_domain.trim().trim_end_matches('.').to_ascii_lowercase();
+    if domain.is_empty()
+        || !domain.contains('.')
+        || domain.starts_with('.')
+        || domain.contains("..")
+        || !domain
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '.')
+    {
+        return None;
+    }
+    let registrable = registrable_domain(&domain);
+    if is_free_or_noreply_domain(&domain, &registrable) {
+        return None;
+    }
+    Some(registrable)
+}
+
+fn extract_pr_commit_email_domain(
+    commits: Option<&PullCommitsConnection>,
+    author_login: &str,
+) -> Option<String> {
+    let nodes = commits?.nodes.as_slice();
+    // Prefer commits explicitly attributed by GitHub to the PR author.
+    for node in nodes.iter().flatten() {
+        let Some(author) = node
+            .commit
+            .as_ref()
+            .and_then(|commit| commit.author.as_ref())
+        else {
+            continue;
+        };
+        let matches_author = author
+            .user
+            .as_ref()
+            .is_some_and(|user| user.login.eq_ignore_ascii_case(author_login));
+        if !matches_author {
+            continue;
+        }
+        if let Some(domain) = author
+            .email
+            .as_deref()
+            .and_then(extract_corporate_email_domain)
+        {
+            return Some(domain);
+        }
+    }
+    // Fallback for commits made with an unlinked work email (user is null).
+    for node in nodes.iter().flatten() {
+        let Some(author) = node
+            .commit
+            .as_ref()
+            .and_then(|commit| commit.author.as_ref())
+        else {
+            continue;
+        };
+        if author.user.is_some() {
+            continue;
+        }
+        if let Some(domain) = author
+            .email
+            .as_deref()
+            .and_then(extract_corporate_email_domain)
+        {
+            return Some(domain);
+        }
+    }
+    None
+}
+
+fn collect_author_orgs(author: Option<&AuthorActorNode>) -> Vec<String> {
+    let Some(nodes) = author
+        .and_then(|a| a.organizations.as_ref())
+        .map(|orgs| orgs.nodes.as_slice())
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for org in nodes.iter().flatten() {
+        let login = org.login.trim();
+        if !login.is_empty() && seen.insert(login.to_ascii_lowercase()) {
+            out.push(login.to_owned());
+        }
+    }
+    out
+}
+
+fn resolve_author_organization(
+    author_login: &str,
+    author: Option<&AuthorActorNode>,
+    kind: &str,
+    name_with_owner: &str,
+    head_repository_owner: Option<&HeadRepositoryOwnerNode>,
+    commits: Option<&PullCommitsConnection>,
+) -> (String, String, Vec<String>) {
+    if !is_searchable_github_login(author_login) {
+        return (String::new(), String::new(), Vec::new());
+    }
+    let author_orgs = collect_author_orgs(author);
+    let repo_owner = name_with_owner.split('/').next().unwrap_or("");
+
+    if let Some(company) = author
+        .and_then(|a| a.company.as_deref())
+        .and_then(clean_company)
+    {
+        return (company, "company".to_owned(), author_orgs);
+    }
+    if kind == "pull" {
+        if let Some(domain) = extract_pr_commit_email_domain(commits, author_login) {
+            return (domain, "commit_email".to_owned(), author_orgs);
+        }
+    }
+    if let Some(domain) = author
+        .and_then(|a| a.email.as_deref())
+        .and_then(extract_corporate_email_domain)
+    {
+        return (domain, "profile_email".to_owned(), author_orgs);
+    }
+    if kind == "pull" {
+        if let Some(fork_owner) = head_repository_owner {
+            let login = fork_owner.login.trim();
+            if fork_owner.typename == "Organization"
+                && !login.is_empty()
+                && !login.eq_ignore_ascii_case(repo_owner)
+            {
+                return (login.to_owned(), "fork_org".to_owned(), author_orgs);
+            }
+        }
+    }
+    if let Some(org) = author_orgs
+        .iter()
+        .find(|org| !org.eq_ignore_ascii_case(repo_owner))
+        .or_else(|| author_orgs.first())
+    {
+        return (org.clone(), "public_org".to_owned(), author_orgs);
+    }
+    (String::new(), String::new(), author_orgs)
+}
+
 fn stored_detail(node: DetailNode, name_with_owner: &str) -> Option<StoredDetail> {
     let kind = match node.typename.as_str() {
         "PullRequest" => "pull",
@@ -1520,10 +1918,20 @@ fn stored_detail(node: DetailNode, name_with_owner: &str) -> Option<StoredDetail
         _ => return None,
     };
     let state = node.state.to_ascii_lowercase();
-    let (author_login, author_avatar_url) = match node.author {
-        Some(author) if !author.login.trim().is_empty() => (author.login, author.avatar_url),
+    let (author_login, author_avatar_url) = match &node.author {
+        Some(author) if !author.login.trim().is_empty() => {
+            (author.login.clone(), author.avatar_url.clone())
+        }
         _ => ("ghost".to_owned(), String::new()),
     };
+    let (author_org, author_org_source, author_orgs) = resolve_author_organization(
+        &author_login,
+        node.author.as_ref(),
+        kind,
+        name_with_owner,
+        node.head_repository_owner.as_ref(),
+        node.commits.as_ref(),
+    );
 
     let mut approvers = Vec::new();
     let mut changes_requested_by = Vec::new();
@@ -1580,6 +1988,9 @@ fn stored_detail(node: DetailNode, name_with_owner: &str) -> Option<StoredDetail
         author_login,
         author_avatar_url,
         author_association: node.author_association,
+        author_org,
+        author_org_source,
+        author_orgs,
         review_decision: node.review_decision.unwrap_or_default(),
         approvers,
         changes_requested_by,

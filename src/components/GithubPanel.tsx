@@ -32,7 +32,14 @@ import {
   githubNotificationKey,
   githubNotificationsByResource,
 } from "../github-inbox";
-import { useGithubInboxDetail } from "../github-inbox-details";
+import {
+  getGithubInboxDetail,
+  getGithubInboxDetailsVersion,
+  githubAuthorOrgSearchTerms,
+  githubInboxDetailKey,
+  subscribeGithubInboxDetails,
+  useGithubInboxDetail,
+} from "../github-inbox-details";
 import {
   OVERVIEW_PREFETCH_FRESH_MS,
   cacheGithubOverview,
@@ -324,7 +331,7 @@ export function GithubPanel({
   const [bindingBusy, setBindingBusy] = useState(false);
   const [bindingError, setBindingError] = useState<string | null>(null);
   const [reviewTarget, setReviewTarget] = useState<
-    { number: number; title: string; authorLogin: string | null } | null
+    { number: number; title: string; authorLogin: string | null; authorOrg?: string | null } | null
   >(null);
   const [markingAllRead, setMarkingAllRead] = useState(false);
   const [refreshingInbox, setRefreshingInbox] = useState(false);
@@ -354,6 +361,16 @@ export function GithubPanel({
     getGithubReferenceIndex,
   );
   const boundRepository = overview?.binding?.name_with_owner ?? null;
+  const hasSearchQuery = Boolean(pullRequestSearch.trim() || issueSearch.trim());
+  const getDetailSearchVersion = useCallback(
+    () => (hasSearchQuery ? getGithubInboxDetailsVersion() : 0),
+    [hasSearchQuery],
+  );
+  const detailSearchVersion = useSyncExternalStore(
+    subscribeGithubInboxDetails,
+    getDetailSearchVersion,
+    () => 0,
+  );
   const notificationsShown = channel.github_unread_from_inbox && Boolean(boundRepository);
   const repositoryNotifications = useMemo(
     () => (notificationsShown && boundRepository
@@ -560,10 +577,14 @@ export function GithubPanel({
   }
 
   function chooseReviewAgent(pullRequest: GithubPullRequest) {
+    const detail = boundRepository
+      ? getGithubInboxDetail(githubInboxDetailKey(boundRepository, pullRequest.number))
+      : null;
     setReviewTarget({
       number: pullRequest.number,
       title: pullRequest.title,
       authorLogin: pullRequest.author_login,
+      authorOrg: detail?.author_org || null,
     });
   }
 
@@ -698,6 +719,7 @@ export function GithubPanel({
   }, [overview]);
 
   const filteredPullRequests = useMemo(() => {
+    void detailSearchVersion;
     const search = pullRequestSearch.trim().toLocaleLowerCase();
     return (overview?.review_requests ?? []).filter((pullRequest) => {
       const matchesFilter = pullRequestFilter === "review_requested"
@@ -709,17 +731,21 @@ export function GithubPanel({
             : true;
       if (!matchesFilter) return false;
       if (!search) return true;
+      const detail = boundRepository
+        ? getGithubInboxDetail(githubInboxDetailKey(boundRepository, pullRequest.number))
+        : null;
       return [
         pullRequest.number.toString(),
         `#${pullRequest.number}`,
         pullRequest.title,
         pullRequest.author_login,
+        ...githubAuthorOrgSearchTerms(detail),
       ]
         .join(" ")
         .toLocaleLowerCase()
         .includes(search);
     });
-  }, [overview, pullRequestFilter, pullRequestSearch]);
+  }, [boundRepository, detailSearchVersion, overview, pullRequestFilter, pullRequestSearch]);
 
   const issueCounts = useMemo(() => {
     const login = overview?.binding?.review_login ?? "";
@@ -734,6 +760,7 @@ export function GithubPanel({
   }, [overview]);
 
   const filteredIssues = useMemo(() => {
+    void detailSearchVersion;
     const login = overview?.binding?.review_login ?? "";
     const search = issueSearch.trim().toLocaleLowerCase();
     return (overview?.issues ?? []).filter((issue) => {
@@ -749,11 +776,15 @@ export function GithubPanel({
               : true;
       if (!matchesFilter) return false;
       if (!search) return true;
+      const detail = boundRepository
+        ? getGithubInboxDetail(githubInboxDetailKey(boundRepository, issue.number))
+        : null;
       const searchable = [
         issue.number.toString(),
         `#${issue.number}`,
         issue.title,
         issue.author_login,
+        ...githubAuthorOrgSearchTerms(detail),
         ...issue.assignee_logins,
         ...issue.labels.map((label) => label.name),
       ]
@@ -761,7 +792,7 @@ export function GithubPanel({
         .toLocaleLowerCase();
       return searchable.includes(search);
     });
-  }, [issueFilter, issueSearch, overview]);
+  }, [boundRepository, detailSearchVersion, issueFilter, issueSearch, overview]);
 
   if (loading && !overview) {
     return (
@@ -943,10 +974,11 @@ export function GithubPanel({
                           onOpenThread(threadRootId);
                         }}
                         onReview={reviewable
-                          ? (target, authorLogin) => setReviewTarget({
+                          ? (target, authorLogin, authorOrg) => setReviewTarget({
                               number: target.number!,
                               title: target.title,
                               authorLogin: authorLogin ?? null,
+                              authorOrg: authorOrg ?? null,
                             })
                           : undefined}
                       />
@@ -982,7 +1014,7 @@ export function GithubPanel({
                   <input
                     value={pullRequestSearch}
                     onChange={(event) => setPullRequestSearch(event.target.value)}
-                    placeholder="Search title or #"
+                    placeholder="Search title, author, org, or #"
                     aria-label="Search GitHub pull requests"
                   />
                 </label>

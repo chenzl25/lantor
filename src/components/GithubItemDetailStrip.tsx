@@ -1,7 +1,8 @@
-import { AlertCircle, Check, MessageCircle } from "lucide-react";
+import { AlertCircle, Building2, Check, MessageCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import {
+  githubAuthorOrgBadge,
   githubAuthorPrBadge,
   githubDiscussionSummary,
   githubReactionEmoji,
@@ -70,6 +71,7 @@ export function GithubItemDetailStrip({
   trailingUpdatedAt,
   className,
 }: GithubItemDetailStripProps) {
+  const authorOrgBadge = githubAuthorOrgBadge(detail);
   const authorPrBadge = githubAuthorPrBadge(detail);
   const reviewBadge = githubReviewBadge(detail);
   const discussion = githubDiscussionSummary(detail);
@@ -88,6 +90,15 @@ export function GithubItemDetailStrip({
       >
         <GithubAvatar login={detail.author_login} url={detail.author_avatar_url} size={18} />
         <span className="github-inbox-author-login">@{detail.author_login}</span>
+        {authorOrgBadge && (
+          <span
+            className="github-inbox-author-org"
+            title={authorOrgBadge.title}
+          >
+            <Building2 size={11} aria-hidden="true" />
+            <span className="github-inbox-author-org-label">{authorOrgBadge.label}</span>
+          </span>
+        )}
         {authorPrBadge && (
           <span
             className={`github-inbox-pr-count${authorPrBadge.highlight ? " first-time" : ""}`}

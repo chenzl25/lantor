@@ -44,7 +44,7 @@ type GithubInboxRowProps = {
   onOpenThread: (item: GithubInboxItem, threadRootId: string) => void;
   onOpenChannel?: (item: GithubInboxItem) => void;
   /** Hands the pull request to an agent; absent when it cannot be reviewed here. */
-  onReview?: (item: GithubInboxItem, authorLogin?: string | null) => void;
+  onReview?: (item: GithubInboxItem, authorLogin?: string | null, authorOrg?: string | null) => void;
 };
 
 /** One GitHub notification thread, in the GitHub inbox and in a channel's GitHub tab. */
@@ -165,7 +165,7 @@ export function GithubInboxRow({
                 className="github-inbox-review"
                 onClick={(event) => {
                   event.stopPropagation();
-                  onReview(item, detail?.author_login ?? null);
+                  onReview(item, detail?.author_login ?? null, detail?.author_org || null);
                 }}
               >
                 <Bot size={14} />
