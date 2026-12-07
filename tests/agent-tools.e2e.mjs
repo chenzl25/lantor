@@ -47,6 +47,11 @@ const claudeResult={...codexResult,runtime:"claude",
   plugins:{...section([...Array.from({length:3},(_,n)=>({name:`User plugin ${n}`,description:"",builtin:false,enabled:true,apps:[]})),
     ...Array.from({length:3},(_,n)=>({name:`internal-${n}@builtin`,description:"",builtin:true,enabled:true,apps:[]}))]),observed_at:iso(-30)},
   skills:{...section(Array.from({length:33},(_,n)=>({name:`Workspace skill ${n}`,description:""}))),observed_at:iso(-30)}};
+const antigravityResult={agent_id:agent.id,runtime:"antigravity",checked_at:now.toISOString(),
+  apps:section([]),
+  mcp:section([{name:"Notion",status:"unknown",auth_status:null,tools_error:null,tools:[]}]),
+  plugins:section([{name:"slack-kit",description:"Slack bundle",builtin:false,enabled:true,apps:[]}]),
+  skills:section([{name:"agy-guide",description:"Guide skill"},{name:"deploy",description:"Deploy workflow"}])};
 let toolsResult=codexResult,failNext=false,failWatchNext=false;
 const state = { db_url: "synthetic://agent-tools", web_base_url: null, owner_profile: { display_name: "Owner", avatar: "D", description: "", watched_apps: [...defaultWatched] },
   channels, messages: [root], channel_message_history: channels.map(c => ({ channel_id: c.id, before_seq: null, has_more: false })),
@@ -81,6 +86,10 @@ const api = createServer(async (req, res) => {
     case "/api/load_ui_state": result = Object.fromEntries(args.scopes.map(scope => [scope, state[scope]])); break;
     case "/api/replay_ui_events": result = { cursor, replayGap: false, events: [] }; break;
     case "/api/open_dm_with_agent": result = dmId; break;
+    case "/api/load_antigravity_capabilities": result = { models: [], modes: [], commands: [] }; break;
+    case "/api/load_cli_version":
+      result = { runtime: args.runtime, command: args.runtime === "antigravity" ? "agy" : args.runtime, installed: "1.5.25", latest: null, update_available: false, problem: null, checked_at: now.toISOString() };
+      break;
     case "/api/load_agent_tools":
       if (failNext) { failNext = false; res.writeHead(503).end(JSON.stringify({message:"fixture failure"})); return; }
       result = toolsResult;
@@ -246,6 +255,36 @@ try {
       await browser.close(); browser = null;
       console.log(`agent tools e2e passed: ${engineName} ${runtime}`);
     }
+
+    // Antigravity uses the same unified Tools panel with MCP-matched apps, plugins, skills, and deduplicated fallback notes.
+    agent.runtime = "antigravity";
+    toolsResult = structuredClone(antigravityResult);
+    state.owner_profile = { ...state.owner_profile, watched_apps: [...defaultWatched] };
+    requests.length = 0;
+    browser = await engine.launch();
+    const agyContext = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1440, height: 960 } });
+    const agyPage = await agyContext.newPage(); agyPage.setDefaultTimeout(10000);
+    const agyErrors = []; agyPage.on("pageerror", error => agyErrors.push(error.message));
+    await agyPage.goto(`http://127.0.0.1:${api.address().port}`, { waitUntil: "domcontentloaded" });
+    await agyPage.getByRole("button", { name: "@Aster’s profile", exact: true }).click();
+    await agyPage.getByRole("tab", { name: /^Profile/ }).click();
+    const agyPanel = agyPage.getByRole("region", { name: "Agent tools" });
+    await agyPanel.getByRole("button", { name: "Tools", exact: true }).click();
+    await agyPanel.getByText("1 MCP server · 1 plugin · 2 skills", { exact: true }).waitFor();
+    const agyRows = agyPanel.locator(".agent-tools-apps > ul > .agent-tool-app");
+    assert.match(await agyRows.nth(0).textContent(), /Notion.*Unknown.*MCP server/);
+    assert.match(await agyRows.nth(1).textContent(), /Slack.*Not connected.*Add it as an Antigravity MCP server or plugin/);
+    await agyPanel.getByRole("button", { name: /^Skills/ }).click();
+    await agyPanel.getByText("agy-guide", { exact: true }).waitFor();
+    const unsupported = { state: "unsupported", message: "Tool discovery is not available for this runtime", observed_at: null, items: [] };
+    toolsResult = { agent_id: agent.id, runtime: "antigravity", checked_at: now.toISOString(), apps: unsupported, mcp: unsupported, plugins: unsupported, skills: unsupported };
+    await agyPanel.getByRole("button", { name: "Refresh", exact: true }).click();
+    const topIssueNotes = agyPanel.locator(".agent-tools-content > p.agent-tools-note", { hasText: "Tool discovery is not available for this runtime" });
+    await topIssueNotes.waitFor();
+    assert.equal(await topIssueNotes.count(), 1, "identical unsupported messages collapse to one top-level line");
+    assert.deepEqual(agyErrors, [], `${engineName} antigravity page errors`);
+    await browser.close(); browser = null;
+    console.log(`agent tools e2e passed: ${engineName} antigravity`);
   }
   console.log(JSON.stringify({ timings }));
 } finally {

@@ -101,9 +101,9 @@ keyring credentials.
   (`thought_level`), and execution mode (`execution_mode`). Legacy profiles
   saved with a suffixed id such as `gemini-4-neon-xhigh` are split into base
   model and effort automatically. Changing model, thinking effort, or execution
-  mode—including via the inline live quick-switchers in the agent Profile
-  drawer—applies live via `session/set_config_option` without restarting the
-  warm process.
+  mode via Edit applies live via `session/set_config_option` without restarting
+  the warm process. Profile displays the same read-only Model cards as Claude
+  and Codex.
 - **Usage, retries, and auth.** Per-turn token counts (`inputTokens`,
   `cachedReadTokens`, `cachedWriteTokens`, `outputTokens`, where `outputTokens`
   already includes `thoughtTokens`) come from each `session/prompt` response,
@@ -221,6 +221,12 @@ Only tool names and descriptions reach the UI, without JSON schemas.
   non-empty catalog. Plugin APIs are experimental; incompatible replies display
   unavailable rather than changing provider settings.
 
+- **Antigravity:** reads `agy plugin list --json` (and any workspace/global
+  plugin manifests), scans workspace/plugin/global `mcp_config.json` files for
+  configured MCP server names (without forwarding credentials or inventing live
+  connection status), and discovers `SKILL.md` skills across workspace
+  ancestors, enabled plugins, `~/.gemini/config/skills`, and built-in skills.
+
 - **Apps:** what an agent can reach, by app rather than by plugin. Claude apps
   are its MCP servers: `claude.ai <App>` is a claude.ai connector, anything
   else a configured MCP server, with the MCP status mapped to the app. Codex
@@ -254,16 +260,19 @@ counts, not transcripts or environment values.
 
 ## CLI updates
 
-Profile shows the installed Claude Code or Codex version under Model
-(`load_cli_version`) and offers **Update to x.y.z** when the npm registry has a
-later release. One install of each CLI serves every agent on that runtime, so
-the check is per runtime, not per agent (`application/cli_updates.rs`).
+Profile shows the installed Claude Code, Codex, or Antigravity version under
+Model (`load_cli_version`) and offers **Update to x.y.z** when the npm registry
+has a later release for Claude Code or Codex. One install of each CLI serves
+every agent on that runtime, so the check is per runtime, not per agent
+(`application/cli_updates.rs`).
 
-- The installed version comes from `claude --version` or `codex --version` in
-  a login shell, read on every request. The latest version comes from the npm
-  registry manifest of `@anthropic-ai/claude-code` or `@openai/codex`, cached
-  for an hour (ten minutes after a failed fetch). Claude Code follows the
-  `latest` tag unless `autoUpdatesChannel` in its `settings.json` is `stable`.
+- The installed version comes from `claude --version`, `codex --version`, or
+  `agy --version` in a login shell, read on every request. The latest version
+  comes from the npm registry manifest of `@anthropic-ai/claude-code` or
+  `@openai/codex`, cached for an hour (ten minutes after a failed fetch). Claude
+  Code follows the `latest` tag unless `autoUpdatesChannel` in its
+  `settings.json` is `stable`. Antigravity has no npm registry manifest, so
+  Profile displays its installed `agy` version without an update prompt.
 - Lantor does not install updates itself. **Update** opens the agent's DM and
   sends an owner message asking the agent to update its CLI from its shell:
   the versions, `claude update` or `codex update` as the usual command, and a

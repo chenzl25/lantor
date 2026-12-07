@@ -44,7 +44,9 @@ function AppRow({ name, app, runtime, appsReady }: { name: string; app: AgentApp
     {app?.detail && <p className="agent-tools-error">{app.detail}</p>}
     {status === "not_connected" && <p>{runtime === "claude"
       ? "Add it as a claude.ai connector or an MCP server."
-      : "Connect it as a ChatGPT app or add an MCP server."}</p>}
+      : runtime === "antigravity"
+        ? "Add it as an Antigravity MCP server or plugin."
+        : "Connect it as a ChatGPT app or add an MCP server."}</p>}
   </li>;
 }
 
@@ -200,7 +202,23 @@ export function AgentTools({ agent, onRestart, restartDisabledReason, watchedApp
   const watchedKeys = new Set(watched.flatMap(({ name, app }) => [appKey(name), ...(app ? [appKey(app.name)] : [])]));
   const otherApps = appsInventory.items.filter(app => !watchedKeys.has(appKey(app.name)))
     .sort((a, b) => Number(appNeedsAttention(b.status)) - Number(appNeedsAttention(a.status)) || a.name.localeCompare(b.name));
-  const issues = data ? [["Apps", appsInventory], ["MCP", data.mcp], ["Plugins", data.plugins], ["Skills", data.skills]] as const : [];
+  const groupedIssues = useMemo(() => {
+    if (!data) return [];
+    const sections = [["Apps", appsInventory], ["MCP", data.mcp], ["Plugins", data.plugins], ["Skills", data.skills]] as const;
+    const byMessage = new Map<string, { labels: string[]; state: string; message: string }>();
+    for (const [label, section] of sections) {
+      if (section.state === "ready") continue;
+      const message = section.message || stateLabel(section.state);
+      const key = `${section.state}:${message}`;
+      const existing = byMessage.get(key);
+      if (existing) {
+        existing.labels.push(label);
+      } else {
+        byMessage.set(key, { labels: [label], state: section.state, message });
+      }
+    }
+    return [...byMessage.values()];
+  }, [data, appsInventory]);
   return <section className="detail-section agent-tools-section" aria-label="Agent tools">
     <div className="detail-section-head agent-tools-head">
       <button type="button" className="agent-tools-disclosure" aria-expanded={expanded} onClick={() => {
@@ -218,9 +236,9 @@ export function AgentTools({ agent, onRestart, restartDisabledReason, watchedApp
         <p className="agent-tools-note" title={data.checked_at}>Checked {formatRelativeTime(data.checked_at)}</p>
         {data.mcp.state === "ready" && data.plugins.state === "ready" && data.skills.state === "ready" &&
           <p className="agent-tools-note">{countLabel(servers.length, "MCP server")} · {countLabel(userPlugins.length, "plugin")}{builtinPlugins.length ? ` + ${builtinPlugins.length} built-in` : ""} · {countLabel(data.skills.items.length, "skill")}</p>}
-        {issues.filter(([, section]) => section.state !== "ready").map(([label, section]) =>
-          <p className={`agent-tools-${section.state === "unavailable" ? "error" : "note"}`} key={label}>
-            {label}: {section.message || stateLabel(section.state)}
+        {groupedIssues.map(issue =>
+          <p className={`agent-tools-${issue.state === "unavailable" ? "error" : "note"}`} key={`${issue.state}:${issue.message}`}>
+            {issue.labels.length === 4 ? issue.message : `${issue.labels.join(", ")}: ${issue.message}`}
           </p>)}
         <div className="agent-tools-apps">
           <div className="agent-tools-apps-head">

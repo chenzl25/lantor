@@ -239,6 +239,31 @@ describe("deriveContextXray", () => {
     assert.equal(xray.memoryChars, memoryText.length);
     assert.equal(xray.memoryFillPercent, Math.round((memoryText.length / MEMORY_SNAPSHOT_CHAR_LIMIT) * 100));
   });
+
+  it("uses the 1.0M default guide window for unconfigured Antigravity agents and 500k for Claude/Codex", () => {
+    const agyXray = deriveContextXray({
+      agent: makeAgent({ runtime: "antigravity", context_limit_tokens: 0, context_tokens: 460_000 }),
+      contextTokens: 460_000,
+      runs: [],
+      activities: [],
+      workItems: [],
+      channels: [],
+    });
+    assert.equal(agyXray.capTokens, 1_000_000);
+    assert.equal(agyXray.hasExplicitCap, false);
+    assert.equal(agyXray.fillPercent, 46);
+
+    const claudeXray = deriveContextXray({
+      agent: makeAgent({ runtime: "claude", context_limit_tokens: 0, context_tokens: 250_000 }),
+      contextTokens: 250_000,
+      runs: [],
+      activities: [],
+      workItems: [],
+      channels: [],
+    });
+    assert.equal(claudeXray.capTokens, 500_000);
+    assert.equal(claudeXray.fillPercent, 50);
+  });
 });
 
 describe("buildDistillPrompt", () => {

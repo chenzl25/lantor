@@ -1,4 +1,4 @@
-//! Version checks for the Claude Code and Codex CLIs.
+//! Version checks for the Claude Code, Codex, and Antigravity CLIs.
 //!
 //! One install of each CLI serves every agent on that runtime, so the state
 //! here is per runtime, not per agent. Lantor does not install updates
@@ -52,8 +52,8 @@ struct CliSpec {
     /// Shell and flag that run `exec "$@"`; a login shell in the app so a
     /// Finder-launched process still finds Homebrew and ~/.local/bin.
     shell: (String, String),
-    /// npm registry manifest for the release channel the CLI follows.
-    latest_url: String,
+    /// npm registry manifest for the release channel the CLI follows, if any.
+    latest_url: Option<String>,
 }
 
 impl CliSpec {
@@ -61,15 +61,16 @@ impl CliSpec {
         let (program, latest_url) = match runtime {
             "claude" => (
                 "claude",
-                format!(
+                Some(format!(
                     "https://registry.npmjs.org/@anthropic-ai/claude-code/{}",
                     claude_release_channel()
-                ),
+                )),
             ),
             "codex" => (
                 "codex",
-                "https://registry.npmjs.org/@openai/codex/latest".to_owned(),
+                Some("https://registry.npmjs.org/@openai/codex/latest".to_owned()),
             ),
+            "antigravity" => ("agy", None),
             _ => return Err(format!("unknown runtime: {runtime}")),
         };
         Ok(Self {
@@ -140,14 +141,17 @@ pub(crate) async fn load_status(request: CliRuntimeRequest) -> CommandResult<Cli
 impl CliVersions {
     async fn status(&self, spec: &CliSpec) -> CliVersionStatus {
         let installed = installed_version(spec).await;
-        let latest = self.latest_version(spec).await;
+        let latest = match spec.latest_url.as_deref() {
+            Some(url) => Some(self.latest_version(&spec.runtime, url).await),
+            None => None,
+        };
         build_status(spec, installed, latest)
     }
 
-    async fn latest_version(&self, spec: &CliSpec) -> Result<String, String> {
+    async fn latest_version(&self, runtime: &str, url: &str) -> Result<String, String> {
         {
             let latest = self.latest.lock().await;
-            if let Some((cached, at)) = latest.get(&spec.runtime) {
+            if let Some((cached, at)) = latest.get(runtime) {
                 let ttl = if cached.is_ok() {
                     LATEST_TTL
                 } else {
@@ -158,11 +162,11 @@ impl CliVersions {
                 }
             }
         }
-        let fetched = fetch_latest_version(&spec.latest_url).await;
+        let fetched = fetch_latest_version(url).await;
         self.latest
             .lock()
             .await
-            .insert(spec.runtime.clone(), (fetched.clone(), Instant::now()));
+            .insert(runtime.to_owned(), (fetched.clone(), Instant::now()));
         fetched
     }
 }
@@ -170,18 +174,19 @@ impl CliVersions {
 fn build_status(
     spec: &CliSpec,
     installed: Result<String, String>,
-    latest: Result<String, String>,
+    latest: Option<Result<String, String>>,
 ) -> CliVersionStatus {
     let update_available = match (&installed, &latest) {
-        (Ok(installed), Ok(latest)) => is_newer(latest, installed),
+        (Ok(installed), Some(Ok(latest))) => is_newer(latest, installed),
         _ => false,
     };
-    let problem = installed.as_ref().err().or(latest.as_ref().err()).cloned();
+    let latest_problem = latest.as_ref().and_then(|res| res.as_ref().err());
+    let problem = installed.as_ref().err().or(latest_problem).cloned();
     CliVersionStatus {
         runtime: spec.runtime.clone(),
         command: spec.program.clone(),
         installed: installed.ok(),
-        latest: latest.ok(),
+        latest: latest.and_then(Result::ok),
         update_available,
         problem,
         checked_at: now(),

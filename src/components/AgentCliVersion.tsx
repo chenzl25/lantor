@@ -2,7 +2,11 @@ import { useState } from "react";
 import { useCliVersion, type CliVersionStore } from "../cli-versions";
 import type { Agent, CliVersionStatus } from "../types";
 
-const CLI_LABELS: Record<string, string> = { claude: "Claude Code", codex: "Codex" };
+const CLI_LABELS: Record<string, string> = {
+  claude: "Claude Code",
+  codex: "Codex",
+  antigravity: "Antigravity",
+};
 /** A hover card reuses a status read this recently. */
 const HOVER_MAX_AGE_MS = 60_000;
 

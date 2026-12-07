@@ -1,5 +1,10 @@
 //! Short-lived CLI discovery. Never starts a thread, sends a prompt or creates a run.
-use std::{collections::HashMap, path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -10,7 +15,10 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::app::CommandResult;
+use crate::{
+    agent_environment::{agent_environment_value, apply_agent_environment_variables},
+    app::CommandResult,
+};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub(crate) struct ProbeConfig {
@@ -148,6 +156,10 @@ pub(crate) async fn probe(config: &ProbeConfig, result: &mut AgentTools) {
             &config.working_directory,
             &config.environment_variables,
         ),
+        "antigravity" => {
+            probe_antigravity(config, result).await;
+            return;
+        }
         _ => return,
     };
     if let Ok(command) = command {
@@ -646,6 +658,451 @@ pub(crate) fn workspace_path(cwd: &str) -> PathBuf {
     PathBuf::from(cwd)
         .canonicalize()
         .unwrap_or_else(|_| PathBuf::from(cwd))
+}
+
+const ANTIGRAVITY_WORKSPACE_DIRS: &[&str] = &[".agents", ".agent", "_agents", "_agent"];
+
+async fn probe_antigravity(config: &ProbeConfig, result: &mut AgentTools) {
+    let home = agent_environment_value(&config.environment_variables, "HOME")
+        .filter(|value| !value.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+    probe_antigravity_in(config, result, home.as_deref(), "agy").await;
+}
+
+async fn probe_antigravity_in(
+    config: &ProbeConfig,
+    result: &mut AgentTools,
+    home: Option<&Path>,
+    agy_program: &str,
+) {
+    // Antigravity reaches external apps through MCP servers and plugins rather
+    // than a separate connector catalog; AgentTools matches watched apps by MCP name.
+    result.apps = Inventory::ready(Vec::new());
+
+    let workspace_roots = antigravity_workspace_customization_roots(&config.working_directory);
+    let global_config_dir = home.map(|dir| dir.join(".gemini").join("config"));
+    let builtin_dir = home.map(|dir| dir.join(".gemini").join("antigravity-cli").join("builtin"));
+
+    // 1. Plugins: query `agy plugin list --json` first, merging any workspace/global
+    //    plugin directories so bundled MCP configs and skills are also discovered.
+    let cli_plugins = run_antigravity_plugin_list(config, agy_program).await;
+    let disk_plugins =
+        discover_antigravity_disk_plugins(&workspace_roots, global_config_dir.as_deref());
+    let mut plugin_dirs: Vec<PathBuf> = disk_plugins
+        .iter()
+        .filter(|entry| entry.summary.enabled)
+        .map(|entry| entry.dir.clone())
+        .collect();
+
+    match cli_plugins {
+        Ok(cli_entries) => {
+            let mut plugins = Vec::with_capacity(cli_entries.len() + disk_plugins.len());
+            let mut seen: HashSet<String> = HashSet::new();
+            for entry in cli_entries {
+                if entry.summary.enabled {
+                    if let Some(dir) = entry.dir {
+                        plugin_dirs.push(dir);
+                    }
+                }
+                if seen.insert(entry.summary.name.to_ascii_lowercase()) {
+                    plugins.push(entry.summary);
+                }
+            }
+            for entry in &disk_plugins {
+                if seen.insert(entry.summary.name.to_ascii_lowercase()) {
+                    plugins.push(entry.summary.clone());
+                }
+            }
+            plugins.sort_by_key(|plugin| plugin.name.to_ascii_lowercase());
+            result.plugins = Inventory::ready(plugins);
+        }
+        Err(_) => {
+            let mut plugins: Vec<PluginSummary> = disk_plugins
+                .iter()
+                .map(|entry| entry.summary.clone())
+                .collect();
+            plugins.sort_by_key(|plugin| plugin.name.to_ascii_lowercase());
+            result.plugins = Inventory::ready(plugins);
+        }
+    }
+    plugin_dirs.sort();
+    plugin_dirs.dedup();
+
+    // 2. MCP servers: read global, workspace, and enabled plugin `mcp_config.json` files.
+    //    Never forward credentials or env values; keep status "unknown" because no live
+    //    MCP server probe is run here.
+    let mut mcp_paths: Vec<PathBuf> = Vec::new();
+    for root in &workspace_roots {
+        mcp_paths.push(root.join("mcp_config.json"));
+    }
+    for dir in &plugin_dirs {
+        mcp_paths.push(dir.join("mcp_config.json"));
+    }
+    if let Some(dir) = &global_config_dir {
+        mcp_paths.push(dir.join("mcp_config.json"));
+    }
+    let (servers, mcp_had_error) = read_antigravity_mcp_configs(&mcp_paths);
+    result.mcp = Inventory::ready(servers);
+    if mcp_had_error {
+        result.mcp.state = "unavailable";
+        result.mcp.message = "Some MCP config files could not be read".into();
+    }
+
+    // 3. Skills: scan workspace ancestors, enabled plugins, global config, and built-in skills.
+    let mut skill_roots: Vec<PathBuf> = Vec::new();
+    for root in &workspace_roots {
+        skill_roots.push(root.join("skills"));
+    }
+    for dir in &plugin_dirs {
+        skill_roots.push(dir.join("skills"));
+    }
+    if let Some(dir) = &global_config_dir {
+        skill_roots.push(dir.join("skills"));
+    }
+    if let Some(dir) = &builtin_dir {
+        skill_roots.push(dir.join("skills"));
+    }
+    let skills = discover_antigravity_skills(&skill_roots);
+    result.skills = Inventory::ready(skills);
+}
+
+struct DiskPlugin {
+    dir: PathBuf,
+    summary: PluginSummary,
+}
+
+fn antigravity_workspace_customization_roots(working_directory: &str) -> Vec<PathBuf> {
+    if working_directory.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut roots = Vec::new();
+    let start = PathBuf::from(working_directory);
+    let mut current = Some(start.as_path());
+    while let Some(dir) = current {
+        for name in ANTIGRAVITY_WORKSPACE_DIRS {
+            let candidate = dir.join(name);
+            if candidate.is_dir() {
+                roots.push(candidate);
+            }
+        }
+        if dir.join(".git").exists() {
+            break;
+        }
+        current = dir.parent();
+    }
+    roots
+}
+
+struct CliPluginEntry {
+    dir: Option<PathBuf>,
+    summary: PluginSummary,
+}
+
+async fn run_antigravity_plugin_list(
+    config: &ProbeConfig,
+    agy_program: &str,
+) -> Result<Vec<CliPluginEntry>, String> {
+    let mut command = Command::new("/bin/zsh");
+    command
+        .arg("-lc")
+        .arg("exec \"$@\"")
+        .arg("lantor-agy-tools")
+        .arg(agy_program)
+        .args(["plugin", "list", "--json"])
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if !config.working_directory.trim().is_empty() && Path::new(&config.working_directory).is_dir()
+    {
+        command.current_dir(&config.working_directory);
+    }
+    apply_agent_environment_variables(&mut command, &config.environment_variables)?;
+    let output = timeout(REQUEST_TIMEOUT, command.output())
+        .await
+        .map_err(|_| "timed out".to_owned())?
+        .map_err(|err| err.to_string())?;
+    if !output.status.success() {
+        return Err("plugin list failed".to_owned());
+    }
+    let parsed: Value = serde_json::from_slice(&output.stdout).map_err(|err| err.to_string())?;
+    let items = parsed
+        .as_array()
+        .or_else(|| parsed.get("plugins").and_then(Value::as_array))
+        .ok_or_else(|| "unexpected plugin list JSON".to_owned())?;
+    Ok(items
+        .iter()
+        .filter_map(|item| {
+            if let Some(name) = item.as_str() {
+                let name = name.trim();
+                return (!name.is_empty()).then(|| CliPluginEntry {
+                    dir: None,
+                    summary: PluginSummary {
+                        name: name.to_owned(),
+                        description: String::new(),
+                        builtin: false,
+                        enabled: true,
+                        apps: Vec::new(),
+                    },
+                });
+            }
+            let name = item["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let enabled = item["enabled"]
+                .as_bool()
+                .unwrap_or_else(|| !item["disabled"].as_bool().unwrap_or(false));
+            let builtin = item["builtin"].as_bool().unwrap_or(false)
+                || item["source"].as_str() == Some("builtin");
+            let dir = item["path"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .filter(|path| path.is_dir());
+            Some(CliPluginEntry {
+                dir,
+                summary: PluginSummary {
+                    name: name.to_owned(),
+                    description: item["description"].as_str().unwrap_or("").trim().to_owned(),
+                    builtin,
+                    enabled,
+                    apps: Vec::new(),
+                },
+            })
+        })
+        .collect())
+}
+
+fn discover_antigravity_disk_plugins(
+    workspace_roots: &[PathBuf],
+    global_config_dir: Option<&Path>,
+) -> Vec<DiskPlugin> {
+    let mut plugin_parents: Vec<PathBuf> = workspace_roots
+        .iter()
+        .map(|root| root.join("plugins"))
+        .collect();
+    if let Some(dir) = global_config_dir {
+        plugin_parents.push(dir.join("plugins"));
+    }
+    let mut seen = HashSet::new();
+    let mut plugins = Vec::new();
+    for parent in plugin_parents {
+        let Ok(entries) = std::fs::read_dir(parent) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let manifest_path = [
+                dir.join("plugin.json"),
+                dir.join(".antigravity-plugin").join("plugin.json"),
+                dir.join(".gemini-plugin").join("plugin.json"),
+            ]
+            .into_iter()
+            .find(|path| path.is_file());
+            let Some(manifest_path) = manifest_path else {
+                continue;
+            };
+            let manifest: Value = std::fs::read_to_string(&manifest_path)
+                .ok()
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or(Value::Null);
+            let fallback_name = dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("")
+                .trim();
+            let name = manifest["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(fallback_name)
+                .to_owned();
+            if name.is_empty() || !seen.insert(name.to_ascii_lowercase()) {
+                continue;
+            }
+            let enabled = manifest["enabled"]
+                .as_bool()
+                .unwrap_or_else(|| !manifest["disabled"].as_bool().unwrap_or(false));
+            plugins.push(DiskPlugin {
+                dir,
+                summary: PluginSummary {
+                    name,
+                    description: manifest["description"]
+                        .as_str()
+                        .unwrap_or("")
+                        .trim()
+                        .to_owned(),
+                    builtin: false,
+                    enabled,
+                    apps: Vec::new(),
+                },
+            });
+        }
+    }
+    plugins
+}
+
+fn read_antigravity_mcp_configs(paths: &[PathBuf]) -> (Vec<McpServer>, bool) {
+    let mut seen = HashSet::new();
+    let mut servers = Vec::new();
+    let mut had_error = false;
+    for path in paths {
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            had_error = true;
+            continue;
+        };
+        if raw.trim().is_empty() {
+            continue;
+        }
+        let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
+            had_error = true;
+            continue;
+        };
+        let Some(map) = parsed.get("mcpServers").and_then(Value::as_object) else {
+            continue;
+        };
+        for (name, config) in map {
+            let trimmed = name.trim();
+            if trimmed.is_empty() || !seen.insert(trimmed.to_ascii_lowercase()) {
+                continue;
+            }
+            let disabled = config
+                .get("disabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            servers.push(McpServer {
+                name: trimmed.to_owned(),
+                status: if disabled {
+                    "disabled".into()
+                } else {
+                    "unknown".into()
+                },
+                auth_status: None,
+                tools_error: None,
+                tools: Vec::new(),
+            });
+        }
+    }
+    servers.sort_by_key(|server| server.name.to_ascii_lowercase());
+    (servers, had_error)
+}
+
+fn discover_antigravity_skills(skill_roots: &[PathBuf]) -> Vec<ToolSummary> {
+    let mut seen = HashSet::new();
+    let mut skills = Vec::new();
+    for root in skill_roots {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        let mut children: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        children.sort();
+        for dir in children {
+            if !dir.is_dir() {
+                continue;
+            }
+            let skill_file = dir.join("SKILL.md");
+            let Ok(text) = std::fs::read_to_string(&skill_file) else {
+                continue;
+            };
+            let fallback_name = dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("")
+                .trim();
+            let (frontmatter_name, description) = parse_skill_frontmatter(&text);
+            let name = frontmatter_name
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| fallback_name.to_owned());
+            if name.is_empty() || !seen.insert(name.to_ascii_lowercase()) {
+                continue;
+            }
+            skills.push(ToolSummary { name, description });
+        }
+    }
+    skills.sort_by_key(|skill| skill.name.to_ascii_lowercase());
+    skills
+}
+
+fn parse_skill_frontmatter(text: &str) -> (Option<String>, String) {
+    let mut lines = text.lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return (None, String::new());
+    }
+    let mut frontmatter = Vec::new();
+    let mut closed = false;
+    for line in lines {
+        if line.trim() == "---" {
+            closed = true;
+            break;
+        }
+        frontmatter.push(line);
+    }
+    if !closed {
+        return (None, String::new());
+    }
+    let mut name = None;
+    let mut description = String::new();
+    let mut index = 0;
+    while index < frontmatter.len() {
+        let line = frontmatter[index];
+        if line.starts_with(' ') || line.starts_with('\t') {
+            index += 1;
+            continue;
+        }
+        let Some((key, rest)) = line.split_once(':') else {
+            index += 1;
+            continue;
+        };
+        let key = key.trim();
+        let raw_value = rest.trim();
+        let value = if matches!(raw_value, ">" | ">-" | "|" | "|-") {
+            let mut block_lines = Vec::new();
+            index += 1;
+            while index < frontmatter.len() {
+                let next = frontmatter[index];
+                if next.starts_with(' ') || next.starts_with('\t') {
+                    block_lines.push(next.trim());
+                    index += 1;
+                } else if next.trim().is_empty() {
+                    index += 1;
+                } else {
+                    break;
+                }
+            }
+            block_lines.join(" ")
+        } else {
+            index += 1;
+            unquote_yaml_scalar(raw_value).to_owned()
+        };
+        if key == "name" {
+            name = Some(value);
+        } else if key == "description" {
+            description = value;
+        }
+    }
+    (name, description)
+}
+
+fn unquote_yaml_scalar(value: &str) -> &str {
+    let trimmed = value.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    }
 }
 
 #[cfg(test)]

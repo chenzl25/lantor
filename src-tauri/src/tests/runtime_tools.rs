@@ -333,3 +333,138 @@ async fn probe_cleanup_also_stops_descendants_in_its_group() {
         );
     }
 }
+
+#[tokio::test]
+async fn antigravity_discovers_plugins_mcp_and_skills_without_inventing_status() {
+    let root = std::env::temp_dir().join(format!("lantor-agy-tools-{}", Uuid::new_v4()));
+    let home = root.join("home");
+    let workspace = root.join("repo").join("subdir");
+    std::fs::create_dir_all(root.join("repo").join(".git")).unwrap();
+    std::fs::create_dir_all(&workspace).unwrap();
+
+    // Global MCP config (enabled + disabled + secret env that must not leak)
+    let global_cfg = home.join(".gemini").join("config");
+    std::fs::create_dir_all(&global_cfg).unwrap();
+    std::fs::write(
+        global_cfg.join("mcp_config.json"),
+        r#"{"mcpServers":{"Notion":{"command":"npx","env":{"SECRET":"never"}},"OffServer":{"url":"https://example.invalid/mcp","disabled":true}}}"#,
+    )
+    .unwrap();
+
+    // Workspace skill overrides global skill; built-in skill uses YAML block scalar description.
+    let ws_skill = workspace.join(".agents").join("skills").join("deploy");
+    std::fs::create_dir_all(&ws_skill).unwrap();
+    std::fs::write(
+        ws_skill.join("SKILL.md"),
+        "---\nname: deploy\ndescription: Workspace deploy workflow\n---\n",
+    )
+    .unwrap();
+
+    let global_skill = global_cfg.join("skills").join("deploy");
+    std::fs::create_dir_all(&global_skill).unwrap();
+    std::fs::write(
+        global_skill.join("SKILL.md"),
+        "---\nname: deploy\ndescription: Global fallback\n---\n",
+    )
+    .unwrap();
+
+    let builtin_skill = home
+        .join(".gemini")
+        .join("antigravity-cli")
+        .join("builtin")
+        .join("skills")
+        .join("agy-guide");
+    std::fs::create_dir_all(&builtin_skill).unwrap();
+    std::fs::write(
+        builtin_skill.join("SKILL.md"),
+        "---\nname: agy-guide\ndescription: >-\n  First line of guide\n  and second line.\n---\n",
+    )
+    .unwrap();
+
+    // Plugin discovered via fake `agy plugin list --json` carrying its own MCP server and skill.
+    let plugin_dir = root.join("plugins").join("slack-kit");
+    std::fs::create_dir_all(plugin_dir.join("skills").join("slack-triage")).unwrap();
+    std::fs::write(
+        plugin_dir.join("mcp_config.json"),
+        r#"{"mcpServers":{"Slack":{"url":"https://slack.example.invalid/mcp"}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        plugin_dir
+            .join("skills")
+            .join("slack-triage")
+            .join("SKILL.md"),
+        "---\nname: slack-triage\ndescription: \"Triage channel updates\"\n---\n",
+    )
+    .unwrap();
+
+    let fake_agy = root.join("fake-agy");
+    std::fs::write(
+        &fake_agy,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' '[{{\"name\":\"slack-kit\",\"description\":\"Slack bundle\",\"enabled\":true,\"path\":\"{}\"}}]' \n",
+            plugin_dir.display()
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake_agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let mut cfg = config("antigravity");
+    cfg.working_directory = workspace.to_string_lossy().into_owned();
+    let mut result = AgentTools::unavailable(&cfg);
+    probe_antigravity_in(&cfg, &mut result, Some(&home), &fake_agy.to_string_lossy()).await;
+
+    assert_eq!(result.apps.state, "ready");
+    assert_eq!(result.plugins.state, "ready");
+    assert_eq!(result.plugins.items.len(), 1);
+    assert_eq!(result.plugins.items[0].name, "slack-kit");
+    assert_eq!(result.mcp.state, "ready");
+    let mcp_names: Vec<(&str, &str)> = result
+        .mcp
+        .items
+        .iter()
+        .map(|s| (s.name.as_str(), s.status.as_str()))
+        .collect();
+    assert_eq!(
+        mcp_names,
+        vec![
+            ("Notion", "unknown"),
+            ("OffServer", "disabled"),
+            ("Slack", "unknown"),
+        ]
+    );
+    assert_eq!(result.skills.state, "ready");
+    let skills: Vec<(&str, &str)> = result
+        .skills
+        .items
+        .iter()
+        .map(|s| (s.name.as_str(), s.description.as_str()))
+        .collect();
+    assert_eq!(
+        skills,
+        vec![
+            ("agy-guide", "First line of guide and second line."),
+            ("deploy", "Workspace deploy workflow"),
+            ("slack-triage", "Triage channel updates"),
+        ]
+    );
+    let encoded = serde_json::to_string(&result).unwrap();
+    assert!(
+        !encoded.contains("never"),
+        "MCP credentials must never be forwarded"
+    );
+
+    // Malformed MCP config marks MCP unavailable without hiding skills or plugins.
+    std::fs::write(global_cfg.join("mcp_config.json"), "{invalid json").unwrap();
+    let mut bad_mcp = AgentTools::unavailable(&cfg);
+    probe_antigravity_in(&cfg, &mut bad_mcp, Some(&home), &fake_agy.to_string_lossy()).await;
+    assert_eq!(bad_mcp.mcp.state, "unavailable");
+    assert_eq!(bad_mcp.skills.state, "ready");
+    assert_eq!(bad_mcp.skills.items.len(), 3);
+
+    let _ = std::fs::remove_dir_all(root);
+}
