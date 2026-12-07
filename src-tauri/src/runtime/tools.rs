@@ -803,12 +803,18 @@ async fn run_antigravity_plugin_list(
     config: &ProbeConfig,
     agy_program: &str,
 ) -> Result<Vec<CliPluginEntry>, String> {
-    let mut command = Command::new("/bin/zsh");
+    let mut command = if !Path::new(agy_program).is_absolute() && Path::new("/bin/zsh").is_file() {
+        let mut shell = Command::new("/bin/zsh");
+        shell
+            .arg("-lc")
+            .arg("exec \"$@\"")
+            .arg("lantor-agy-tools")
+            .arg(agy_program);
+        shell
+    } else {
+        Command::new(agy_program)
+    };
     command
-        .arg("-lc")
-        .arg("exec \"$@\"")
-        .arg("lantor-agy-tools")
-        .arg(agy_program)
         .args(["plugin", "list", "--json"])
         .env("NO_COLOR", "1")
         .stdin(Stdio::null())
