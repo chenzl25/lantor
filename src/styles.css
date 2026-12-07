@@ -15980,6 +15980,7 @@ body.resizing-column * {
 
 .triage-kind-pill {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 4px;
   padding: 2px 9px;
@@ -16021,6 +16022,10 @@ body.resizing-column * {
   gap: 9px;
 }
 
+.triage-accordion-item {
+  min-width: 0;
+}
+
 .triage-accordion-chevron {
   flex: 0 0 auto;
   color: var(--ink-muted);
@@ -16039,6 +16044,7 @@ body.resizing-column * {
 
 .triage-card-stage {
   position: relative;
+  min-width: 0;
   border-radius: 18px;
 }
 
@@ -16180,6 +16186,7 @@ body.resizing-column * {
   z-index: 2;
   display: grid;
   gap: 14px;
+  min-width: 0;
   padding: 18px 20px;
   border: 1px solid var(--border-emphasis);
   border-top-width: 3px;
@@ -16224,18 +16231,32 @@ body.resizing-column * {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   color: var(--ink-secondary);
   font-size: var(--type-size-meta);
 }
 
 .triage-card-actor {
   display: inline-flex;
+  flex: 0 1 auto;
   align-items: center;
   gap: 7px;
+  min-width: 0;
   color: var(--ink-primary);
 }
 
+.triage-card-actor strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .triage-meta-chip {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   padding: 2px 8px;
   border: 1px solid var(--border-subtle);
   border-radius: 999px;
@@ -16243,6 +16264,12 @@ body.resizing-column * {
   color: var(--ink-secondary);
   font-size: var(--type-size-caption);
   font-weight: var(--type-weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.triage-meta-chip.is-number {
+  flex: 0 0 auto;
 }
 
 .triage-card-meta time {
@@ -16253,6 +16280,7 @@ body.resizing-column * {
 
 .triage-open-thread {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 5px;
   min-height: 28px;
@@ -16263,6 +16291,7 @@ body.resizing-column * {
   color: var(--ink-secondary);
   font-size: var(--type-size-caption);
   font-weight: var(--type-weight-semibold);
+  white-space: nowrap;
 }
 
 .triage-open-thread:hover {
@@ -17206,7 +17235,8 @@ body.resizing-column * {
     gap: 6px;
   }
 
-  .triage-card-meta time {
+  .triage-card-meta time,
+  .triage-card.is-decision .triage-kind-pill {
     display: none;
   }
 

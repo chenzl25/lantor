@@ -737,6 +737,31 @@ try {
       await page.screenshot({ path: join(captureDir, "05-iphone-triage-deck.png") });
     }
 
+    const measureCardMeta = () => page.evaluate(() => {
+      const card = document.querySelector(".triage-card");
+      const meta = card.querySelector(".triage-card-meta");
+      const chip = meta.querySelector(".triage-meta-chip");
+      const openBtn = meta.querySelector(".triage-open-thread");
+      const cardRect = card.getBoundingClientRect();
+      const metaRect = meta.getBoundingClientRect();
+      const chipRect = chip.getBoundingClientRect();
+      return {
+        chipHeight: Math.round(chipRect.height),
+        chipTruncated: chip.scrollWidth > chip.clientWidth + 1,
+        chipInsideCard: chipRect.right <= cardRect.right + 1,
+        metaOverflow: meta.scrollWidth > meta.clientWidth + 1,
+        openInsideCard: openBtn ? openBtn.getBoundingClientRect().right <= cardRect.right + 1 : true,
+        cardFitsViewport: cardRect.right <= window.innerWidth + 1,
+        metaHeight: Math.round(metaRect.height),
+      };
+    });
+
+    const decisionMeta = await measureCardMeta();
+    assert.ok(decisionMeta.chipHeight <= 26, `iphone decision: channel chip stays single-line (${JSON.stringify(decisionMeta)})`);
+    assert.equal(decisionMeta.chipTruncated, false, `iphone decision: #lantor-dev fits without truncation (${JSON.stringify(decisionMeta)})`);
+    assert.equal(decisionMeta.metaOverflow, false, `iphone decision: meta row does not overflow (${JSON.stringify(decisionMeta)})`);
+    assert.equal(decisionMeta.openInsideCard, true, `iphone decision: Open button stays inside card (${JSON.stringify(decisionMeta)})`);
+
     // Horizontal swipe left defers expanded item 1 to the back and expands item 2 in place.
     await page.evaluate(() => {
       const card = document.querySelector(".triage-card");
@@ -751,11 +776,35 @@ try {
       fire("touchend", 150);
     });
     await dialog.locator(".triage-task-title", { hasText: "Improve mobile GitHub cache" }).waitFor();
+    const reviewMeta = await measureCardMeta();
+    assert.ok(reviewMeta.chipHeight <= 26, `iphone review: channel chip stays single-line (${JSON.stringify(reviewMeta)})`);
+    assert.equal(reviewMeta.metaOverflow, false, `iphone review: meta row does not overflow (${JSON.stringify(reviewMeta)})`);
 
     // Tapping a collapsed accordion row expands it in place and collapses the previous card.
     await dialog.locator(".triage-accordion-item.is-collapsed .triage-queue-select").last().tap();
     await dialog.locator(".decision-card").waitFor();
     assert.equal(await dialog.locator(".triage-accordion-item.is-expanded").count(), 1, "iphone: tapping row switches expanded item");
+
+    // Longer handle (@Vegapunk) + hyphenated channel (#vllm-dev) must stay single-line without wrapping,
+    // and an extra-long hyphenated channel name must ellipsize cleanly without widening the card.
+    state.decisions[0] = { ...state.decisions[0], requester_handle: "Vegapunk", channel_name: "vllm-dev" };
+    publish({ type: "refresh", reason: "decision_updated" });
+    await dialog.locator(".triage-card-meta .triage-meta-chip", { hasText: "#vllm-dev" }).waitFor();
+    const vegapunkMeta = await measureCardMeta();
+    assert.ok(vegapunkMeta.chipHeight <= 26, `iphone @Vegapunk #vllm-dev: channel chip stays single-line (${JSON.stringify(vegapunkMeta)})`);
+    assert.equal(vegapunkMeta.chipTruncated, false, `iphone @Vegapunk #vllm-dev: fits fully on one line (${JSON.stringify(vegapunkMeta)})`);
+    assert.equal(vegapunkMeta.openInsideCard, true, `iphone @Vegapunk #vllm-dev: Open button stays inside card (${JSON.stringify(vegapunkMeta)})`);
+    if (captureDir) {
+      await page.screenshot({ path: join(captureDir, "05b-iphone-triage-vegapunk-vllm-dev.png") });
+    }
+
+    state.decisions[0] = { ...state.decisions[0], requester_handle: "Pro-Vegapunk", channel_name: "risingwave-cloud-production-ops" };
+    publish({ type: "refresh", reason: "decision_updated" });
+    await dialog.locator(".triage-card-meta .triage-meta-chip", { hasText: "#risingwave-cloud-production-ops" }).waitFor();
+    const longChannelMeta = await measureCardMeta();
+    assert.ok(longChannelMeta.chipHeight <= 26, `iphone long channel: stays single-line (${JSON.stringify(longChannelMeta)})`);
+    assert.equal(longChannelMeta.cardFitsViewport, true, `iphone long channel: card stays inside viewport (${JSON.stringify(longChannelMeta)})`);
+    assert.equal(longChannelMeta.openInsideCard, true, `iphone long channel: Open button stays inside card (${JSON.stringify(longChannelMeta)})`);
 
     // Return to Home via bottom nav, open #lantor-dev, and verify compact mobile channel topbar pill.
     await dialog.locator(".mobile-bottom-nav button", { hasText: "Home" }).tap();
