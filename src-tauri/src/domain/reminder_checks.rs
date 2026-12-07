@@ -84,7 +84,9 @@ impl RunningCheck {
         let mut running = running_checks()
             .lock()
             .unwrap_or_else(|err| err.into_inner());
-        running.insert(reminder_id).then_some(Self(reminder_id))
+        // Build the guard only once the slot is ours: dropping a guard runs
+        // `Drop`, which locks this mutex again while it is still held here.
+        running.insert(reminder_id).then(|| Self(reminder_id))
     }
 }
 
@@ -596,7 +598,11 @@ mod db_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{check_timeout, failure_backoff_seconds, limit_chars};
+    use std::{sync::mpsc, thread, time::Duration};
+
+    use uuid::Uuid;
+
+    use super::{check_timeout, failure_backoff_seconds, limit_chars, RunningCheck};
 
     #[test]
     fn check_timeout_follows_the_interval_within_bounds() {
@@ -614,6 +620,36 @@ mod tests {
         assert_eq!(failure_backoff_seconds(300, 6), Some(3_600));
         assert_eq!(failure_backoff_seconds(300, 40), Some(3_600));
         assert_eq!(failure_backoff_seconds(7_200, 3), Some(7_200));
+    }
+
+    #[test]
+    fn overlapping_check_is_skipped_and_the_running_one_keeps_its_slot() {
+        let reminder_id = Uuid::new_v4();
+        let running = RunningCheck::acquire(reminder_id).expect("the first check starts");
+
+        // Acquire on another thread so a regression that relocks the mutex
+        // fails here instead of hanging the test run.
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = sender.send(RunningCheck::acquire(reminder_id).is_none());
+        });
+        let Ok(skipped) = receiver.recv_timeout(Duration::from_secs(5)) else {
+            // The stuck thread holds the lock, so dropping our guard would
+            // block as well.
+            std::mem::forget(running);
+            panic!("an overlapping acquire never returned");
+        };
+        assert!(skipped, "a tick during a running check is skipped");
+        assert!(
+            RunningCheck::acquire(reminder_id).is_none(),
+            "the running check still holds its slot"
+        );
+
+        drop(running);
+        assert!(
+            RunningCheck::acquire(reminder_id).is_some(),
+            "the slot frees when the check ends"
+        );
     }
 
     #[test]
