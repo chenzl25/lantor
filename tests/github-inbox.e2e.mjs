@@ -103,6 +103,7 @@ const detailFixtures = () => ({
   "org/repo#101": {
     name_with_owner: "org/repo", number: 101, kind: "pull", state: "open", is_draft: false,
     author_login: "alice", author_avatar_url: avatarDataUrl("A"), author_association: "CONTRIBUTOR",
+    author_org: "Acme Corp", author_org_source: "company", author_orgs: ["org", "acme-hq"],
     author_pr_count: 14, author_merged_pr_count: 11, review_decision: "APPROVED",
     approvers: [
       { login: "bob", avatar_url: avatarDataUrl("B") },
@@ -118,6 +119,7 @@ const detailFixtures = () => ({
   "org/docs#102": {
     name_with_owner: "org/docs", number: 102, kind: "issue", state: "open", is_draft: false,
     author_login: "eve", author_avatar_url: avatarDataUrl("E"), author_association: "NONE",
+    author_org: "", author_org_source: "", author_orgs: [],
     author_pr_count: null, author_merged_pr_count: null, review_decision: "",
     approvers: [], changes_requested_by: [],
     reactions: [{ content: "EYES", count: 2 }],
@@ -129,6 +131,7 @@ const detailFixtures = () => ({
   "org/repo#105": {
     name_with_owner: "org/repo", number: 105, kind: "pull", state: "open", is_draft: false,
     author_login: "frank", author_avatar_url: avatarDataUrl("F"), author_association: "FIRST_TIME_CONTRIBUTOR",
+    author_org: "cloud-labs.io", author_org_source: "commit_email", author_orgs: ["cloud-labs"],
     author_pr_count: 1, author_merged_pr_count: 0, review_decision: "CHANGES_REQUESTED",
     approvers: [], changes_requested_by: [{ login: "bob", avatar_url: avatarDataUrl("B") }],
     reactions: [],
@@ -140,6 +143,7 @@ const detailFixtures = () => ({
   "org/repo#106": {
     name_with_owner: "org/repo", number: 106, kind: "issue", state: "open", is_draft: false,
     author_login: "grace", author_avatar_url: avatarDataUrl("G"), author_association: "MEMBER",
+    author_org: "Core Team", author_org_source: "public_org", author_orgs: ["Core Team"],
     author_pr_count: null, author_merged_pr_count: null, review_decision: "",
     approvers: [], changes_requested_by: [],
     reactions: [{ content: "THUMBS_UP", count: 2 }],
@@ -306,13 +310,20 @@ async function run(engine, name, contextOptions) {
     const row101 = panel.locator('.github-inbox-row[data-thread-id="101"]');
     await row101.locator('.github-reference[data-status="open"]').waitFor();
     await row101.locator(".github-inbox-author", { hasText: "@alice" }).waitFor();
+    const row101Org = row101.locator(".github-inbox-author-org", { hasText: "Acme Corp" });
+    await row101Org.waitFor();
+    assert.ok((await row101Org.getAttribute("title"))?.includes("GitHub profile company"), name);
     await row101.locator(".github-inbox-pr-count", { hasText: "14 PRs" }).waitFor();
     await row101.locator(".github-inbox-review-badge.approved", { hasText: "2 approved" }).waitFor();
     await row101.locator(".github-inbox-reaction", { hasText: "👍" }).filter({ hasText: "3" }).waitFor();
     await row101.locator(".github-inbox-activity", { hasText: "@carol" }).waitFor();
     await row101.locator(".github-inbox-activity-event", { hasText: "pushed" }).waitFor();
     await tab("Participating").click();
+    const row102 = panel.locator('.github-inbox-row[data-thread-id="102"]');
+    await row102.locator(".github-inbox-author", { hasText: "@eve" }).waitFor();
+    assert.equal(await row102.locator(".github-inbox-author-org").count(), 0, `${name}: omits empty org badge`);
     const row105 = panel.locator('.github-inbox-row[data-thread-id="105"]');
+    await row105.locator(".github-inbox-author-org", { hasText: "cloud-labs.io" }).waitFor();
     await row105.locator(".github-inbox-pr-count.first-time", { hasText: "1st PR" }).waitFor();
     await row105.locator(".github-inbox-review-badge.changes", { hasText: "Changes requested" }).waitFor();
     // One repository: the rail lists them beside the list; phones use a menu.
@@ -449,8 +460,15 @@ async function runLinked(engine, name, contextOptions) {
     const card = page.locator(".github-pull-card", { hasText: "Assigned pull request" });
     await card.locator("mark.notification", { hasText: "assigned" }).waitFor();
     await card.locator(".github-inbox-author", { hasText: "@frank" }).waitFor();
+    await card.locator(".github-inbox-author-org", { hasText: "cloud-labs.io" }).waitFor();
     await card.locator(".github-inbox-pr-count.first-time", { hasText: "1st PR" }).waitFor();
     await card.locator(".github-inbox-review-badge.changes", { hasText: "Changes requested" }).waitFor();
+    // PR search also matches by the author's organization.
+    const prSearch = page.getByLabel("Search GitHub pull requests");
+    await prSearch.fill("cloud-labs");
+    assert.equal(await page.locator(".github-pull-card").count(), 1, `${name}: search filters PRs by author org`);
+    await prSearch.fill("");
+    assert.equal(await page.locator(".github-pull-card").count(), 2, `${name}: clearing org search restores PR list`);
     assert.equal(await page.locator(".github-pull-card.unread").count(), 1, `${name}: only #105 is unread`);
     await card.locator(".github-pull-title").click();
     await page.locator(".github-pull-card.unread").waitFor({ state: "detached" });
@@ -486,15 +504,15 @@ async function runLinked(engine, name, contextOptions) {
     panel = await openInbox(page, mobile);
     await inboxRow("105").getByRole("button", { name: "Review with agent" }).click();
     const dialog = page.getByRole("dialog", { name: "Review org/repo#105" });
+    await dialog.getByText("by @frank · cloud-labs.io").waitFor();
     await dialog.getByRole("button", { name: "Start review" }).click();
     await panel.waitFor({ state: "detached" });
     assert.deepEqual(calls("/api/create_github_review_task"), [{ channelId, pullNumber: 105, agentId: agent.id }], name);
     await page.locator(`.thread [data-message-id="${reply.id}"]`).waitFor();
 
     // Starting a review with an optional focus note from the GitHub tab sends the trimmed focus.
-    if (mobile) {
-      await page.getByRole("button", { name: "Back to channel" }).click();
-    }
+    // Desktop threads default to Focus mode, so both desktop and mobile return via Back to channel.
+    await page.getByRole("button", { name: "Back to channel" }).click();
     await githubTab.click();
     const tabCard = page.locator(".github-pull-card", { hasText: "Assigned pull request" });
     await tabCard.getByRole("button", { name: "Review with agent" }).click();

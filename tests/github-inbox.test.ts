@@ -15,6 +15,8 @@ import {
 import {
   clearGithubInboxDetails,
   getGithubInboxDetail,
+  githubAuthorOrgBadge,
+  githubAuthorOrgSearchTerms,
   githubAuthorPrBadge,
   githubDiscussionSummary,
   githubInboxDetailKey,
@@ -175,6 +177,39 @@ test("author PR badge highlights first-time PRs and summarizes repo history", ()
   assert.equal(githubAuthorPrBadge(detailFixture({ author_pr_count: null })), null);
 });
 
+test("author organization badge formats source tooltip, public orgs, and search terms", () => {
+  assert.equal(githubAuthorOrgBadge(detailFixture()), null);
+  assert.deepEqual(githubAuthorOrgSearchTerms(detailFixture()), []);
+
+  const fromCompany = githubAuthorOrgBadge(detailFixture({
+    author_org: "Acme Corp",
+    author_org_source: "company",
+    author_orgs: ["org", "acme-hq"],
+  }));
+  assert.deepEqual(fromCompany, {
+    label: "Acme Corp",
+    title: "Acme Corp · GitHub profile company · GitHub orgs: org, acme-hq",
+  });
+
+  const fromCommitEmail = githubAuthorOrgBadge(detailFixture({
+    author_org: "cloud-labs.io",
+    author_org_source: "commit_email",
+    author_orgs: [],
+  }));
+  assert.deepEqual(fromCommitEmail, {
+    label: "cloud-labs.io",
+    title: "cloud-labs.io · PR commit email domain",
+  });
+
+  assert.deepEqual(
+    githubAuthorOrgSearchTerms(detailFixture({
+      author_org: "Acme Corp",
+      author_orgs: ["acme-hq"],
+    })),
+    ["Acme Corp", "acme-hq"],
+  );
+});
+
 test("review badge distinguishes changes requested, approvals, and open PRs awaiting review", () => {
   const approved = githubReviewBadge(detailFixture({
     review_decision: "APPROVED",
@@ -247,6 +282,18 @@ test("seeded details hydrate synchronously, snapshot cleanly, and resist stale r
   // A late resume-copy hydration must never overwrite newer live server data.
   seedGithubInboxDetails([olderResume], { fromResumeCopy: true, now: 3_000 });
   assert.equal(getGithubInboxDetail(key)?.review_decision, "APPROVED");
+
+  // Updating author organization during revalidation updates the cached detail object.
+  const withOrg = detailFixture({
+    author_login: "alice",
+    review_decision: "APPROVED",
+    author_org: "Acme Corp",
+    author_org_source: "company",
+    author_orgs: ["acme-hq"],
+  });
+  seedGithubInboxDetails([withOrg], { fromResumeCopy: false, now: 4_000 });
+  assert.equal(getGithubInboxDetail(key)?.author_org, "Acme Corp");
+  assert.deepEqual(getGithubInboxDetail(key)?.author_orgs, ["acme-hq"]);
 
   const snap = snapshotGithubInboxDetails();
   assert.equal(snap.length, 1);

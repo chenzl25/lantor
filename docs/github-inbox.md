@@ -106,9 +106,20 @@ count it; `github_repository_bound` does the same, and a new review or issue
 task also reloads the inbox for its thread link. The panel's actions return the
 stored inbox, so the panel updates without waiting for the event.
 
-Rich PR and issue details (author avatar and repo PR count, review decision and
-approvers, reactions, and recent comment/activity) are cached locally in SQLite
-(`github_inbox_detail_cache` and `github_author_repo_pr_cache`):
+Rich PR and issue details (author avatar, organization, and repo PR count,
+review decision and approvers, reactions, and recent comment/activity) are
+cached locally in SQLite (`github_inbox_detail_cache` and
+`github_author_repo_pr_cache`):
+
+- Author organization is resolved in priority order from the same GraphQL batch
+  at zero extra query cost: GitHub profile `company`, corporate commit email
+  domain (matching the PR author and excluding personal/noreply domains),
+  corporate profile email domain, non-repository organization fork owner, and
+  public GitHub organizations. The resolved badge appears beside `@login` on
+  both the GitHub inbox and channel GitHub tabs (with source and public orgs in
+  its tooltip) and is searchable in the channel PR/issue search boxes. Existing
+  SQLite rows with an older `detail_schema_version` render immediately via SWR
+  and backfill once in the background.
 
 - `load_github_inbox` and `load_github_review_queue` inline already-cached
   details straight from SQLite (no network calls) so opening notifications or a
