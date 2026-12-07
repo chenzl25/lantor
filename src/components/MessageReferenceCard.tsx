@@ -2,7 +2,7 @@ import { Hash, MessageSquare, PanelRightOpen, X } from "lucide-react";
 import { useSyncExternalStore, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
 import { createRoot } from "react-dom/client";
 import type { Channel, Message } from "../types";
-import { formatTime } from "../ui-utils";
+import { formatChannelNameLabel, formatTime } from "../ui-utils";
 import { markdownPreviewText } from "../markdown-preview";
 import {
   type ResolvedMessageReference,
@@ -56,7 +56,7 @@ function referenceLabel(reference: ResolvedMessageReference) {
 
 function referenceMeta(reference: ResolvedMessageReference) {
   const parts = [
-    reference.channel ? `#${reference.channel.name}` : "Unknown channel",
+    reference.channel ? formatChannelNameLabel(reference.channel.name) : "Unknown channel",
     reference.message?.sender_name ?? "Unknown sender",
   ];
   if (reference.kind === "thread" && reference.replyCount !== null) {
@@ -168,7 +168,7 @@ export function MessageReferenceCard({
   };
 
   if (compact) {
-    const channelLabel = reference.channel ? `#${reference.channel.name}` : "Unknown channel";
+    const channelLabel = reference.channel ? formatChannelNameLabel(reference.channel.name) : "Unknown channel";
     const senderLabel = reference.message?.sender_name ?? "Unknown";
     return (
       <span

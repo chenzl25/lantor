@@ -41,6 +41,19 @@ export function visibleAgentDescription(description: string) {
   return /^local agent\.?$/i.test(trimmed) ? "" : trimmed;
 }
 
+/** Internal DM channels are stored as `dm:<uuid>` in `channels.name`. */
+export function isDmChannelName(name: string | null | undefined): boolean {
+  return typeof name === "string" && name.trim().toLowerCase().startsWith("dm:");
+}
+
+/** Formats a channel name for UI badges/labels: `#name` for channels, `dmLabel` for DMs. */
+export function formatChannelNameLabel(name: string | null | undefined, dmLabel = "DM"): string {
+  const trimmed = name?.trim() ?? "";
+  if (!trimmed) return "";
+  if (isDmChannelName(trimmed)) return dmLabel;
+  return trimmed.startsWith("#") ? trimmed : `#${trimmed}`;
+}
+
 // Named presets are stable locale/options cache keys. Cache formatters, not
 // formatted labels: Today/Yesterday and relative time must still advance.
 const TIME_FORMAT_OPTIONS = {

@@ -189,7 +189,7 @@ import {
   ThreadActivity,
   ThreadMessagePage,
 } from "./types";
-import { agentRequestSourceLabel, firstLines, formatTime, visibleChannelDescription } from "./ui-utils";
+import { agentRequestSourceLabel, firstLines, formatTime, isDmChannelName, visibleChannelDescription } from "./ui-utils";
 import { markdownPreviewText } from "./markdown-preview";
 import { loadGithubReferences } from "./github-references";
 import {
@@ -3877,7 +3877,7 @@ function App() {
         id: item.id,
         kind: "task",
         title: `#${item.number} ${item.title}`,
-        detail: `${item.channel_name} · ${item.status.replace("_", " ")}`,
+        detail: `${isDmChannelName(item.channel_name) ? "DM" : item.channel_name} · ${item.status.replace("_", " ")}`,
         excerpt: item.assignee_name ? `Assigned to ${item.assignee_name}` : "Unassigned",
         createdAt: item.updated_at,
         channelId: item.channel_id,

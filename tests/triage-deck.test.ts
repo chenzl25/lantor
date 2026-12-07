@@ -18,6 +18,7 @@ import {
   triageSwipeThreshold,
 } from "../src/triage-deck";
 import type { Agent, AgentActivity, AgentRun, AgentWorkItem, Artifact, Channel, Decision, Message, Task, ThreadActivity } from "../src/types";
+import { formatChannelNameLabel, isDmChannelName } from "../src/ui-utils";
 
 const NOW = Date.parse("2026-12-05T12:00:00Z");
 
@@ -368,4 +369,17 @@ test("triage swipe capabilities, thresholds, rubber-banding, and velocity releas
   assert.equal(isDelayedDirectTouchMouseDown(10), true);
   assert.equal(isDelayedDirectTouchMouseDown(57), true);
   assert.equal(isDelayedDirectTouchMouseDown(127), true);
+});
+
+test("formatChannelNameLabel hides internal dm:<uuid> channel names behind a clean DM label", () => {
+  assert.equal(isDmChannelName("dm:6d459443-8b58-4707-8100-febe65e4ae02"), true);
+  assert.equal(isDmChannelName("DM:abc"), true);
+  assert.equal(isDmChannelName("vllm-dev"), false);
+  assert.equal(isDmChannelName(null), false);
+
+  assert.equal(formatChannelNameLabel("dm:6d459443-8b58-4707-8100-febe65e4ae02"), "DM");
+  assert.equal(formatChannelNameLabel("dm:6d459443-8b58-4707-8100-febe65e4ae02", "Direct message"), "Direct message");
+  assert.equal(formatChannelNameLabel("vllm-dev"), "#vllm-dev");
+  assert.equal(formatChannelNameLabel("#lantor-dev"), "#lantor-dev");
+  assert.equal(formatChannelNameLabel(""), "");
 });

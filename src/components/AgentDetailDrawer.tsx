@@ -28,6 +28,7 @@ import {
   normalizeAntigravityReasoningEffortForModel,
   splitAntigravityLegacyModel,
 } from "../types";
+import { formatChannelNameLabel } from "../ui-utils";
 import { AgentAvatar } from "./AgentAvatar";
 import { AgentCliVersion } from "./AgentCliVersion";
 import { AgentSubscriptionUsage } from "./AgentSubscriptionUsage";
@@ -368,7 +369,7 @@ function runStatusLabel(status: string) {
 }
 
 function workItemLocationLabel(item: AgentWorkItem) {
-  if (item.channel_name) return `#${item.channel_name}`;
+  if (item.channel_name) return formatChannelNameLabel(item.channel_name, "Direct message");
   if (item.channel_id) return "Direct message";
   return "Agent inbox";
 }
@@ -1245,7 +1246,7 @@ export function AgentDetailDrawer({
                         <small>
                           {loop ? `Next ${formatReminderTime(reminder.due_at)}` : formatReminderTime(reminder.due_at)}
                           {!loop && cadence ? ` · ${cadence}` : ""}
-                          {reminder.channel_name ? ` · #${reminder.channel_name}` : ""}
+                          {reminder.channel_name ? ` · ${formatChannelNameLabel(reminder.channel_name)}` : ""}
                         </small>
                         <button
                           type="button"
