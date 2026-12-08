@@ -84,6 +84,22 @@ export function pinpointNumberBadge(index: number): string {
   return CIRCLED_NUMBERS[index] ?? `#${index + 1}`;
 }
 
+/**
+ * Detects macOS 27 WKWebView's touch-to-mouse pre-warp jump where a synthesized
+ * `pointerdown` (`pointerType === "mouse"`) lands at the previous cursor location
+ * and the very first move/up sample teleports straight to the finger contact point.
+ */
+export function isCursorWarpJump(
+  start: PinpointPoint,
+  next: PinpointPoint,
+  elapsedMs: number,
+  minDistancePx = 42,
+  maxWindowMs = 140,
+): boolean {
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 0 || elapsedMs > maxWindowMs) return false;
+  return Math.hypot(next.x - start.x, next.y - start.y) >= minDistancePx;
+}
+
 export function simplifyStrokePoints(
   points: readonly PinpointPoint[],
   minDistance = 2.2,

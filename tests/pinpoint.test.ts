@@ -5,6 +5,7 @@ import {
   annotationBounds,
   annotationInspectPoint,
   formatPinpointMessage,
+  isCursorWarpJump,
   pinpointNumberBadge,
   simplifyStrokePoints,
   type PinpointAnnotation,
@@ -122,6 +123,17 @@ test("formatPinpointMessage formats live-ui metadata, DOM overflow diagnostics, 
     context,
   });
   assert.ok(deduplicated.startsWith("Hey @pedro fix this spacing\n"));
+});
+
+test("isCursorWarpJump detects macOS 27 pre-warp mouse jumps without flagging normal drags", () => {
+  // Stale cursor at (665, 195) jumping to finger at (1140, 140) 14ms after pointerdown -> warp jump!
+  assert.equal(isCursorWarpJump({ x: 665, y: 195 }, { x: 1140, y: 140 }, 14), true);
+  // Smaller 89px warp right after touch onset -> warp jump!
+  assert.equal(isCursorWarpJump({ x: 415, y: 240 }, { x: 485, y: 295 }, 24), true);
+  // Normal mouse drag step (18px in 12ms) -> NOT a warp jump.
+  assert.equal(isCursorWarpJump({ x: 400, y: 300 }, { x: 418, y: 302 }, 12), false);
+  // Slow drag after 220ms pause -> NOT a warp jump.
+  assert.equal(isCursorWarpJump({ x: 400, y: 300 }, { x: 520, y: 300 }, 220), false);
 });
 
 test("formatPinpointMessage formats image annotation mode concisely", () => {

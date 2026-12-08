@@ -390,17 +390,41 @@ async function runDesktopBrowserFlow(engine, name, captureShots = false) {
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(origin);
-    await page.locator(".quick-actions").getByRole("button", { name: "Pinpoint" }).waitFor();
+    await page.locator(".quick-actions").getByRole("button", { name: /Needs you/ }).waitFor();
+
+    // Desktop sidebar omits a dedicated Pinpoint button (triggered via Cmd/Ctrl+Shift+P instead).
+    assert.equal(
+      await page.locator(".quick-actions").getByRole("button", { name: "Pinpoint" }).count(),
+      0,
+      `${name}: desktop sidebar should not render a Pinpoint quick-action row`,
+    );
 
     // Locate a real target button in the live UI BEFORE opening Pinpoint.
     const needsYouBtn = page.locator(".quick-actions").getByRole("button", { name: /Needs you/ });
     const targetBox = await needsYouBtn.boundingBox();
     assert.ok(targetBox, `${name}: Needs you button should be visible`);
 
-    // 1. Open Live Pinpoint UI from sidebar button.
-    await page.locator(".quick-actions").getByRole("button", { name: "Pinpoint" }).click();
+    // 1. Open Live Pinpoint UI via global Cmd/Ctrl+Shift+P shortcut.
+    await page.keyboard.press("Control+Shift+KeyP");
     const dialog = page.getByRole("dialog", { name: "Pinpoint UI" });
     await dialog.waitFor();
+
+    // 1b. Simulate a macOS 27 WKWebView cursor-warp jump: pointerdown at stale far-right cursor,
+    //     immediately followed by pointermove on Needs you -> must re-anchor and NOT keep the stale tail!
+    await page.evaluate(({ tx, ty }) => {
+      const canvas = document.querySelector('[data-testid="pinpoint-canvas"]');
+      canvas.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse", button: 0, pointerId: 33, clientX: 980, clientY: 620 }));
+      canvas.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse", button: 0, pointerId: 33, clientX: tx, clientY: ty }));
+      canvas.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse", button: 0, pointerId: 33, clientX: tx + 14, clientY: ty + 8 }));
+      canvas.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "mouse", button: 0, pointerId: 33, clientX: tx + 18, clientY: ty + 10 }));
+    }, { tx: targetBox.x + targetBox.width / 2, ty: targetBox.y + targetBox.height / 2 });
+    await dialog.locator(".pinpoint-chip").first().waitFor();
+    const warpedChipText = await dialog.locator(".pinpoint-chip-text").first().textContent();
+    assert.ok(
+      warpedChipText && warpedChipText.includes("button.channel.quick-action-row"),
+      `${name}: cursor-warp re-anchor should inspect target under finger instead of stale cursor, got "${warpedChipText}"`,
+    );
+    await dialog.getByRole("button", { name: "Clear all marks" }).click();
 
     // 2. Circle the Needs you button with default Pen tool -> auto-detects DOM element through inert layer!
     await drawCircle(page, targetBox.x + targetBox.width / 2, targetBox.y + targetBox.height / 2, 26);
@@ -619,8 +643,8 @@ async function runSimulatedTauriDirectTouch() {
     });
 
     await page2.goto(origin);
-    await page2.locator(".quick-actions").getByRole("button", { name: "Pinpoint" }).waitFor();
-    await page2.locator(".quick-actions").getByRole("button", { name: "Pinpoint" }).click();
+    await page2.locator(".quick-actions").getByRole("button", { name: /Needs you/ }).waitFor();
+    await page2.keyboard.press("Control+Shift+KeyP");
     const dialog = page2.getByRole("dialog", { name: "Pinpoint UI" });
     await dialog.waitFor();
 
