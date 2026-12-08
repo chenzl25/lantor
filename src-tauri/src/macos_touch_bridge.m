@@ -1,0 +1,492 @@
+#import <AppKit/AppKit.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <Foundation/Foundation.h>
+#import <WebKit/WebKit.h>
+#import <objc/message.h>
+#import <stdatomic.h>
+#import <stdint.h>
+#import <string.h>
+
+typedef struct {
+    uint32_t display_id;
+    uint8_t builtin;
+    uint8_t os_touch_capabilities;
+    uint8_t touch_swipe_navigation_enabled;
+    char screen_name[128];
+} LantorScreenInfoC;
+
+typedef struct {
+    uint64_t identity_hash;
+    double x;
+    double y;
+    uint8_t phase;
+    uint8_t coalesced;
+} LantorDirectTouchPointC;
+
+typedef void (*LantorScreenChangeFn)(void *ctx, const LantorScreenInfoC *info);
+typedef void (*LantorInputModeChangeFn)(void *ctx, uint8_t is_touch, uint32_t display_id);
+typedef void (*LantorDirectTouchFn)(
+    void *ctx,
+    uint8_t phase,
+    uint32_t active_count,
+    uint32_t display_id,
+    const LantorDirectTouchPointC *points,
+    uint32_t point_count,
+    double timestamp_ms
+);
+typedef void (*LantorMultiTouchGestureFn)(void *ctx, uint8_t kind, uint8_t direction);
+
+typedef struct {
+    LantorScreenChangeFn on_screen_change;
+    LantorInputModeChangeFn on_input_mode_change;
+    LantorDirectTouchFn on_direct_touch;
+    LantorMultiTouchGestureFn on_multi_touch_gesture;
+} LantorTouchCallbacksC;
+
+enum {
+    LANTOR_TOUCH_PHASE_BEGAN = 1,
+    LANTOR_TOUCH_PHASE_MOVED = 2,
+    LANTOR_TOUCH_PHASE_STATIONARY = 3,
+    LANTOR_TOUCH_PHASE_ENDED = 4,
+    LANTOR_TOUCH_PHASE_CANCELLED = 5,
+};
+
+enum {
+    LANTOR_GESTURE_TWO_FINGER_SWIPE = 1,
+    LANTOR_GESTURE_THREE_FINGER_SWIPE = 2,
+};
+
+enum {
+    LANTOR_DIR_LEFT = 1,
+    LANTOR_DIR_RIGHT = 2,
+    LANTOR_DIR_UP = 3,
+    LANTOR_DIR_DOWN = 4,
+};
+
+// macOS 27 synthesizes mouse/scroll events up to ~130ms after direct touch onset;
+// keep a tight 260ms synthesis suppression window so synthesized events never flip
+// the UI back to pointer mode while a finger gesture is in flight.
+static const double kTouchSynthesisWindowMs = 260.0;
+static const double kPointerMoveResetThresholdPt = 8.0;
+static const double kTwoFingerSwipeThresholdPt = 78.0;
+static const double kThreeFingerSwipeThresholdPt = 72.0;
+static const double kGestureAxisRatio = 1.45;
+#define LANTOR_MAX_TOUCH_POINTS_PER_CALLBACK 64
+
+static double lantor_now_ms(void) {
+    return NSProcessInfo.processInfo.systemUptime * 1000.0;
+}
+
+static uint8_t lantor_map_touch_phase(NSTouchPhase phase) {
+    if (phase & NSTouchPhaseBegan) return LANTOR_TOUCH_PHASE_BEGAN;
+    if (phase & NSTouchPhaseMoved) return LANTOR_TOUCH_PHASE_MOVED;
+    if (phase & NSTouchPhaseStationary) return LANTOR_TOUCH_PHASE_STATIONARY;
+    if (phase & NSTouchPhaseEnded) return LANTOR_TOUCH_PHASE_ENDED;
+    return LANTOR_TOUCH_PHASE_CANCELLED;
+}
+
+static uint32_t lantor_display_id_for_screen(NSScreen *screen) {
+    if (!screen) return 0;
+    NSNumber *screenNumber = screen.deviceDescription[@"NSScreenNumber"];
+    return screenNumber ? (uint32_t)screenNumber.unsignedIntValue : 0;
+}
+
+static uint8_t lantor_screen_os_touch_capabilities(NSScreen *screen) {
+    if (!screen) return 0;
+    SEL sel = NSSelectorFromString(@"touchCapabilities");
+    if (![screen respondsToSelector:sel]) return 0;
+    NSUInteger caps = ((NSUInteger (*)(id, SEL))objc_msgSend)(screen, sel);
+    // Bit 0 is NSScreenTouchCapabilitiesMultiTouch on macOS 27+.
+    return (caps & 1UL) ? 1 : 0;
+}
+
+static uint8_t lantor_touch_swipe_navigation_enabled(void) {
+    SEL sel = NSSelectorFromString(@"isTouchSwipeNavigationEnabled");
+    if (![NSEvent respondsToSelector:sel]) return 1;
+    BOOL enabled = ((BOOL (*)(id, SEL))objc_msgSend)([NSEvent class], sel);
+    return enabled ? 1 : 0;
+}
+
+static void lantor_fill_screen_info(NSScreen *screen, LantorScreenInfoC *out) {
+    memset(out, 0, sizeof(*out));
+    if (!screen) {
+        out->touch_swipe_navigation_enabled = lantor_touch_swipe_navigation_enabled();
+        return;
+    }
+    uint32_t displayId = lantor_display_id_for_screen(screen);
+    out->display_id = displayId;
+    out->builtin = (displayId != 0 && CGDisplayIsBuiltin((CGDirectDisplayID)displayId)) ? 1 : 0;
+    out->os_touch_capabilities = lantor_screen_os_touch_capabilities(screen);
+    out->touch_swipe_navigation_enabled = lantor_touch_swipe_navigation_enabled();
+    NSString *name = screen.localizedName ?: @"Display";
+    const char *utf8 = name.UTF8String;
+    if (utf8) {
+        strlcpy(out->screen_name, utf8, sizeof(out->screen_name));
+    }
+}
+
+@interface LantorTouchBridge : NSObject {
+    __weak NSWindow *_window;
+    __weak NSView *_webView;
+    void *_ctx;
+    LantorTouchCallbacksC _callbacks;
+    id _eventMonitor;
+    id _screenObserver;
+    id _screenParamsObserver;
+    id _closeObserver;
+    _Atomic uint8_t _streamMovesEnabled;
+
+    BOOL _inTouchMode;
+    uint32_t _activeDirectTouchCount;
+    double _lastDirectTouchMs;
+    BOOL _hasPointerOrigin;
+    NSPoint _pointerOrigin;
+
+    uint32_t _multiGestureFingerCount;
+    BOOL _multiGestureFired;
+    NSPoint _multiGestureOrigin;
+}
+- (instancetype)initWithWindow:(NSWindow *)window
+                       webView:(NSView *)webView
+                           ctx:(void *)ctx
+                     callbacks:(LantorTouchCallbacksC)callbacks;
+- (void)setStreamMovesEnabled:(BOOL)enabled;
+- (void)teardown;
+@end
+
+@implementation LantorTouchBridge
+
+- (instancetype)initWithWindow:(NSWindow *)window
+                       webView:(NSView *)webView
+                           ctx:(void *)ctx
+                     callbacks:(LantorTouchCallbacksC)callbacks {
+    self = [super init];
+    if (!self) return nil;
+    _window = window;
+    _webView = webView;
+    _ctx = ctx;
+    _callbacks = callbacks;
+    atomic_store(&_streamMovesEnabled, 0);
+    _inTouchMode = NO;
+    _activeDirectTouchCount = 0;
+    _lastDirectTouchMs = -1e9;
+    _hasPointerOrigin = NO;
+    _multiGestureFingerCount = 0;
+    _multiGestureFired = NO;
+
+    [self emitCurrentScreenInfo];
+    [self installObserversAndMonitor];
+    return self;
+}
+
+- (void)setStreamMovesEnabled:(BOOL)enabled {
+    atomic_store(&_streamMovesEnabled, enabled ? 1 : 0);
+}
+
+- (void)emitCurrentScreenInfo {
+    NSWindow *window = _window;
+    if (!window || !_callbacks.on_screen_change) return;
+    NSScreen *screen = window.screen ?: [NSScreen mainScreen];
+    LantorScreenInfoC info;
+    lantor_fill_screen_info(screen, &info);
+    _callbacks.on_screen_change(_ctx, &info);
+}
+
+- (void)setTouchMode:(BOOL)isTouch displayId:(uint32_t)displayId {
+    if (_inTouchMode == isTouch) return;
+    _inTouchMode = isTouch;
+    _hasPointerOrigin = NO;
+    if (_callbacks.on_input_mode_change) {
+        _callbacks.on_input_mode_change(_ctx, isTouch ? 1 : 0, displayId);
+    }
+}
+
+- (void)installObserversAndMonitor {
+    NSWindow *window = _window;
+    if (!window) return;
+
+    __weak LantorTouchBridge *weakSelf = self;
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+
+    _screenObserver = [nc addObserverForName:NSWindowDidChangeScreenNotification
+                                      object:window
+                                       queue:[NSOperationQueue mainQueue]
+                                  usingBlock:^(__unused NSNotification *note) {
+        LantorTouchBridge *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [strongSelf emitCurrentScreenInfo];
+    }];
+
+    _screenParamsObserver = [nc addObserverForName:NSApplicationDidChangeScreenParametersNotification
+                                            object:nil
+                                             queue:[NSOperationQueue mainQueue]
+                                        usingBlock:^(__unused NSNotification *note) {
+        LantorTouchBridge *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [strongSelf emitCurrentScreenInfo];
+    }];
+
+    _closeObserver = [nc addObserverForName:NSWindowWillCloseNotification
+                                     object:window
+                                      queue:[NSOperationQueue mainQueue]
+                                 usingBlock:^(__unused NSNotification *note) {
+        LantorTouchBridge *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [strongSelf teardown];
+    }];
+
+    NSEventMask mask = NSEventMaskDirectTouch
+        | NSEventMaskLeftMouseDown
+        | NSEventMaskRightMouseDown
+        | NSEventMaskMouseMoved
+        | NSEventMaskScrollWheel;
+
+    _eventMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask
+                                                          handler:^NSEvent *(NSEvent *event) {
+        LantorTouchBridge *strongSelf = weakSelf;
+        if (strongSelf) {
+            [strongSelf handleEvent:event];
+        }
+        return event;
+    }];
+}
+
+- (NSPoint)cssPointForTouch:(NSTouch *)touch inView:(NSView *)view {
+    if (!view) return NSZeroPoint;
+    NSPoint local = [touch locationInView:view];
+    CGFloat y = view.isFlipped ? local.y : (view.bounds.size.height - local.y);
+    return NSMakePoint(local.x, y);
+}
+
+- (void)handleDirectTouchEvent:(NSEvent *)event {
+    NSWindow *window = _window;
+    NSView *view = _webView ?: window.contentView;
+    if (!window || !view) return;
+
+    NSSet<NSTouch *> *rawTouches = [event touchesMatchingPhase:NSTouchPhaseAny inView:view];
+    if (rawTouches.count == 0) {
+        rawTouches = [event allTouches];
+    }
+
+    NSMutableArray<NSTouch *> *directTouches = [NSMutableArray arrayWithCapacity:rawTouches.count];
+    uint32_t activeCount = 0;
+    BOOL hasBegan = NO;
+    BOOL hasMoved = NO;
+    BOOL hasEnded = NO;
+    BOOL hasCancelled = NO;
+    double sumX = 0.0;
+    double sumY = 0.0;
+
+    for (NSTouch *touch in rawTouches) {
+        if (touch.type != NSTouchTypeDirect) continue;
+        [directTouches addObject:touch];
+        NSTouchPhase p = touch.phase;
+        if (p & NSTouchPhaseTouching) {
+            activeCount += 1;
+            NSPoint pt = [self cssPointForTouch:touch inView:view];
+            sumX += pt.x;
+            sumY += pt.y;
+        }
+        if (p & NSTouchPhaseBegan) hasBegan = YES;
+        if (p & NSTouchPhaseMoved) hasMoved = YES;
+        if (p & NSTouchPhaseEnded) hasEnded = YES;
+        if (p & NSTouchPhaseCancelled) hasCancelled = YES;
+    }
+
+    if (directTouches.count == 0) return;
+
+    double nowMs = lantor_now_ms();
+    uint32_t displayId = lantor_display_id_for_screen(window.screen);
+    _activeDirectTouchCount = activeCount;
+    _lastDirectTouchMs = nowMs;
+    [self setTouchMode:YES displayId:displayId];
+
+    // Multi-finger gesture recognition directly from NSTouchTypeDirect touches.
+    if (activeCount == 2 || activeCount == 3) {
+        NSPoint centroid = NSMakePoint(sumX / (double)activeCount, sumY / (double)activeCount);
+        if (_multiGestureFingerCount != activeCount) {
+            _multiGestureFingerCount = activeCount;
+            _multiGestureOrigin = centroid;
+            _multiGestureFired = NO;
+        } else if (!_multiGestureFired) {
+            double dx = centroid.x - _multiGestureOrigin.x;
+            double dy = centroid.y - _multiGestureOrigin.y;
+            double absDx = fabs(dx);
+            double absDy = fabs(dy);
+            if (activeCount == 2
+                && lantor_touch_swipe_navigation_enabled()
+                && absDx >= kTwoFingerSwipeThresholdPt
+                && absDx > absDy * kGestureAxisRatio) {
+                _multiGestureFired = YES;
+                if (_callbacks.on_multi_touch_gesture) {
+                    _callbacks.on_multi_touch_gesture(
+                        _ctx,
+                        LANTOR_GESTURE_TWO_FINGER_SWIPE,
+                        dx > 0 ? LANTOR_DIR_RIGHT : LANTOR_DIR_LEFT
+                    );
+                }
+            } else if (activeCount == 3
+                       && absDy >= kThreeFingerSwipeThresholdPt
+                       && absDy > absDx * kGestureAxisRatio) {
+                _multiGestureFired = YES;
+                if (_callbacks.on_multi_touch_gesture) {
+                    _callbacks.on_multi_touch_gesture(
+                        _ctx,
+                        LANTOR_GESTURE_THREE_FINGER_SWIPE,
+                        dy > 0 ? LANTOR_DIR_DOWN : LANTOR_DIR_UP
+                    );
+                }
+            }
+        }
+    } else if (activeCount == 0) {
+        _multiGestureFingerCount = 0;
+        _multiGestureFired = NO;
+    }
+
+    BOOL streamMoves = atomic_load(&_streamMovesEnabled) != 0;
+    BOOL isDiscrete = hasBegan || hasEnded || hasCancelled;
+    if (!isDiscrete && (!streamMoves || !hasMoved)) {
+        return;
+    }
+
+    if (!_callbacks.on_direct_touch) return;
+
+    LantorDirectTouchPointC points[LANTOR_MAX_TOUCH_POINTS_PER_CALLBACK];
+    uint32_t pointCount = 0;
+
+    for (NSTouch *touch in directTouches) {
+        if (pointCount >= LANTOR_MAX_TOUCH_POINTS_PER_CALLBACK) break;
+        uint64_t identityHash = (uint64_t)[(id<NSObject>)touch.identity hash];
+        if (streamMoves && [event respondsToSelector:@selector(coalescedTouchesForTouch:)]) {
+            NSArray<NSTouch *> *coalesced = [event coalescedTouchesForTouch:touch];
+            if (coalesced.count > 0) {
+                NSUInteger total = coalesced.count;
+                for (NSUInteger i = 0; i < total && pointCount < LANTOR_MAX_TOUCH_POINTS_PER_CALLBACK; i += 1) {
+                    NSTouch *sample = coalesced[i];
+                    NSPoint pt = [self cssPointForTouch:sample inView:view];
+                    points[pointCount].identity_hash = identityHash;
+                    points[pointCount].x = pt.x;
+                    points[pointCount].y = pt.y;
+                    points[pointCount].phase = lantor_map_touch_phase(sample.phase);
+                    points[pointCount].coalesced = (i + 1 < total) ? 1 : 0;
+                    pointCount += 1;
+                }
+                continue;
+            }
+        }
+        NSPoint pt = [self cssPointForTouch:touch inView:view];
+        points[pointCount].identity_hash = identityHash;
+        points[pointCount].x = pt.x;
+        points[pointCount].y = pt.y;
+        points[pointCount].phase = lantor_map_touch_phase(touch.phase);
+        points[pointCount].coalesced = 0;
+        pointCount += 1;
+    }
+
+    uint8_t summaryPhase = hasBegan
+        ? LANTOR_TOUCH_PHASE_BEGAN
+        : hasCancelled
+            ? LANTOR_TOUCH_PHASE_CANCELLED
+            : hasEnded
+                ? LANTOR_TOUCH_PHASE_ENDED
+                : LANTOR_TOUCH_PHASE_MOVED;
+
+    _callbacks.on_direct_touch(
+        _ctx,
+        summaryPhase,
+        activeCount,
+        displayId,
+        points,
+        pointCount,
+        nowMs
+    );
+}
+
+- (void)handleEvent:(NSEvent *)event {
+    NSWindow *window = _window;
+    if (!window || event.window != window) return;
+
+    if (event.type == NSEventTypeDirectTouch) {
+        [self handleDirectTouchEvent:event];
+        return;
+    }
+
+    // Touch-synthesized mouse/scroll events carry NSEventSubtypeTouch or arrive
+    // while fingers are touching or right after a direct touch ended.
+    if (event.subtype == NSEventSubtypeTouch) return;
+    double nowMs = lantor_now_ms();
+    if (_activeDirectTouchCount > 0 || (nowMs - _lastDirectTouchMs) < kTouchSynthesisWindowMs) {
+        return;
+    }
+
+    if (!_inTouchMode) return;
+
+    if (event.type == NSEventTypeMouseMoved) {
+        NSPoint loc = event.locationInWindow;
+        if (!_hasPointerOrigin) {
+            _hasPointerOrigin = YES;
+            _pointerOrigin = loc;
+            return;
+        }
+        double dist = hypot(loc.x - _pointerOrigin.x, loc.y - _pointerOrigin.y);
+        if (dist < kPointerMoveResetThresholdPt) return;
+    }
+
+    uint32_t displayId = lantor_display_id_for_screen(window.screen);
+    [self setTouchMode:NO displayId:displayId];
+}
+
+- (void)teardown {
+    if (_eventMonitor) {
+        [NSEvent removeMonitor:_eventMonitor];
+        _eventMonitor = nil;
+    }
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    if (_screenObserver) {
+        [nc removeObserver:_screenObserver];
+        _screenObserver = nil;
+    }
+    if (_screenParamsObserver) {
+        [nc removeObserver:_screenParamsObserver];
+        _screenParamsObserver = nil;
+    }
+    if (_closeObserver) {
+        [nc removeObserver:_closeObserver];
+        _closeObserver = nil;
+    }
+}
+
+- (void)dealloc {
+    [self teardown];
+}
+
+@end
+
+void *lantor_touch_bridge_install(
+    void *ns_window_ptr,
+    void *wk_webview_ptr,
+    void *ctx,
+    LantorTouchCallbacksC callbacks
+) {
+    if (!ns_window_ptr) return NULL;
+    NSWindow *window = (__bridge NSWindow *)ns_window_ptr;
+    NSView *webView = wk_webview_ptr ? (__bridge NSView *)wk_webview_ptr : window.contentView;
+    LantorTouchBridge *bridge = [[LantorTouchBridge alloc] initWithWindow:window
+                                                                  webView:webView
+                                                                      ctx:ctx
+                                                                callbacks:callbacks];
+    if (!bridge) return NULL;
+    return (void *)CFBridgingRetain(bridge);
+}
+
+void lantor_touch_bridge_set_stream_moves(void *handle, uint8_t enabled) {
+    if (!handle) return;
+    LantorTouchBridge *bridge = (__bridge LantorTouchBridge *)handle;
+    [bridge setStreamMovesEnabled:(enabled != 0)];
+}
+
+void lantor_touch_bridge_uninstall(void *handle) {
+    if (!handle) return;
+    LantorTouchBridge *bridge = (LantorTouchBridge *)CFBridgingRelease(handle);
+    [bridge teardown];
+}

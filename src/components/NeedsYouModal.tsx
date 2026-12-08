@@ -28,6 +28,11 @@ import { useMobileViewport } from "../hooks/useMobileViewport";
 import { isDomImeComposing, isEditableTarget } from "../input-utils";
 import { prefersReducedMotion } from "../mobile-back-swipe";
 import {
+  isRecentDirectTouch,
+  reportDirectTouchInteraction,
+  reportPointerInteraction,
+} from "../touch-bridge";
+import {
   TRIAGE_SWIPE_HORIZONTAL_RATIO,
   TRIAGE_SWIPE_LOCK_PX,
   addTriageSwipeSample,
@@ -384,6 +389,8 @@ function useHorizontalTriageSwipe(options: {
     // `pointerType: "mouse"` while delaying `mousedown` (40–130ms, often after
     // the first `pointermove`). Probe primary presses and immediately drop
     // synchronous real-mouse clicks in `onMouseDown`.
+    // When the native macOS 27 touch bridge sees an active direct finger on
+    // glass, promote immediately (0ms) instead of waiting for delayed mousedown.
     if (
       event.pointerType === "mouse"
       && event.button === 0
@@ -392,6 +399,12 @@ function useHorizontalTriageSwipe(options: {
       && !event.ctrlKey
       && !event.altKey
     ) {
+      if (isRecentDirectTouch()) {
+        reportDirectTouchInteraction();
+        onTouchInteractRef.current?.();
+        beginGesture("pointer", event.pointerId, event.clientX, event.clientY, event.target);
+        return;
+      }
       beginGesture("mouse-probe", event.pointerId, event.clientX, event.clientY, event.target);
     }
   };
@@ -406,10 +419,12 @@ function useHorizontalTriageSwipe(options: {
     const delayMs = performance.now() - state.downAt;
     if (isDelayedDirectTouchMouseDown(delayMs)) {
       state.promotedToTouch = true;
+      reportDirectTouchInteraction();
       onTouchInteractRef.current?.();
     } else {
       // Synchronous mouse/trackpad press: release immediately so native text selection works.
       gestureRef.current = null;
+      reportPointerInteraction();
       onPointerInteractRef.current?.();
     }
   };

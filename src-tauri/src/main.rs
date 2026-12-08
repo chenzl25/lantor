@@ -24,6 +24,7 @@ mod freshness;
 mod github;
 mod launch_agent;
 mod lifecycle_commands;
+mod macos_touch;
 mod message_store;
 mod models;
 mod owner_inbox;
@@ -65,6 +66,7 @@ use context_tool::run_agent_context_tool;
 use db::{db_connect_with_url, db_url, migrate};
 use desktop_api::{api_request, DesktopApi};
 use domain::spawn_reminder_worker;
+use macos_touch::{get_touch_bridge_state, set_direct_touch_stream, TouchBridgeHandle};
 use runtime::supervisor::run_supervisor;
 use system_commands::{
     complete_startup_splash, download_attachment, open_external_url, reveal_in_file_manager,
@@ -249,6 +251,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(DesktopApi(web::desktop_api_router(pool, state_db_url)))
+        .manage(TouchBridgeHandle::new())
         .setup(move |app| {
             spawn_ui_refresh_listener(app.handle().clone(), reminder_pool.clone());
             spawn_shared_background_workers(reminder_pool.clone(), database_url.clone());
@@ -257,6 +260,7 @@ pub fn run() {
                 if let Some(path) = window_state_path(app.handle()) {
                     install_window_state_persistence(&window, path);
                 }
+                app.state::<TouchBridgeHandle>().install(&window);
             }
             Ok(())
         })
@@ -264,9 +268,11 @@ pub fn run() {
             api_request,
             complete_startup_splash,
             download_attachment,
+            get_touch_bridge_state,
             open_external_url,
             reveal_in_file_manager,
-            save_text_download
+            save_text_download,
+            set_direct_touch_stream
         ])
         .run(tauri::generate_context!())
         .expect("error while running Lantor");

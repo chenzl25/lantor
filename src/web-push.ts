@@ -28,8 +28,12 @@ export const OPEN_TARGET_MESSAGE = "LANTOR_OPEN_TARGET";
 const OPEN_TARGET_HASH = "#/open/";
 
 function isIos() {
-  return /iPad|iPhone|iPod/.test(navigator.userAgent)
-    || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  if (/iPad|iPhone|iPod/.test(navigator.userAgent)) return true;
+  // iPadOS Safari identifies as MacIntel with multi-touch AND exposes
+  // `navigator.standalone` (boolean); touchscreen macOS browsers do not.
+  return navigator.platform === "MacIntel"
+    && navigator.maxTouchPoints > 1
+    && typeof (navigator as Navigator & { standalone?: boolean }).standalone === "boolean";
 }
 
 function pushApiAvailable() {

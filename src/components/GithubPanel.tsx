@@ -67,6 +67,7 @@ import {
   subscribeGithubReferences,
 } from "../github-references";
 import { useGithubInboxMarks } from "../hooks/useGithubInboxMarks";
+import { useTouchPullToRefresh } from "../hooks/useTouchPullToRefresh";
 import type {
   Agent,
   Channel,
@@ -362,6 +363,7 @@ export function GithubPanel({
   const [issueDetailError, setIssueDetailError] = useState<string | null>(null);
   const requestEpochRef = useRef(0);
   const detailRequestEpochRef = useRef(0);
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const attentionSnapshotRef = useRef({
     channelId: channel.id,
     count: channel.github_unread_count,
@@ -849,6 +851,22 @@ export function GithubPanel({
     trimmedNotificationSearch,
   ]);
 
+  const refreshCurrentView = useCallback(() => {
+    if (activeResource === "notifications") return refreshInbox();
+    return refreshOverview(activeResource);
+  }, [activeResource, refreshOverview]);
+
+  const isRefreshingActive = activeResource === "notifications"
+    ? refreshingInbox
+    : refreshingResource === activeResource;
+
+  const { pullPx: panelPullPx, armed: panelPullArmed } = useTouchPullToRefresh({
+    containerRef: panelRef,
+    enabled: Boolean(overview?.binding) && !showBindingModal && !selectedIssue && !reviewTarget,
+    refreshing: isRefreshingActive,
+    onRefresh: refreshCurrentView,
+  });
+
   if (loading && !overview) {
     return (
       <div className="github-panel github-panel-loading" aria-live="polite">
@@ -889,7 +907,17 @@ export function GithubPanel({
     ? overview.issues.find((issue) => issue.number === selectedIssue.number) ?? selectedIssue
     : null;
   return (
-    <div className="github-panel">
+    <div className="github-panel" ref={panelRef}>
+      {panelPullPx > 0 && (
+        <div
+          className={`touch-pull-indicator${panelPullArmed ? " armed" : ""}`}
+          style={{ height: panelPullPx }}
+          aria-live="polite"
+        >
+          <RefreshCw size={14} className={panelPullArmed ? "spin" : undefined} aria-hidden="true" />
+          <span>{panelPullArmed ? "Release to refresh" : "Pull to refresh"}</span>
+        </div>
+      )}
       {binding ? (
         <>
           <header className="github-panel-toolbar">

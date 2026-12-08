@@ -46,6 +46,7 @@ import {
 } from "../github-references";
 import { useGithubInboxMarks } from "../hooks/useGithubInboxMarks";
 import { useGithubInboxUnreadOnly } from "../hooks/useGithubInboxUnreadOnly";
+import { useTouchPullToRefresh } from "../hooks/useTouchPullToRefresh";
 import type { Agent, Channel, GithubInbox, GithubInboxItem } from "../types";
 import { formatRelativeTime, formatTime } from "../ui-utils";
 import { DialogHeader } from "./DialogHeader";
@@ -198,7 +199,7 @@ export function GithubInboxModal({
     ).length;
   }, [repository, repositoryItems]);
 
-  async function refresh() {
+  const refresh = useCallback(async () => {
     if (refreshingRef.current) return;
     refreshingRef.current = true;
     setRefreshing(true);
@@ -211,7 +212,14 @@ export function GithubInboxModal({
       refreshingRef.current = false;
       setRefreshing(false);
     }
-  }
+  }, [onRefresh, setActionError]);
+
+  const { pullPx, armed: pullArmed } = useTouchPullToRefresh({
+    containerRef: scrollContainerRef,
+    enabled: open && !review,
+    refreshing,
+    onRefresh: refresh,
+  });
 
   async function markSelectedRepositoryRead() {
     if (!repository || !onMarkRepositoryRead || markingRepoRead || repoUnreadWorkCount === 0) return;
@@ -624,6 +632,16 @@ export function GithubInboxModal({
           </div>
 
           <div className="github-inbox-scroll" ref={scrollContainerRef}>
+            {pullPx > 0 && (
+              <div
+                className={`touch-pull-indicator${pullArmed ? " armed" : ""}`}
+                style={{ height: pullPx }}
+                aria-live="polite"
+              >
+                <RefreshCw size={14} className={pullArmed ? "spin" : undefined} aria-hidden="true" />
+                <span>{pullArmed ? "Release to refresh" : "Pull to refresh"}</span>
+              </div>
+            )}
             {error && (
               <div className="github-inbox-error" role="alert">
                 <span>{error}</span>
