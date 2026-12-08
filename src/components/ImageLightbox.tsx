@@ -1,7 +1,8 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { X, ZoomIn, ZoomOut } from "lucide-react";
+import { PenTool, X, ZoomIn, ZoomOut } from "lucide-react";
 import { DialogSurface } from "./DialogSurface";
 import { useEventCallback } from "../hooks/useEventCallback";
+import { usePinpointTrigger } from "../pinpoint";
 import {
   FIT_VIEW, clampView, isZoomed, maxZoomScale, panView, pinchView, toggleZoomScale, wheelPixels, wheelZoomFactor, zoomAt,
   type ZoomFrame, type ZoomView,
@@ -35,6 +36,7 @@ export function ImageLightbox({ src, alt, onClose, actions }: Props) {
   const toggleRef = useRef<() => void>(() => {});
   const [zoomed, setZoomed] = useState(false);
   const close = useEventCallback(onClose);
+  const pinpoint = usePinpointTrigger();
 
   // A back gesture leaves the preview.
   useEffect(() => {
@@ -225,6 +227,20 @@ export function ImageLightbox({ src, alt, onClose, actions }: Props) {
         {zoomed ? <ZoomOut size={18} /> : <ZoomIn size={18} />}
       </button>
       {actions}
+      {pinpoint && (
+        <button
+          type="button"
+          className={`attachment-lightbox-annotate ${actions ? "has-extra-actions" : ""}`}
+          aria-label={`Annotate ${alt}`}
+          title="Annotate & reply"
+          onClick={() => {
+            onClose();
+            pinpoint.openPinpointImage(src, alt);
+          }}
+        >
+          <PenTool size={17} />
+        </button>
+      )}
       <div ref={stageRef} className="attachment-lightbox-content" data-zoomed={zoomed ? "" : undefined}>
         <img ref={imageRef} src={src} alt={alt} draggable={false} />
       </div>

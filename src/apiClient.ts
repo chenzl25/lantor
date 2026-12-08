@@ -69,6 +69,21 @@ export async function completeStartupSplash(): Promise<void> {
   await tauriInvoke("complete_startup_splash");
 }
 
+/**
+ * Desktop (macOS) only: captures a Retina PNG data URL of the live WKWebView
+ * via `WKWebView.takeSnapshotWithConfiguration:completionHandler:` without
+ * requiring Screen Recording permissions. Returns null on browsers/other platforms.
+ */
+export async function captureWebviewSnapshot(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    const dataUrl = await tauriInvoke<string>("capture_webview_snapshot");
+    return typeof dataUrl === "string" && dataUrl.startsWith("data:image/") ? dataUrl : null;
+  } catch {
+    return null;
+  }
+}
+
 function apiPath(command: string) {
   return `/api/${command}`;
 }

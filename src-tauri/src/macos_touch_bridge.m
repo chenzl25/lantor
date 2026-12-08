@@ -490,3 +490,48 @@ void lantor_touch_bridge_uninstall(void *handle) {
     LantorTouchBridge *bridge = (LantorTouchBridge *)CFBridgingRelease(handle);
     [bridge teardown];
 }
+
+typedef void (*LantorSnapshotCompletionFn)(
+    void *ctx,
+    const uint8_t *png_bytes,
+    size_t png_len,
+    const char *error_utf8
+);
+
+void lantor_capture_webview_snapshot(
+    void *wk_webview_ptr,
+    void *ctx,
+    LantorSnapshotCompletionFn completion
+) {
+    if (!completion) return;
+    if (!wk_webview_ptr) {
+        completion(ctx, NULL, 0, "WKWebView pointer is null");
+        return;
+    }
+    WKWebView *webView = (__bridge WKWebView *)wk_webview_ptr;
+    WKSnapshotConfiguration *config = [[WKSnapshotConfiguration alloc] init];
+    config.rect = CGRectNull;
+    if ([config respondsToSelector:@selector(setAfterScreenUpdates:)]) {
+        config.afterScreenUpdates = YES;
+    }
+    [webView takeSnapshotWithConfiguration:config
+                         completionHandler:^(NSImage * _Nullable image, NSError * _Nullable error) {
+        if (error || !image) {
+            const char *msg = error.localizedDescription.UTF8String ?: "Failed to capture WebView snapshot";
+            completion(ctx, NULL, 0, msg);
+            return;
+        }
+        CGImageRef cgImage = [image CGImageForProposedRect:NULL context:nil hints:nil];
+        if (!cgImage) {
+            completion(ctx, NULL, 0, "Failed to extract CGImage from WebView snapshot");
+            return;
+        }
+        NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:cgImage];
+        NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        if (!png || png.length == 0) {
+            completion(ctx, NULL, 0, "Failed to encode WebView snapshot as PNG");
+            return;
+        }
+        completion(ctx, (const uint8_t *)png.bytes, (size_t)png.length, NULL);
+    }];
+}

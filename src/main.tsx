@@ -28,6 +28,7 @@ import { Github, Hand, Home, Inbox, Search } from "lucide-react";
 import {
   apiInvoke,
   apiInvokeMeasured,
+  captureWebviewSnapshot,
   completeStartupSplash,
   isTauriRuntime,
   openExternalUrl,
@@ -80,6 +81,12 @@ import { OwnerProfileModal, ownerProfileToForm, type OwnerProfileForm } from "./
 import { DEFAULT_WATCHED_APPS } from "./components/AgentTools";
 import { SavedMessagesModal } from "./components/SavedMessagesModal";
 import { NeedsYouModal } from "./components/NeedsYouModal";
+import {
+  PinpointOverlay,
+  type PinpointSession,
+  type PinpointSubmitPayload,
+} from "./components/PinpointOverlay";
+import { PinpointContext, type PinpointContextSnapshot } from "./pinpoint";
 import { FleetIsland, type FleetPlacement } from "./components/FleetIsland";
 import { deriveFleetSnapshot, type FleetEntry } from "./fleet-status";
 import { useMobileViewport } from "./hooks/useMobileViewport";
@@ -943,6 +950,14 @@ function App() {
   }
   const [showOwnerProfileModal, setShowOwnerProfileModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [pinpointSession, setPinpointSession] = useState<PinpointSession | null>(null);
+  const pinpointCaptureInFlightRef = useRef(false);
+  const openPinpointLiveRef = useRef<() => Promise<void>>(async () => {});
+  const openPinpointImageRef = useRef<(src: string, alt: string) => void>(() => {});
+  const pinpointTriggerValue = useMemo(() => ({
+    openPinpointLive: () => { void openPinpointLiveRef.current(); },
+    openPinpointImage: (src: string, alt: string) => { openPinpointImageRef.current(src, alt); },
+  }), []);
   const [themePreference, setThemePreference] = useState<ThemePreference>(() => getStoredThemePreference());
   const [chatTextSize, setChatTextSize] = useState<ChatTextSize>(() => getStoredChatTextSize());
   const [fontPreset, setFontPreset] = useState<FontPreset>(() => getStoredFontPreset());
@@ -1174,6 +1189,7 @@ function App() {
       showCreateAgentModal ||
       showOwnerProfileModal ||
       showSettingsModal ||
+      Boolean(pinpointSession) ||
       Boolean(confirmRequest) ||
       Boolean(artifactViewer) ||
       Boolean(editingAgentId),
@@ -3026,6 +3042,13 @@ function App() {
         return;
       }
 
+      if (modifier && event.shiftKey && !event.altKey && event.key.toLowerCase() === "p") {
+        event.preventDefault();
+        if (pinpointSession) setPinpointSession(null);
+        else void openPinpointLiveRef.current();
+        return;
+      }
+
       if (modifier && event.key === "[") {
         event.preventDefault();
         navigateBack(() => {
@@ -3077,6 +3100,7 @@ function App() {
     showActivityFeedModal,
     showOwnerProfileModal,
     showSettingsModal,
+    pinpointSession,
     showSavedModal,
     showNeedsYouModal,
     showGithubInboxModal,
@@ -3269,6 +3293,7 @@ function App() {
     Boolean(artifactViewer) ||
     showOwnerProfileModal ||
     showSettingsModal ||
+    Boolean(pinpointSession) ||
     showSavedModal ||
     showNeedsYouModal ||
     showGithubInboxModal ||
@@ -5323,6 +5348,116 @@ function App() {
     }
   }
 
+  function buildPinpointContext(mode: "live-ui" | "image", snapshotKind: "native" | "schematic" | "image", imageName?: string): PinpointContextSnapshot {
+    return {
+      mode,
+      channelName: channel?.name,
+      channelId: channel?.id ?? null,
+      threadRootId: showThread && activeRoot ? activeRoot.id : null,
+      activeTab,
+      theme: document.documentElement.dataset.theme === "dark" ? "dark" : "light",
+      inputMode: document.documentElement.dataset.inputMode || "pointer",
+      viewport: {
+        width: window.innerWidth,
+        height: window.innerHeight,
+        dpr: window.devicePixelRatio || 1,
+      },
+      imageName,
+      snapshotKind,
+    };
+  }
+
+  async function openPinpointLive() {
+    if (pinpointCaptureInFlightRef.current) return;
+    pinpointCaptureInFlightRef.current = true;
+    try {
+      // Wait a frame so any trigger popover (e.g. mobile menu) closes before capturing.
+      await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+      const snapshotDataUrl = await captureWebviewSnapshot();
+      const context = buildPinpointContext("live-ui", snapshotDataUrl ? "native" : "schematic");
+      setPinpointSession({
+        mode: "live-ui",
+        snapshotDataUrl,
+        context,
+      });
+    } finally {
+      pinpointCaptureInFlightRef.current = false;
+    }
+  }
+
+  openPinpointLiveRef.current = openPinpointLive;
+
+  function openPinpointImage(imageSrc: string, imageAlt: string) {
+    const context = buildPinpointContext("image", "image", imageAlt);
+    setPinpointSession({
+      mode: "image",
+      imageSrc,
+      imageAlt,
+      context,
+    });
+  }
+
+  async function handlePinpointSubmit(payload: PinpointSubmitPayload) {
+    const draftAttachment = draftAttachmentFromFile(payload.file);
+    if (payload.action === "draft") {
+      if (payload.threadRootId) {
+        updateReplyComposerDraft(payload.threadRootId, (current) => ({
+          text: current.text.trim() ? `${current.text.trim()}\n\n${payload.body}` : payload.body,
+          attachments: [...current.attachments, draftAttachment],
+        }));
+        if (activeAppModal) dispatchNavigation({ type: "closePanel" });
+        dispatchNavigation({ type: "hideHome" });
+        if (payload.channelId !== channel?.id) {
+          dispatchNavigation({ type: "goToChannel", channelId: payload.channelId, tab: "chat" });
+        }
+        revealThread(payload.threadRootId, payload.channelId);
+      } else {
+        updateRootComposerDraft(payload.channelId, (current) => ({
+          text: current.text.trim() ? `${current.text.trim()}\n\n${payload.body}` : payload.body,
+          attachments: [...current.attachments, draftAttachment],
+        }));
+        if (activeAppModal) dispatchNavigation({ type: "closePanel" });
+        dispatchNavigation({ type: "hideHome" });
+        dispatchNavigation({ type: "goToChannel", channelId: payload.channelId, tab: "chat" });
+      }
+      return;
+    }
+
+    const optimisticId = addOptimisticOwnerMessage(
+      payload.channelId,
+      payload.threadRootId,
+      payload.body,
+      false,
+      [draftAttachment],
+    );
+    try {
+      const persistedMessage = await sendMessage(
+        {
+          messageId: optimisticId,
+          channelId: payload.channelId,
+          threadRootId: payload.threadRootId,
+          body: payload.body,
+          asTask: false,
+        },
+        [payload.file],
+      );
+      settleOptimisticMessage(optimisticId, persistedMessage);
+      if (activeAppModal) dispatchNavigation({ type: "closePanel" });
+      dispatchNavigation({ type: "hideHome" });
+      if (payload.channelId !== channel?.id || activeTab !== "chat") {
+        dispatchNavigation({ type: "goToChannel", channelId: payload.channelId, tab: "chat" });
+      }
+      if (payload.threadRootId) {
+        revealThread(payload.threadRootId, payload.channelId);
+      }
+    } catch (err) {
+      removeOptimisticMessage(optimisticId);
+      const message = errorMessage(err, "Pinpoint snapshot not sent");
+      setAppError(message);
+      throw err;
+    }
+  }
+
   async function updateTaskStatus(task: Task, status: string) {
     await mutate("update_task_status", { taskId: task.id, status });
     // Read back now rather than after the event round trip and sync throttle.
@@ -5849,6 +5984,7 @@ function App() {
     || showChannelAgentsModal
     || showOwnerProfileModal
     || showSettingsModal
+    || Boolean(pinpointSession)
     || artifactViewer
     || editingAgentId
     || mobileComposerFocused,
@@ -5918,10 +6054,13 @@ function App() {
     </nav>
   );
 
+  openPinpointImageRef.current = openPinpointImage;
+
   return (
     <DecisionStoreContext.Provider value={decisionStore}>
     <CliVersionStoreContext.Provider value={cliVersionStore}>
     <AgentContextStoreContext.Provider value={agentContextStore}>
+    <PinpointContext.Provider value={pinpointTriggerValue}>
     <main
       ref={appRef}
       className={`app theme-liquid ${selectedAgent || showThread ? "" : "thread-hidden"} ${selectedAgent || activeThreadId ? "right-panel-active" : ""} ${threadExpanded && showThread && !selectedAgent ? "thread-expanded" : ""} ${showMobileSidebar ? "mobile-sidebar-open" : ""} ${mobileComposerFocused ? "mobile-composer-focused" : ""}`}
@@ -5943,6 +6082,7 @@ function App() {
         openSaved={openSavedModal}
         openGithub={openGithubInboxModal}
         openNeedsYou={openNeedsYouModal}
+        openPinpoint={() => { void openPinpointLive(); }}
         mobileFocus={mobileSidebarFocus}
         openCreateChannelModal={() => {
           const openedFromMobileHome = isMobileHomeOpen();
@@ -6430,7 +6570,20 @@ function App() {
         />
       )}
 
+      {pinpointSession && (
+        <PinpointOverlay
+          session={pinpointSession}
+          channels={data.channels}
+          agents={data.agents}
+          activeChannel={channel}
+          activeThreadRootId={showThread && activeRoot ? activeRoot.id : null}
+          onClose={() => setPinpointSession(null)}
+          onSubmit={handlePinpointSubmit}
+        />
+      )}
+
     </main>
+    </PinpointContext.Provider>
     </AgentContextStoreContext.Provider>
     </CliVersionStoreContext.Provider>
     </DecisionStoreContext.Provider>
