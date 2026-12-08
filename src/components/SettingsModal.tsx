@@ -1,7 +1,13 @@
 import { useEffect, useState } from "react";
-import { Image, LogOut, MessageSquare, Monitor, Moon, Sun, Type } from "lucide-react";
+import { Hand, Image, LogOut, MessageSquare, Monitor, Moon, Sun, Type } from "lucide-react";
 import { setAgentReplyMode, useAgentReplyMode } from "../hooks/useAgentReplyMode";
 import { supervisorStatusLines } from "../supervisor-status";
+import {
+  setAdaptiveTouchMode,
+  touchBridgeStatusSummary,
+  useAdaptiveTouchMode,
+  useTouchBridgeState,
+} from "../touch-bridge";
 import type { SupervisorStatus, WebAccessSession } from "../types";
 import { Modal } from "./Modal";
 import { PushNotificationsRow } from "./PushNotificationsRow";
@@ -70,6 +76,9 @@ export function SettingsModal({
   onClose,
 }: SettingsModalProps) {
   const agentReplyMode = useAgentReplyMode();
+  const touchBridge = useTouchBridgeState();
+  const adaptiveTouchMode = useAdaptiveTouchMode();
+  const touchStatus = touchBridgeStatusSummary(touchBridge);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [supervisorState, ...supervisorNotes] = supervisorStatusLines(supervisor);
@@ -176,10 +185,39 @@ export function SettingsModal({
             />
           </label>
         </fieldset>
+        <fieldset className="settings-fieldset">
+          <legend>Touchscreen layout</legend>
+          <div className="theme-choice-grid font-preset-grid">
+            {([
+              ["auto", "Adaptive"],
+              ["compact", "Always compact"],
+            ] as const).map(([value, label]) => (
+              <button
+                type="button"
+                key={value}
+                className={adaptiveTouchMode === value ? "selected" : ""}
+                aria-pressed={adaptiveTouchMode === value}
+                onClick={() => setAdaptiveTouchMode(value)}
+              >
+                <Hand size={17} />
+                <strong>{label}</strong>
+              </button>
+            ))}
+          </div>
+        </fieldset>
         <PushNotificationsRow />
         <div className="settings-section-head">
           <h4>Status</h4>
         </div>
+        {touchBridge.nativeAvailable && (
+          <fieldset className="settings-fieldset">
+            <legend>Mac touch bridge</legend>
+            <div className="settings-status">
+              <strong>{touchStatus.headline}</strong>
+              <p>{touchStatus.detail}</p>
+            </div>
+          </fieldset>
+        )}
         <fieldset className="settings-fieldset">
           <legend>Supervisor</legend>
           <div className="settings-status">

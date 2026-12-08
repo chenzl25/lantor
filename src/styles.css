@@ -18545,6 +18545,109 @@ body.resizing-column * {
   }
 }
 
+/* Elastic touch-only pull-to-refresh indicator inside inner scroll surfaces. */
+.touch-pull-indicator {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--surface-panel-strong);
+  color: var(--ink-secondary);
+  font-size: var(--type-size-meta);
+  font-weight: var(--type-weight-semibold);
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+
+.touch-pull-indicator.armed {
+  border-color: var(--accent-soft-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* Adaptive desktop touch mode: active only when the macOS 27 native touch
+   bridge (or browser touch fallback) detects direct finger input on a wide
+   viewport and the user has not forced "Always compact". Moving the mouse or
+   dragging the window onto a non-touch external monitor snaps back instantly. */
+@media (min-width: 761px) {
+  :root[data-input-mode="touch"] .github-inbox-row {
+    grid-template-columns: 30px minmax(0, 1fr) max-content max-content;
+  }
+
+  :root[data-input-mode="touch"] .github-inbox-row-end {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  :root[data-input-mode="touch"] .github-inbox-row-end > * {
+    grid-area: auto;
+  }
+
+  :root[data-input-mode="touch"] .github-inbox-row .github-inbox-done {
+    opacity: 0.76;
+    width: 36px;
+    height: 36px;
+  }
+
+  :root[data-input-mode="touch"] .github-inbox-row:hover .github-inbox-row-end time,
+  :root[data-input-mode="touch"] .github-inbox-row:focus-within .github-inbox-row-end time {
+    visibility: visible;
+  }
+
+  :root[data-input-mode="touch"] .code-line-annotate-btn {
+    opacity: 0.56;
+    width: 20px;
+    height: 20px;
+  }
+
+  :root[data-input-mode="touch"] .sidebar .channel-row,
+  :root[data-input-mode="touch"] .quick-actions button,
+  :root[data-input-mode="touch"] .tabs button {
+    min-height: 40px;
+  }
+
+  :root[data-input-mode="touch"] .decision-option,
+  :root[data-input-mode="touch"] .triage-action-btn {
+    min-height: 44px;
+  }
+
+  :root[data-input-mode="touch"] .github-inbox-filters button,
+  :root[data-input-mode="touch"] .github-inbox-repositories button,
+  :root[data-input-mode="touch"] .github-inbox-open-toggle,
+  :root[data-input-mode="touch"] .github-inbox-unread-toggle,
+  :root[data-input-mode="touch"] .github-inbox-repo-read-all {
+    min-height: 38px;
+  }
+
+  :root[data-input-mode="touch"] .github-inbox-type-filter button {
+    height: 32px;
+    padding: 0 12px;
+  }
+
+  :root[data-input-mode="touch"] .dialog-header-close,
+  :root[data-input-mode="touch"] .github-inbox-refresh,
+  :root[data-input-mode="touch"] .github-inbox-open-github {
+    width: 40px;
+    height: 40px;
+  }
+
+  :root[data-input-mode="touch"] .message-hover-actions button {
+    width: 36px;
+    height: 34px;
+  }
+
+  :root[data-input-mode="touch"] .message-card.tap-focused .message-hover-actions,
+  :root[data-input-mode="touch"] .thread-root.tap-focused .message-hover-actions,
+  :root[data-input-mode="touch"] .reply-list article.tap-focused .message-hover-actions {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateY(0);
+  }
+}
+
 /* iOS zooms the page when a form control under 16px takes focus, and leaves it
    zoomed. Dialogs are portalled outside .app, so they are named too. Keep this
    rule last: a component rule of the same specificity would otherwise win. */

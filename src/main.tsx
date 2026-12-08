@@ -115,6 +115,11 @@ import { ThreadPanel } from "./components/ThreadPanel";
 import { WebAppStatus } from "./components/WebAppStatus";
 import { clearWebSignInMarker, isWebSessionExpired, isWebSigningOut, signOutWebAccess, subscribeWebSession } from "./web-session";
 import { followVisualViewport } from "./visual-viewport";
+import {
+  initTouchBridge,
+  nextChannelTabForSwipe,
+  subscribeTouchGestures,
+} from "./touch-bridge";
 import { ThreadPagePrefetches } from "./thread-page-prefetch";
 import {
   clearGithubInboxDetails,
@@ -2946,6 +2951,8 @@ function App() {
     window.localStorage.setItem(SHOW_IMAGE_THUMBNAILS_STORAGE_KEY, String(showImageThumbnails));
   }, [showImageThumbnails]);
 
+  useEffect(() => initTouchBridge(), []);
+
   useEffect(() => {
     const next = data?.dismissed_inbox_items ?? {};
     setDismissedActivityFeedItems((current) => reconcileShallowRecord(current, next));
@@ -3277,6 +3284,29 @@ function App() {
       else openMobileSidebarFromContent();
     },
   };
+
+  useEffect(() => {
+    return subscribeTouchGestures((event) => {
+      if (event.gesture === "three_finger_swipe") {
+        if (event.direction === "down" && !showNeedsYouModal && !hasOpenBackSwipeBlocker) {
+          openNeedsYouModal();
+        } else if (event.direction === "up" && showNeedsYouModal) {
+          closeAppModal("needs", () => dismissAppModal("needs"));
+        }
+        return;
+      }
+      if (
+        event.gesture === "two_finger_swipe"
+        && (event.direction === "left" || event.direction === "right")
+        && !hasOpenBackSwipeBlocker
+        && channel?.kind === "channel"
+      ) {
+        const tabs: readonly ActiveTab[] = ["chat", "tasks", "github", "wiki"];
+        const next = nextChannelTabForSwipe(activeTab, event.direction, tabs);
+        if (next) switchTab(next);
+      }
+    });
+  }, [activeTab, channel?.kind, hasOpenBackSwipeBlocker, showNeedsYouModal, switchTab]);
 
   // The swiped pages follow the finger through their own inline transforms,
   // written once per frame without rendering React. On release they finish or
