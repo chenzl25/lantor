@@ -4123,6 +4123,7 @@ mark {
 
 .attachment-lightbox-close,
 .attachment-lightbox-download,
+.attachment-lightbox-annotate,
 .attachment-lightbox-zoom {
   position: absolute;
   right: 14px;
@@ -4147,6 +4148,14 @@ mark {
 
 .attachment-lightbox-download {
   top: calc(98px + env(safe-area-inset-top));
+}
+
+.attachment-lightbox-annotate {
+  top: calc(98px + env(safe-area-inset-top));
+}
+
+.attachment-lightbox-annotate.has-extra-actions {
+  top: calc(140px + env(safe-area-inset-top));
 }
 
 /* In-app file sheet for the Home Screen web app, which has no browser chrome. */
@@ -18645,6 +18654,495 @@ body.resizing-column * {
     opacity: 1;
     pointer-events: auto;
     transform: translateY(0);
+  }
+}
+
+/* Pinpoint UI ("指哪改哪") full-screen annotation overlay */
+.pinpoint-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-dialog);
+}
+
+.pinpoint-backdrop-live {
+  background: transparent;
+}
+
+.pinpoint-backdrop-image {
+  background: var(--modal-mobile-backdrop-bg);
+}
+
+.pinpoint-panel {
+  position: absolute;
+  inset: 0;
+  outline: none;
+}
+
+.pinpoint-overlay {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.pinpoint-live-stage {
+  position: absolute;
+  inset: 0;
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.pinpoint-snapshot-backdrop {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  pointer-events: none;
+  -webkit-user-drag: none;
+}
+
+.pinpoint-image-stage {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: calc(74px + env(safe-area-inset-top)) 20px calc(132px + env(safe-area-inset-bottom));
+}
+
+.pinpoint-image-frame {
+  position: relative;
+  display: inline-block;
+  line-height: 0;
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  box-shadow: var(--surface-shadow);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-panel-strong);
+}
+
+.pinpoint-image-backdrop {
+  display: block;
+  max-width: min(94vw, 1280px);
+  max-height: calc(100dvh - 220px);
+  width: auto;
+  height: auto;
+  pointer-events: none;
+  -webkit-user-drag: none;
+}
+
+.pinpoint-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.pinpoint-toolbar {
+  position: fixed;
+  top: calc(14px + env(safe-area-inset-top));
+  left: 50%;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 24px);
+  padding: 6px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface-floating);
+  color: var(--ink-primary);
+  box-shadow: var(--surface-shadow);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  transform: translateX(-50%);
+}
+
+.pinpoint-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px 0 6px;
+  color: var(--accent);
+  font-size: var(--type-size-meta);
+  font-weight: var(--type-weight-semibold);
+  white-space: nowrap;
+}
+
+.pinpoint-tool-group,
+.pinpoint-swatch-group,
+.pinpoint-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pinpoint-tool-group,
+.pinpoint-swatch-group {
+  padding-right: 6px;
+  border-right: 1px solid var(--border-subtle);
+}
+
+.pinpoint-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: var(--type-size-meta);
+  font-weight: var(--type-weight-medium);
+  white-space: nowrap;
+}
+
+.pinpoint-tool-btn:hover {
+  background: var(--surface-control-hover);
+  color: var(--ink-primary);
+}
+
+.pinpoint-tool-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+  box-shadow: inset 0 0 0 1px var(--accent-soft-border);
+}
+
+.pinpoint-swatch {
+  display: inline-grid;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  place-items: center;
+  border-radius: 999px;
+  background: transparent;
+}
+
+.pinpoint-swatch:hover {
+  background: var(--surface-control-hover);
+}
+
+.pinpoint-swatch.active {
+  box-shadow: inset 0 0 0 2px var(--ink-primary);
+}
+
+.pinpoint-swatch-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+.pinpoint-icon-btn {
+  display: inline-grid;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  place-items: center;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-secondary);
+}
+
+.pinpoint-icon-btn:hover:not(:disabled) {
+  background: var(--surface-control-hover);
+  color: var(--ink-primary);
+}
+
+.pinpoint-icon-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.pinpoint-close-btn:hover:not(:disabled) {
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
+}
+
+.pinpoint-dock {
+  position: fixed;
+  bottom: calc(16px + env(safe-area-inset-bottom));
+  left: 50%;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(920px, calc(100vw - 24px));
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface-floating);
+  color: var(--ink-primary);
+  box-shadow: var(--surface-shadow);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  transform: translateX(-50%);
+}
+
+.pinpoint-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 68px;
+  overflow-y: auto;
+}
+
+.pinpoint-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 6px 3px 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--surface-recessed);
+  font-size: var(--type-size-caption);
+  color: var(--ink-secondary);
+}
+
+.pinpoint-chip-badge {
+  display: inline-grid;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  place-items: center;
+  border-radius: 999px;
+  color: var(--ink-on-accent);
+  font-size: var(--type-size-caption);
+  font-weight: var(--type-weight-bold);
+}
+
+.pinpoint-chip-text {
+  overflow: hidden;
+  font-family: var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
+}
+
+.pinpoint-chip-remove {
+  display: inline-grid;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  place-items: center;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-muted);
+}
+
+.pinpoint-chip-remove:hover {
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
+}
+
+.pinpoint-error {
+  padding: 6px 10px;
+  border: 1px solid var(--status-danger-border);
+  border-radius: var(--radius-sm);
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
+  font-size: var(--type-size-meta);
+}
+
+.pinpoint-dock-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pinpoint-targets {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.pinpoint-select {
+  height: 36px;
+  max-width: 196px;
+  padding: 0 10px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-md);
+  background: var(--surface-input);
+  color: var(--ink-primary);
+  font-size: var(--type-size-meta);
+  font-weight: var(--type-weight-medium);
+}
+
+.pinpoint-agent-select {
+  max-width: 126px;
+}
+
+.pinpoint-note-input {
+  flex: 1 1 auto;
+  min-width: 140px;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-md);
+  background: var(--surface-input);
+  color: var(--ink-primary);
+  font-size: var(--type-size-body);
+}
+
+.pinpoint-select:focus-visible,
+.pinpoint-note-input:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--state-focus-ring);
+}
+
+.pinpoint-submit-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.pinpoint-secondary-btn,
+.pinpoint-primary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  font-size: var(--type-size-meta);
+  font-weight: var(--type-weight-semibold);
+  white-space: nowrap;
+}
+
+.pinpoint-secondary-btn {
+  border: 1px solid var(--border-control);
+  background: var(--surface-control);
+  color: var(--ink-primary);
+}
+
+.pinpoint-secondary-btn:hover:not(:disabled) {
+  background: var(--surface-control-hover);
+}
+
+.pinpoint-primary-btn {
+  background: var(--accent);
+  color: var(--ink-on-accent);
+}
+
+.pinpoint-secondary-btn:disabled,
+.pinpoint-primary-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+@media (min-width: 761px) {
+  :root[data-input-mode="touch"] .pinpoint-tool-btn,
+  :root[data-input-mode="touch"] .pinpoint-icon-btn {
+    min-height: 38px;
+    min-width: 38px;
+  }
+
+  :root[data-input-mode="touch"] .pinpoint-swatch {
+    width: 34px;
+    height: 34px;
+  }
+
+  :root[data-input-mode="touch"] .pinpoint-select,
+  :root[data-input-mode="touch"] .pinpoint-note-input,
+  :root[data-input-mode="touch"] .pinpoint-secondary-btn,
+  :root[data-input-mode="touch"] .pinpoint-primary-btn {
+    min-height: 40px;
+  }
+}
+
+@media (max-width: 760px) {
+  .pinpoint-toolbar {
+    gap: 3px;
+    padding: 4px 6px;
+    max-width: calc(100vw - 12px);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .pinpoint-toolbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .pinpoint-brand,
+  .pinpoint-tool-label {
+    display: none;
+  }
+
+  .pinpoint-tool-group,
+  .pinpoint-swatch-group,
+  .pinpoint-toolbar-actions {
+    gap: 2px;
+  }
+
+  .pinpoint-tool-group,
+  .pinpoint-swatch-group {
+    padding-right: 4px;
+  }
+
+  .pinpoint-tool-btn,
+  .pinpoint-icon-btn {
+    width: 31px;
+    height: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .pinpoint-swatch {
+    width: 26px;
+    height: 26px;
+  }
+
+  .pinpoint-swatch-dot {
+    width: 13px;
+    height: 13px;
+  }
+
+  .pinpoint-dock {
+    width: calc(100vw - 16px);
+    bottom: calc(10px + env(safe-area-inset-bottom));
+    padding: 10px;
+  }
+
+  .pinpoint-dock-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .pinpoint-targets {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.85fr);
+    width: 100%;
+  }
+
+  .pinpoint-select,
+  .pinpoint-agent-select {
+    max-width: none;
+    width: 100%;
+    height: 42px;
+  }
+
+  .pinpoint-note-input {
+    width: 100%;
+    height: 44px;
+  }
+
+  .pinpoint-submit-group {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    width: 100%;
+  }
+
+  .pinpoint-secondary-btn,
+  .pinpoint-primary-btn {
+    height: 44px;
   }
 }
 

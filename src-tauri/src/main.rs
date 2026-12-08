@@ -66,7 +66,9 @@ use context_tool::run_agent_context_tool;
 use db::{db_connect_with_url, db_url, migrate};
 use desktop_api::{api_request, DesktopApi};
 use domain::spawn_reminder_worker;
-use macos_touch::{get_touch_bridge_state, set_direct_touch_stream, TouchBridgeHandle};
+use macos_touch::{
+    capture_webview_snapshot, get_touch_bridge_state, set_direct_touch_stream, TouchBridgeHandle,
+};
 use runtime::supervisor::run_supervisor;
 use system_commands::{
     complete_startup_splash, download_attachment, open_external_url, reveal_in_file_manager,
@@ -266,6 +268,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             api_request,
+            capture_webview_snapshot,
             complete_startup_splash,
             download_attachment,
             get_touch_bridge_state,

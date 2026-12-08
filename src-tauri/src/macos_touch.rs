@@ -315,6 +315,51 @@ pub(crate) fn set_direct_touch_stream(
     snapshot
 }
 
+/// Captures a pixel-exact Retina PNG snapshot of the active `WKWebView` without
+/// requiring macOS Screen Recording permission, used by Pinpoint UI.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub(crate) async fn capture_webview_snapshot(window: WebviewWindow) -> Result<String, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<Result<Vec<u8>, String>>();
+    let tx_ptr = Box::into_raw(Box::new(tx)) as *mut std::ffi::c_void;
+    let tx_addr = tx_ptr as usize;
+
+    if let Err(err) = window.with_webview(move |platform_webview| {
+        let wk_webview = platform_webview.inner();
+        // SAFETY: Runs on the AppKit main thread with a live `WKWebView*`.
+        // Ownership of `tx_ptr` transfers to `on_snapshot_complete`, which
+        // always runs exactly once and reclaims the boxed `Sender`.
+        unsafe {
+            macos_ffi::lantor_capture_webview_snapshot(
+                wk_webview,
+                tx_addr as *mut std::ffi::c_void,
+                macos_ffi::on_snapshot_complete,
+            );
+        }
+    }) {
+        // SAFETY: Closure never ran because `with_webview` returned `Err`.
+        unsafe {
+            drop(Box::from_raw(
+                tx_ptr as *mut tokio::sync::oneshot::Sender<Result<Vec<u8>, String>>,
+            ));
+        }
+        return Err(err.to_string());
+    }
+
+    let png = rx
+        .await
+        .map_err(|_| "WebView snapshot request was cancelled".to_owned())??;
+    Ok(format!("data:image/png;base64,{}", STANDARD.encode(png)))
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+pub(crate) async fn capture_webview_snapshot(_window: WebviewWindow) -> Result<String, String> {
+    Err("native webview snapshot is only available on macOS".to_owned())
+}
+
 #[cfg(target_os = "macos")]
 mod macos_ffi {
     use std::{
@@ -376,6 +421,13 @@ mod macos_ffi {
         pub(super) window: WebviewWindow,
     }
 
+    pub(super) type SnapshotCompletionFn = unsafe extern "C" fn(
+        ctx: *mut c_void,
+        png_bytes: *const u8,
+        png_len: usize,
+        error_utf8: *const c_char,
+    );
+
     extern "C" {
         pub(super) fn lantor_touch_bridge_install(
             ns_window_ptr: *mut c_void,
@@ -384,6 +436,31 @@ mod macos_ffi {
             callbacks: LantorTouchCallbacksC,
         ) -> *mut c_void;
         pub(super) fn lantor_touch_bridge_set_stream_moves(handle: *mut c_void, enabled: u8);
+        pub(super) fn lantor_capture_webview_snapshot(
+            wk_webview_ptr: *mut c_void,
+            ctx: *mut c_void,
+            completion: SnapshotCompletionFn,
+        );
+    }
+
+    pub(super) unsafe extern "C" fn on_snapshot_complete(
+        ctx: *mut c_void,
+        png_bytes: *const u8,
+        png_len: usize,
+        error_utf8: *const c_char,
+    ) {
+        if ctx.is_null() {
+            return;
+        }
+        let tx = Box::from_raw(ctx as *mut tokio::sync::oneshot::Sender<Result<Vec<u8>, String>>);
+        let result = if !png_bytes.is_null() && png_len > 0 {
+            Ok(std::slice::from_raw_parts(png_bytes, png_len).to_vec())
+        } else if !error_utf8.is_null() {
+            Err(CStr::from_ptr(error_utf8).to_string_lossy().into_owned())
+        } else {
+            Err("Empty WebView snapshot".to_owned())
+        };
+        let _ = tx.send(result);
     }
 
     fn phase_label(code: u8) -> &'static str {

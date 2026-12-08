@@ -31,10 +31,12 @@ finger detection in the desktop app and fall back cleanly in browsers.
   flipping `inputMode` to `"touch"` immediately on finger contact and flipping
   back to `"pointer"` on genuine non-touch mouse movement (`>= 8 pt`) outside
   macOS 27's 260 ms touch-synthesis window.
-- **On-demand coalesced streaming**: `set_direct_touch_stream(enabled)` toggles
-  high-frequency `moved` + `coalescedTouchesForTouch:` point streaming for
+- **On-demand coalesced streaming & snapshots**: `set_direct_touch_stream(enabled)`
+  toggles high-frequency `moved` + `coalescedTouchesForTouch:` point streaming for
   drawing/annotation overlays (off during normal browsing so scrolling incurs
-  zero extra IPC).
+  zero extra IPC), and `capture_webview_snapshot` captures Retina PNG snapshots
+  via `WKWebView.takeSnapshotWithConfiguration:completionHandler:` for
+  [Pinpoint UI](pinpoint-ui.md).
 - **Native multi-finger gestures**:
   - 2-finger horizontal swipe on screen (respecting
     `NSEvent.isTouchSwipeNavigationEnabled`) switches channel tabs

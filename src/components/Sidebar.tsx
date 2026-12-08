@@ -3,6 +3,7 @@ import {
   ChevronDown,
   Circle,
   Clock3,
+  Crosshair,
   Github,
   Hash,
   Inbox,
@@ -40,6 +41,7 @@ type SidebarProps = {
   openSaved: () => void;
   openGithub: () => void;
   openNeedsYou: () => void;
+  openPinpoint: () => void;
   needsYouCount: number;
   mobileFocus: "home" | "dms";
   openCreateChannelModal: () => void;
@@ -79,6 +81,7 @@ export function Sidebar({
   openSaved,
   openGithub,
   openNeedsYou,
+  openPinpoint,
   needsYouCount,
   mobileFocus,
   openCreateChannelModal,
@@ -241,6 +244,20 @@ export function Sidebar({
                 role="menuitem"
                 onClick={() => {
                   setShowMobileOwnerMenu(false);
+                  openPinpoint();
+                }}
+              >
+                <Crosshair size={18} />
+                <span>
+                  <strong>Pinpoint UI</strong>
+                  <small>Circle &amp; send this screen</small>
+                </span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setShowMobileOwnerMenu(false);
                   openOwnerProfileModal();
                 }}
               >
@@ -310,6 +327,15 @@ export function Sidebar({
           <Github size={17} />
           <span className="channel-name">GitHub</span>
           {githubUnreadCount > 0 && <UnreadBadge value={githubUnreadCount} />}
+        </button>
+        <button
+          type="button"
+          className="channel quick-action-row"
+          title="Pinpoint UI (⌘⇧P)"
+          onClick={openPinpoint}
+        >
+          <Crosshair size={17} />
+          <span className="channel-name">Pinpoint</span>
         </button>
       </section>
 
