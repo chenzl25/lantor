@@ -5349,9 +5349,18 @@ function App() {
   }
 
   function buildPinpointContext(mode: "live-ui" | "image", snapshotKind: "native" | "schematic" | "image", imageName?: string): PinpointContextSnapshot {
+    const dmAgent = channel?.kind === "dm" && channel.dm_agent_id
+      ? data?.agents.find((agent) => agent.id === channel.dm_agent_id) ?? null
+      : null;
+    const channelLabel = !channel
+      ? undefined
+      : channel.kind === "dm"
+        ? (dmAgent ? `DM · ${dmAgent.display_name} (@${dmAgent.handle})` : "DM")
+        : `#${channel.name}`;
     return {
       mode,
       channelName: channel?.name,
+      channelLabel,
       channelId: channel?.id ?? null,
       threadRootId: showThread && activeRoot ? activeRoot.id : null,
       activeTab,
@@ -6575,6 +6584,7 @@ function App() {
           session={pinpointSession}
           channels={data.channels}
           agents={data.agents}
+          channelMembers={data.channel_members}
           activeChannel={channel}
           activeThreadRootId={showThread && activeRoot ? activeRoot.id : null}
           onClose={() => setPinpointSession(null)}

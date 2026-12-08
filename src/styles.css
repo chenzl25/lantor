@@ -18707,7 +18707,8 @@ body.resizing-column * {
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: fill;
+  object-fit: cover;
+  object-position: left top;
   pointer-events: none;
   -webkit-user-drag: none;
 }
@@ -18879,7 +18880,7 @@ body.resizing-column * {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  width: min(920px, calc(100vw - 24px));
+  width: min(960px, calc(100vw - 24px));
   padding: 10px 12px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
@@ -18970,20 +18971,259 @@ body.resizing-column * {
   flex: 0 0 auto;
 }
 
-.pinpoint-select {
+.pinpoint-picker {
+  position: relative;
+  min-width: 0;
+}
+
+.pinpoint-picker-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   height: 36px;
-  max-width: 196px;
-  padding: 0 10px;
+  max-width: 220px;
+  min-width: 0;
+  padding: 0 9px 0 7px;
   border: 1px solid var(--border-control);
   border-radius: var(--radius-md);
   background: var(--surface-input);
   color: var(--ink-primary);
   font-size: var(--type-size-meta);
   font-weight: var(--type-weight-medium);
+  text-align: left;
 }
 
-.pinpoint-agent-select {
-  max-width: 126px;
+.pinpoint-agent-trigger {
+  max-width: 172px;
+}
+
+.pinpoint-picker-trigger:hover:not(:disabled),
+.pinpoint-picker-trigger[aria-expanded="true"] {
+  border-color: var(--border-strong);
+  background: var(--surface-control-hover);
+}
+
+.pinpoint-picker-trigger:disabled {
+  opacity: 0.78;
+  cursor: default;
+}
+
+.pinpoint-picker-trigger.is-direct {
+  background: var(--surface-recessed);
+  border-color: var(--border-subtle);
+}
+
+.pinpoint-picker-avatar.agent-avatar {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  font-size: var(--type-size-caption);
+  --avatar-pixel-inset: 4px;
+}
+
+.pinpoint-picker-glyph {
+  display: inline-grid;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  border-radius: 7px;
+  background: var(--surface-recessed);
+  color: var(--ink-secondary);
+}
+
+.pinpoint-picker-glyph.is-dm,
+.pinpoint-picker-option-glyph.is-dm {
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+}
+
+.pinpoint-picker-glyph.is-thread,
+.pinpoint-picker-option-glyph.is-thread {
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+}
+
+.pinpoint-picker-glyph.is-empty,
+.pinpoint-picker-option-glyph.is-empty {
+  border: 1px dashed var(--border-control);
+  background: transparent;
+  color: var(--ink-muted);
+}
+
+.pinpoint-picker-trigger-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.pinpoint-picker-trigger-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pinpoint-picker-trigger-label.is-muted {
+  color: var(--ink-muted);
+}
+
+.pinpoint-picker-chevron {
+  flex: 0 0 auto;
+  color: var(--ink-muted);
+  transition: transform 140ms ease;
+}
+
+.pinpoint-picker-trigger[aria-expanded="true"] .pinpoint-picker-chevron {
+  transform: rotate(180deg);
+}
+
+.pinpoint-kind-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--surface-recessed);
+  color: var(--ink-secondary);
+  font-size: 10px;
+  font-weight: var(--type-weight-semibold);
+  letter-spacing: 0.02em;
+  line-height: 1;
+}
+
+.pinpoint-kind-badge.is-dm {
+  border-color: var(--accent-soft-border);
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+}
+
+.pinpoint-picker-menu {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(304px, calc(100vw - 32px));
+  max-height: min(340px, calc(100dvh - 180px));
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface-floating);
+  color: var(--ink-primary);
+  box-shadow: var(--surface-shadow);
+  backdrop-filter: blur(22px) saturate(170%);
+  -webkit-backdrop-filter: blur(22px) saturate(170%);
+}
+
+.pinpoint-picker-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pinpoint-picker-section + .pinpoint-picker-section {
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.pinpoint-picker-section-label {
+  padding: 2px 8px 4px;
+  color: var(--ink-muted);
+  font-size: 10px;
+  font-weight: var(--type-weight-semibold);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.pinpoint-picker-option {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: var(--type-size-meta);
+  text-align: left;
+}
+
+.pinpoint-picker-option:hover,
+.pinpoint-picker-option:focus-visible {
+  background: var(--surface-control-hover);
+  outline: none;
+}
+
+.pinpoint-picker-option[aria-selected="true"] {
+  border-color: var(--accent-soft-border);
+  background: var(--accent-soft);
+}
+
+.pinpoint-picker-option-avatar.agent-avatar {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  font-size: var(--type-size-meta);
+  --avatar-pixel-inset: 5px;
+}
+
+.pinpoint-picker-option-glyph {
+  display: inline-grid;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--surface-recessed);
+  color: var(--ink-secondary);
+}
+
+.pinpoint-picker-option-copy {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 1px;
+}
+
+.pinpoint-picker-option-copy strong,
+.pinpoint-picker-option-copy span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pinpoint-picker-option-copy strong {
+  color: var(--ink-primary);
+  font-size: var(--type-size-meta);
+  font-weight: var(--type-weight-semibold);
+  line-height: 1.25;
+}
+
+.pinpoint-picker-option-copy span {
+  color: var(--ink-muted);
+  font-size: var(--type-size-caption);
+  line-height: 1.2;
+}
+
+.pinpoint-picker-check {
+  display: inline-grid;
+  flex: 0 0 auto;
+  width: 16px;
+  place-items: center;
+  color: var(--accent);
 }
 
 .pinpoint-note-input {
@@ -18998,7 +19238,7 @@ body.resizing-column * {
   font-size: var(--type-size-body);
 }
 
-.pinpoint-select:focus-visible,
+.pinpoint-picker-trigger:focus-visible,
 .pinpoint-note-input:focus-visible {
   border-color: var(--accent);
   outline: none;
@@ -19059,11 +19299,15 @@ body.resizing-column * {
     height: 34px;
   }
 
-  :root[data-input-mode="touch"] .pinpoint-select,
+  :root[data-input-mode="touch"] .pinpoint-picker-trigger,
   :root[data-input-mode="touch"] .pinpoint-note-input,
   :root[data-input-mode="touch"] .pinpoint-secondary-btn,
   :root[data-input-mode="touch"] .pinpoint-primary-btn {
     min-height: 40px;
+  }
+
+  :root[data-input-mode="touch"] .pinpoint-picker-option {
+    min-height: 44px;
   }
 }
 
@@ -19126,16 +19370,28 @@ body.resizing-column * {
   }
 
   .pinpoint-targets {
+    position: relative;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 0.85fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.9fr);
     width: 100%;
   }
 
-  .pinpoint-select,
-  .pinpoint-agent-select {
+  .pinpoint-picker {
+    position: static;
+  }
+
+  .pinpoint-picker-trigger,
+  .pinpoint-agent-trigger {
     max-width: none;
     width: 100%;
     height: 42px;
+  }
+
+  .pinpoint-picker-menu {
+    left: 0;
+    right: 0;
+    width: auto;
+    max-height: min(300px, calc(100dvh - 230px));
   }
 
   .pinpoint-note-input {

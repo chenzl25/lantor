@@ -509,8 +509,25 @@ void lantor_capture_webview_snapshot(
         return;
     }
     WKWebView *webView = (__bridge WKWebView *)wk_webview_ptr;
+    CGRect bounds = webView.bounds;
+    CGFloat visibleWidth = bounds.size.width;
+    CGFloat visibleHeight = bounds.size.height;
+    if (@available(macOS 11.0, *)) {
+        NSEdgeInsets insets = webView.safeAreaInsets;
+        visibleWidth -= (insets.left + insets.right);
+        visibleHeight -= (insets.top + insets.bottom);
+    }
     WKSnapshotConfiguration *config = [[WKSnapshotConfiguration alloc] init];
-    config.rect = CGRectNull;
+    // Under Tauri's default macOS TitleBarStyle::Visible (NSWindowStyleMaskFullSizeContentView),
+    // WKWebView.bounds includes the titlebar while the CSS viewport is inset by safeAreaInsets.
+    // Capturing CGRectNull returns the full bounds with a dead bottom strip equal to the titlebar
+    // height, which squashes the backdrop upward; (0, 0, visibleWidth, visibleHeight) captures
+    // the exact 1:1 CSS viewport.
+    if (visibleWidth > 0.0 && visibleHeight > 0.0) {
+        config.rect = CGRectMake(0.0, 0.0, visibleWidth, visibleHeight);
+    } else {
+        config.rect = CGRectNull;
+    }
     if ([config respondsToSelector:@selector(setAfterScreenUpdates:)]) {
         config.afterScreenUpdates = YES;
     }
