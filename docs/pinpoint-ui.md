@@ -11,7 +11,7 @@ Pinpoint UI lets the owner circle, arrow, box, or pin any part of the live Lanto
 ## Architecture
 
 ### 1. Native Retina Snapshot (macOS Desktop)
-- `src-tauri/src/macos_touch_bridge.m` (`lantor_capture_webview_snapshot`) calls public macOS `WKWebView.takeSnapshotWithConfiguration:completionHandler:` (`afterScreenUpdates = YES`, full view bounds) and encodes the `CGImageRef` to PNG.
+- `src-tauri/src/macos_touch_bridge.m` (`lantor_capture_webview_snapshot`) calls public macOS `WKWebView.takeSnapshotWithConfiguration:completionHandler:` (`afterScreenUpdates = YES`, visible viewport bounds inset by `safeAreaInsets` so Tauri's `NSWindowStyleMaskFullSizeContentView` titlebar does not add a dead bottom strip) and encodes the `CGImageRef` to PNG.
 - `src-tauri/src/macos_touch.rs` exposes `#[tauri::command] capture_webview_snapshot(window: WebviewWindow) -> Result<String, String>` returning a `data:image/png;base64,...` data URL.
 - Needs **zero Screen Recording permissions** because it captures Lantor's own `WKWebView`. Non-macOS targets compile a clean error stub; the frontend falls back automatically to live transparent overlay + schematic PNG export (`renderSchematicLiveUiCanvas`) in browsers and mobile Safari.
 

@@ -4,6 +4,7 @@ import {
   annotationBadgeAnchor,
   annotationBounds,
   annotationInspectPoint,
+  computeSnapshotCompositeRect,
   formatPinpointMessage,
   isCursorWarpJump,
   pinpointNumberBadge,
@@ -157,4 +158,67 @@ test("formatPinpointMessage formats image annotation mode concisely", () => {
     msg,
     "@arch Annotated image feedback\n\n**Pinpoint Image** · `preview-card.png` · 2 annotations · `1280×800`",
   );
+});
+
+test("computeSnapshotCompositeRect stays 1:1 on exact snapshots and crops extra bottom strip without squashing", () => {
+  const exact = computeSnapshotCompositeRect(3024, 1832, 1512, 916);
+  assert.deepEqual(exact, {
+    srcWidth: 3024,
+    srcHeight: 1832,
+    scaleX: 2,
+    scaleY: 2,
+  });
+
+  // Simulates macOS FullSizeContentView returning 32pt extra height (64px @2x) below the 916pt viewport.
+  const extraBottom = computeSnapshotCompositeRect(3024, 1896, 1512, 916);
+  assert.deepEqual(extraBottom, {
+    srcWidth: 3024,
+    srcHeight: 1832,
+    scaleX: 2,
+    scaleY: 2,
+  });
+
+  // Simulates window narrowing while Pinpoint is open: crops right edge cleanly instead of stretching.
+  const narrowed = computeSnapshotCompositeRect(3024, 1832, 1200, 916);
+  assert.deepEqual(narrowed, {
+    srcWidth: 2400,
+    srcHeight: 1832,
+    scaleX: 2,
+    scaleY: 2,
+  });
+});
+
+test("formatPinpointMessage formats DM surfaces without leaking raw dm:<uuid> names", () => {
+  const withLabel = formatPinpointMessage({
+    note: "Fix avatar alignment",
+    annotations: [],
+    context: {
+      mode: "live-ui",
+      channelName: "dm:00000000-0000-4000-8000-000000000800",
+      channelLabel: "DM · Pro-Neon (@Neon)",
+      activeTab: "chat",
+      theme: "light",
+      inputMode: "pointer",
+      viewport: { width: 1512, height: 916, dpr: 2 },
+      snapshotKind: "native",
+    },
+  });
+  assert.ok(withLabel.includes("`DM · Pro-Neon (@Neon)`"));
+  assert.ok(!withLabel.includes("dm:0000"));
+
+  const fallbackLabel = formatPinpointMessage({
+    note: "Check DM spacing",
+    annotations: [],
+    context: {
+      mode: "live-ui",
+      channelName: "dm:00000000-0000-4000-8000-000000000800",
+      activeTab: "chat",
+      theme: "dark",
+      inputMode: "pointer",
+      viewport: { width: 1512, height: 916, dpr: 2 },
+      snapshotKind: "native",
+    },
+  });
+  assert.ok(fallbackLabel.includes("`DM`"));
+  assert.ok(!fallbackLabel.includes("#dm:"));
 });

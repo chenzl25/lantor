@@ -1,6 +1,7 @@
 // Pinpoint UI ("指哪改哪") pure annotation engine, DOM inspector, Retina canvas
 // compositor, and structured message formatter.
 import { createContext, useContext } from "react";
+import { formatChannelNameLabel } from "./ui-utils";
 
 export type PinpointTool = "pen" | "arrow" | "rect" | "pin";
 export type PinpointMode = "live-ui" | "image";
@@ -53,6 +54,8 @@ export type PinpointAnnotation = {
 export type PinpointContextSnapshot = {
   mode: PinpointMode;
   channelName?: string;
+  /** Human-readable channel or DM label (e.g. `#lantor-dev` or `DM · Pro-Neon (@Neon)`). */
+  channelLabel?: string;
   channelId?: string | null;
   threadRootId?: string | null;
   activeTab?: string;
@@ -66,6 +69,39 @@ export type PinpointContextSnapshot = {
   imageName?: string;
   snapshotKind: "native" | "schematic" | "image";
 };
+
+export type SnapshotCompositeRect = {
+  srcWidth: number;
+  srcHeight: number;
+  scaleX: number;
+  scaleY: number;
+};
+
+/**
+ * Mirrors `.pinpoint-snapshot-backdrop` (`object-fit: cover; object-position: left top`)
+ * when compositing a native WebView snapshot onto an export canvas so any extra
+ * bottom/right strip is cropped cleanly instead of vertically squashing the UI.
+ */
+export function computeSnapshotCompositeRect(
+  naturalWidth: number,
+  naturalHeight: number,
+  viewportWidth: number,
+  viewportHeight: number,
+): SnapshotCompositeRect {
+  const safeNatW = Math.max(1, naturalWidth);
+  const safeNatH = Math.max(1, naturalHeight);
+  const safeVpW = Math.max(1, viewportWidth);
+  const safeVpH = Math.max(1, viewportHeight);
+  const coverScale = Math.max(safeVpW / safeNatW, safeVpH / safeNatH);
+  const srcWidth = Math.max(1, Math.min(safeNatW, Math.round(safeVpW / coverScale)));
+  const srcHeight = Math.max(1, Math.min(safeNatH, Math.round(safeVpH / coverScale)));
+  return {
+    srcWidth,
+    srcHeight,
+    scaleX: srcWidth / safeVpW,
+    scaleY: srcHeight / safeVpH,
+  };
+}
 
 export type PinpointTriggerValue = {
   openPinpointLive: () => void;
@@ -400,7 +436,8 @@ export function formatPinpointMessage({
   }
 
   const metaParts: string[] = [];
-  if (context.channelName) metaParts.push(`\`#${context.channelName}\``);
+  const channelBadge = context.channelLabel?.trim() || formatChannelNameLabel(context.channelName);
+  if (channelBadge) metaParts.push(`\`${channelBadge}\``);
   if (context.activeTab) metaParts.push(`\`${context.activeTab}\``);
   const dprTag = context.viewport.dpr > 1 ? `@${Number(context.viewport.dpr.toFixed(1))}x` : "";
   metaParts.push(`\`${context.viewport.width}×${context.viewport.height}${dprTag}\``);
@@ -719,7 +756,8 @@ export function renderSchematicLiveUiCanvas(
   });
 
   // Compact header watermark
-  const meta = `Pinpoint UI (Web Schematic) · ${context.channelName ? `#${context.channelName} · ` : ""}${width}×${height}`;
+  const watermarkSurface = context.channelLabel?.trim() || formatChannelNameLabel(context.channelName);
+  const meta = `Pinpoint UI (Web Schematic) · ${watermarkSurface ? `${watermarkSurface} · ` : ""}${width}×${height}`;
   ctx.font = '600 11px -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif';
   const metaW = ctx.measureText(meta).width + 18;
   ctx.fillStyle = isDark ? "rgba(18, 21, 28, 0.82)" : "rgba(32, 36, 44, 0.78)";

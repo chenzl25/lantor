@@ -10,6 +10,8 @@ import { chromium, devices, webkit } from "playwright";
 const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const lantorDevId = id(1000);
 const vllmDevId = id(1001);
+const pedroDmId = id(1002);
+const archDmId = id(1003);
 const createdAt = "2026-01-05T09:00:00.000Z";
 const screenshotsDir = process.env.LANTOR_UI_SCREENSHOTS || "";
 
@@ -208,6 +210,30 @@ function buildState() {
         github_review_synced_at: null,
         github_issue_synced_at: null,
       },
+      {
+        id: pedroDmId,
+        name: `dm:${agents[0].id}`,
+        kind: "dm",
+        dm_agent_id: agents[0].id,
+        description: "",
+        unread_count: 0,
+        github_unread_count: 0,
+        github_unread_from_inbox: false,
+        github_review_synced_at: null,
+        github_issue_synced_at: null,
+      },
+      {
+        id: archDmId,
+        name: `dm:${agents[1].id}`,
+        kind: "dm",
+        dm_agent_id: agents[1].id,
+        description: "",
+        unread_count: 0,
+        github_unread_count: 0,
+        github_unread_from_inbox: false,
+        github_review_synced_at: null,
+        github_issue_synced_at: null,
+      },
     ],
     messages: [rootMessage, vllmRootMessage],
     channel_message_history: [
@@ -238,6 +264,14 @@ function buildState() {
 }
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function readPngSize(buffer) {
+  assert.ok(buffer.length >= 24 && buffer.subarray(0, 8).equals(PNG_MAGIC), "expected valid PNG header");
+  return {
+    width: buffer.readUInt32BE(16),
+    height: buffer.readUInt32BE(20),
+  };
+}
 const dist = resolve("dist");
 const uploadedBlobs = new Map();
 
@@ -450,15 +484,46 @@ async function runDesktopBrowserFlow(engine, name, captureShots = false) {
     await dialog.getByRole("button", { name: "Undo last mark" }).click();
     assert.equal(await dialog.locator(".pinpoint-chip").count(), 2, `${name}: undo removes last mark`);
 
-    // Select @Pedro and type a note.
-    await dialog.getByLabel("Mention agent").selectOption("Pedro");
+    // Verify Destination popover clearly separates Channels vs Direct messages, renders DM agent
+    // avatars + names instead of raw dm:<uuid>, and Escape closes only the popover.
+    const destTrigger = dialog.getByRole("button", { name: "Destination" });
+    await destTrigger.click();
+    const destMenu = dialog.getByRole("listbox", { name: "Destination options" });
+    await destMenu.waitFor();
+    const destMenuText = await destMenu.textContent();
+    assert.ok(destMenuText && destMenuText.includes("Channels") && destMenuText.includes("Direct messages"), `${name}: destination menu groups channels and DMs`);
+    assert.ok(!destMenuText.includes("dm:"), `${name}: destination menu must not leak raw dm:<uuid> identifiers, got "${destMenuText}"`);
+    assert.ok((await destMenu.locator(".pinpoint-picker-option-avatar.agent-avatar").count()) >= 2, `${name}: DM options render agent avatars`);
+    if (captureShots) {
+      await page.screenshot({ path: join(screenshotsDir, "pinpoint-dest-picker-desktop-light.png") });
+    }
+    await page.keyboard.press("Escape");
+    await destMenu.waitFor({ state: "hidden" });
+    assert.equal(await dialog.isVisible(), true, `${name}: Escape closes open destination popover without closing Pinpoint overlay`);
+
+    // Select @Pedro via custom avatar-bearing Mention agent popover and type a note.
+    const agentTrigger = dialog.getByRole("button", { name: "Mention agent" });
+    await agentTrigger.click();
+    const agentMenu = dialog.getByRole("listbox", { name: "Mention agent options" });
+    await agentMenu.waitFor();
+    assert.ok((await agentMenu.locator(".pinpoint-picker-option-avatar.agent-avatar").count()) >= 2, `${name}: agent picker renders agent avatars`);
+    if (captureShots) {
+      await page.screenshot({ path: join(screenshotsDir, "pinpoint-agent-picker-desktop-light.png") });
+    }
+    await agentMenu.getByRole("option", { name: /@Pedro/ }).click();
+    await agentMenu.waitFor({ state: "hidden" });
+    assert.equal(await agentTrigger.locator(".agent-avatar").count(), 1, `${name}: selected @agent trigger displays agent avatar`);
     await dialog.getByLabel("Pinpoint note").fill("Please tighten this sidebar spacing");
 
     if (captureShots) {
       await page.screenshot({ path: join(screenshotsDir, "pinpoint-live-desktop-light.png") });
       await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
       await page.waitForTimeout(100);
+      await destTrigger.click();
+      await destMenu.waitFor();
       await page.screenshot({ path: join(screenshotsDir, "pinpoint-live-desktop-dark.png") });
+      await page.keyboard.press("Escape");
+      await destMenu.waitFor({ state: "hidden" });
       await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
     }
 
@@ -477,11 +542,33 @@ async function runDesktopBrowserFlow(engine, name, captureShots = false) {
     assert.ok(sent.files[0].bytes.subarray(0, 8).equals(PNG_MAGIC), `${name}: uploaded file is a valid PNG`);
     assert.ok(sent.files[0].bytes.length > 4000, `${name}: schematic PNG should have substantial image bytes`);
 
-    // 5. Test global Cmd/Ctrl+Shift+P toggle.
+    // 5. Test global Cmd/Ctrl+Shift+P toggle AND DM destination routing (disables cross-mention).
+    await page.keyboard.press("Control+Shift+KeyP");
+    const dmDialog = page.getByRole("dialog", { name: "Pinpoint UI" });
+    await dmDialog.waitFor();
+    await dmDialog.getByRole("button", { name: "Mention agent" }).click();
+    await dmDialog.getByRole("listbox", { name: "Mention agent options" }).getByRole("option", { name: /@arch/ }).click();
+    await dmDialog.getByRole("button", { name: "Destination" }).click();
+    await dmDialog.getByRole("listbox", { name: "Destination options" }).getByRole("option", { name: /@Pedro/ }).click();
+    const lockedAgentBtn = dmDialog.getByRole("button", { name: "Mention agent" });
+    assert.equal(await lockedAgentBtn.isDisabled(), true, `${name}: DM destination locks Mention agent picker`);
+    assert.ok((await lockedAgentBtn.textContent())?.includes("@Pedro"), `${name}: DM destination shows direct agent handle`);
+    assert.equal(await dmDialog.getByRole("button", { name: "Destination" }).locator(".agent-avatar").count(), 1, `${name}: DM destination trigger displays agent avatar`);
+    await dmDialog.getByLabel("Pinpoint note").fill("Check DM route");
+    await dmDialog.getByRole("button", { name: "Send" }).click();
+    await dmDialog.waitFor({ state: "hidden" });
+    assert.equal(sentMessages.length, 2, `${name}: DM pinpoint message sent`);
+    assert.equal(sentMessages[1].request.channelId, pedroDmId, `${name}: DM pinpoint routes to Pedro DM channel`);
+    assert.ok(!sentMessages[1].request.body.startsWith("@arch"), `${name}: DM send must not prepend unrelated @agent mention`);
+
+    // Quick Escape close check.
     await page.keyboard.press("Control+Shift+KeyP");
     await page.getByRole("dialog", { name: "Pinpoint UI" }).waitFor();
     await page.keyboard.press("Escape");
     await page.getByRole("dialog", { name: "Pinpoint UI" }).waitFor({ state: "hidden" });
+
+    // Return to #lantor-dev for ImageLightbox test.
+    await page.locator(".sidebar").getByRole("button", { name: /lantor-dev/ }).click();
 
     // 6. Test ImageLightbox -> Annotate -> To draft AND Send!
     await page.getByRole("button", { name: "Preview dashboard-preview.svg" }).click();
@@ -510,7 +597,8 @@ async function runDesktopBrowserFlow(engine, name, captureShots = false) {
     await page.mouse.move(imgCanvasBox.x + imgCanvasBox.width * 0.53, imgCanvasBox.y + imgCanvasBox.height * 0.45, { steps: 6 });
     await page.mouse.up();
 
-    await imgDialog.getByLabel("Mention agent").selectOption("arch");
+    await imgDialog.getByRole("button", { name: "Mention agent" }).click();
+    await imgDialog.getByRole("listbox", { name: "Mention agent options" }).getByRole("option", { name: /@arch/ }).click();
     await imgDialog.getByLabel("Pinpoint note").fill("Make this Deploy button wider");
 
     if (captureShots) {
@@ -520,7 +608,7 @@ async function runDesktopBrowserFlow(engine, name, captureShots = false) {
     // First test "To draft": closes overlay and populates root composer draft + attachment preview without sending.
     await imgDialog.getByRole("button", { name: "To draft" }).click();
     await imgDialog.waitFor({ state: "hidden" });
-    assert.equal(sentMessages.length, 1, `${name}: To draft must not send immediately`);
+    assert.equal(sentMessages.length, 2, `${name}: To draft must not send immediately`);
     await page.locator(".draft-attachment-item, .draft-attachment, .composer-attachments img").first().waitFor();
     const composerText = await page.locator(".composer textarea").first().inputValue();
     assert.ok(composerText.includes("@arch Make this Deploy button wider"), `${name}: To draft sets composer text`);
@@ -538,9 +626,9 @@ async function runDesktopBrowserFlow(engine, name, captureShots = false) {
     await imgDialog2.getByRole("button", { name: "Send" }).click();
     await imgDialog2.waitFor({ state: "hidden" });
 
-    assert.equal(sentMessages.length, 2, `${name}: annotated image message sent`);
-    assert.ok(sentMessages[1].request.body.includes("**Pinpoint Image**"));
-    assert.ok(sentMessages[1].files[0].bytes.subarray(0, 8).equals(PNG_MAGIC));
+    assert.equal(sentMessages.length, 3, `${name}: annotated image message sent`);
+    assert.ok(sentMessages[2].request.body.includes("**Pinpoint Image**"));
+    assert.ok(sentMessages[2].files[0].bytes.subarray(0, 8).equals(PNG_MAGIC));
 
     assert.deepEqual(errors, [], `${name}: zero uncaught page errors`);
     console.log(`✓ ${name} browser flow (live UI + DOM hit-test + ImageLightbox Annotate + To draft + Send)`);
@@ -604,14 +692,18 @@ async function runSimulatedTauriDirectTouch() {
           }
           if (cmd === "capture_webview_snapshot") {
             window.__TAURI_SNAPSHOT_CALLS += 1;
+            // Simulate a Retina 2x snapshot that still carries an extra 32pt (64px) bottom band
+            // (2560x1704 for a 1280x820 viewport) to assert zero vertical squash and clean crop.
             const c = document.createElement("canvas");
-            c.width = 1280;
-            c.height = 820;
+            c.width = 2560;
+            c.height = 1704;
             const ctx = c.getContext("2d");
             ctx.fillStyle = "#161c26";
-            ctx.fillRect(0, 0, 1280, 820);
+            ctx.fillRect(0, 0, 2560, 1640);
             ctx.fillStyle = "#0a84ff";
-            ctx.fillRect(48, 60, 260, 96);
+            ctx.fillRect(96, 120, 520, 192);
+            ctx.fillStyle = "#ff00ff";
+            ctx.fillRect(0, 1640, 2560, 64);
             return c.toDataURL("image/png");
           }
           if (cmd === "api_request") {
@@ -652,6 +744,12 @@ async function runSimulatedTauriDirectTouch() {
     assert.equal(await page2.evaluate(() => window.__TAURI_SNAPSHOT_CALLS), 1, "Tauri: capture_webview_snapshot invoked once");
     assert.deepEqual(await page2.evaluate(() => window.__TAURI_STREAM_CALLS), [true], "Tauri: direct touch stream enabled on open");
     await dialog.locator(".pinpoint-snapshot-backdrop").waitFor();
+    const backdropStyle = await dialog.locator(".pinpoint-snapshot-backdrop").evaluate((img) => {
+      const style = getComputedStyle(img);
+      return { objectFit: style.objectFit, objectPosition: style.objectPosition };
+    });
+    assert.equal(backdropStyle.objectFit, "cover", "Tauri: snapshot backdrop must use object-fit: cover instead of fill");
+    assert.equal(backdropStyle.objectPosition, "0% 0%", "Tauri: snapshot backdrop must anchor at top-left (0% 0%)");
 
     // Emit native 0ms coalesced direct-touch stroke + delayed synthesized mouse event -> must deduplicate to 1 mark!
     await page2.evaluate(() => {
@@ -696,7 +794,8 @@ async function runSimulatedTauriDirectTouch() {
     await dialog.waitFor({ state: "hidden" });
 
     assert.equal(sentMessages.length, 1, "Tauri: native snapshot pinpoint message sent");
-    assert.ok(sentMessages[0].files[0].bytes.subarray(0, 8).equals(PNG_MAGIC));
+    const exportedSize = readPngSize(sentMessages[0].files[0].bytes);
+    assert.deepEqual(exportedSize, { width: 2560, height: 1640 }, "Tauri: exported PNG crops extra bottom strip cleanly to 1280x820@2x");
     assert.deepEqual(await page2.evaluate(() => window.__TAURI_STREAM_CALLS), [true, false], "Tauri: direct touch stream released on close");
     assert.deepEqual(errors, [], "Tauri: zero uncaught page errors");
     console.log("✓ simulated macOS 27 Tauri (WKWebView snapshot + 0ms coalesced direct touch + mouse dedup)");
@@ -744,6 +843,21 @@ async function runIphoneWebkitFlow() {
     assert.ok(metrics.toolbarFits, "iPhone: toolbar fits completely without clipping");
     assert.ok(metrics.closeVisible, "iPhone: close button stays fully visible inside viewport");
     assert.ok(metrics.dockFits, "iPhone: dock fits within mobile viewport");
+
+    // Verify custom destination picker popover stays inside mobile viewport with zero horizontal overflow.
+    await dialog.getByRole("button", { name: "Destination" }).click();
+    const mobileDestMenu = dialog.getByRole("listbox", { name: "Destination options" });
+    await mobileDestMenu.waitFor();
+    const mobileMenuFits = await mobileDestMenu.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      return rect.left >= 0 && rect.right <= window.innerWidth + 0.5 && rect.top >= 0;
+    });
+    assert.ok(mobileMenuFits, "iPhone: destination popover stays within viewport bounds");
+    if (screenshotsDir) {
+      await page.screenshot({ path: join(screenshotsDir, "pinpoint-mobile-dest-iphone.png") });
+    }
+    await dialog.getByRole("button", { name: "Destination" }).click();
+    await mobileDestMenu.waitFor({ state: "hidden" });
 
     // Touch-draw a stroke on the canvas.
     await page.evaluate(() => {
