@@ -196,6 +196,7 @@ const LOOKUP_RECHECK_MS = 10 * 60_000;
 
 const lookups = new Map<string, LookupEntry>();
 const lookupListeners = new Set<() => void>();
+let lookupVersion = 0;
 let queuedLookups = new Map<string, GithubIssueLink>();
 let lookupTimer: ReturnType<typeof setTimeout> | null = null;
 let lookupErrorShown = false;
@@ -205,6 +206,10 @@ export function subscribeGithubReferenceLookups(listener: () => void) {
   return () => {
     lookupListeners.delete(listener);
   };
+}
+
+export function getGithubReferenceLookupsVersion() {
+  return lookupVersion;
 }
 
 /** The looked-up item for a reference key; a stable object until it changes. */
@@ -261,6 +266,7 @@ function applyGithubReferenceLookup(keys: string[], result: GithubReferenceLooku
       && previous.checks_status === item.checks_status && previous.title === item.title;
     lookups.set(key, { item: unchanged ? previous : item ?? (result.error ? previous : null), checkedAt, pending: false });
   }
+  lookupVersion += 1;
   lookupListeners.forEach((listener) => listener());
 }
 

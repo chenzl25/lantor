@@ -12,8 +12,10 @@ import {
   MailOpen,
   MessageCircle,
   RefreshCw,
+  RotateCcw,
   Search,
   Settings2,
+  X,
 } from "lucide-react";
 import {
   useCallback,
@@ -28,9 +30,13 @@ import {
 import { apiInvoke, openExternalUrl } from "../apiClient";
 import {
   githubInboxReasonLabel,
+  githubInboxSearchHighlightTerms,
   githubInboxWorkItems,
   githubNotificationKey,
   githubNotificationsByResource,
+  isGithubInboxItemClosed,
+  matchesGithubInboxSearch,
+  matchesGithubSearchTokens,
 } from "../github-inbox";
 import {
   getGithubInboxDetail,
@@ -52,8 +58,12 @@ import { formatRelativeTime } from "../ui-utils";
 import {
   derivedReferenceAlias,
   getGithubReferenceIndex,
+  getGithubReferenceLookupsVersion,
+  githubReferenceKey,
   loadGithubReferences,
+  lookedUpGithubReference,
   setGithubReferences,
+  subscribeGithubReferenceLookups,
   subscribeGithubReferences,
 } from "../github-references";
 import { useGithubInboxMarks } from "../hooks/useGithubInboxMarks";
@@ -343,6 +353,9 @@ export function GithubPanel({
   const [pullRequestSearch, setPullRequestSearch] = useState("");
   const [issueFilter, setIssueFilter] = useState<GithubIssueFilter>("related");
   const [issueSearch, setIssueSearch] = useState("");
+  const [notificationSearch, setNotificationSearch] = useState("");
+  const [notificationUnreadOnly, setNotificationUnreadOnly] = useState(false);
+  const [notificationOpenOnly, setNotificationOpenOnly] = useState(false);
   const [selectedIssue, setSelectedIssue] = useState<GithubIssue | null>(null);
   const [issueDetail, setIssueDetail] = useState<GithubIssueDetail | null>(null);
   const [issueDetailLoading, setIssueDetailLoading] = useState(false);
@@ -361,7 +374,9 @@ export function GithubPanel({
     getGithubReferenceIndex,
   );
   const boundRepository = overview?.binding?.name_with_owner ?? null;
-  const hasSearchQuery = Boolean(pullRequestSearch.trim() || issueSearch.trim());
+  const hasSearchQuery = Boolean(
+    pullRequestSearch.trim() || issueSearch.trim() || notificationSearch.trim() || notificationOpenOnly,
+  );
   const getDetailSearchVersion = useCallback(
     () => (hasSearchQuery ? getGithubInboxDetailsVersion() : 0),
     [hasSearchQuery],
@@ -369,6 +384,15 @@ export function GithubPanel({
   const detailSearchVersion = useSyncExternalStore(
     subscribeGithubInboxDetails,
     getDetailSearchVersion,
+    () => 0,
+  );
+  const getLookupSearchVersion = useCallback(
+    () => (notificationSearch.trim() || notificationOpenOnly ? getGithubReferenceLookupsVersion() : 0),
+    [notificationOpenOnly, notificationSearch],
+  );
+  const lookupSearchVersion = useSyncExternalStore(
+    subscribeGithubReferenceLookups,
+    getLookupSearchVersion,
     () => 0,
   );
   const notificationsShown = channel.github_unread_from_inbox && Boolean(boundRepository);
@@ -720,7 +744,7 @@ export function GithubPanel({
 
   const filteredPullRequests = useMemo(() => {
     void detailSearchVersion;
-    const search = pullRequestSearch.trim().toLocaleLowerCase();
+    const search = pullRequestSearch.trim();
     return (overview?.review_requests ?? []).filter((pullRequest) => {
       const matchesFilter = pullRequestFilter === "review_requested"
         ? pullRequest.is_review_requested
@@ -734,16 +758,14 @@ export function GithubPanel({
       const detail = boundRepository
         ? getGithubInboxDetail(githubInboxDetailKey(boundRepository, pullRequest.number))
         : null;
-      return [
+      return matchesGithubSearchTokens([
         pullRequest.number.toString(),
         `#${pullRequest.number}`,
         pullRequest.title,
         pullRequest.author_login,
+        `@${pullRequest.author_login}`,
         ...githubAuthorOrgSearchTerms(detail),
-      ]
-        .join(" ")
-        .toLocaleLowerCase()
-        .includes(search);
+      ], search);
     });
   }, [boundRepository, detailSearchVersion, overview, pullRequestFilter, pullRequestSearch]);
 
@@ -762,7 +784,7 @@ export function GithubPanel({
   const filteredIssues = useMemo(() => {
     void detailSearchVersion;
     const login = overview?.binding?.review_login ?? "";
-    const search = issueSearch.trim().toLocaleLowerCase();
+    const search = issueSearch.trim();
     return (overview?.issues ?? []).filter((issue) => {
       const relation = issueRelation(issue, login);
       const matchesFilter = issueFilter === "related"
@@ -779,20 +801,53 @@ export function GithubPanel({
       const detail = boundRepository
         ? getGithubInboxDetail(githubInboxDetailKey(boundRepository, issue.number))
         : null;
-      const searchable = [
+      return matchesGithubSearchTokens([
         issue.number.toString(),
         `#${issue.number}`,
         issue.title,
         issue.author_login,
+        `@${issue.author_login}`,
         ...githubAuthorOrgSearchTerms(detail),
         ...issue.assignee_logins,
         ...issue.labels.map((label) => label.name),
-      ]
-        .join(" ")
-        .toLocaleLowerCase();
-      return searchable.includes(search);
+      ], search);
     });
   }, [boundRepository, detailSearchVersion, issueFilter, issueSearch, overview]);
+
+  const trimmedNotificationSearch = notificationSearch.trim();
+  const notificationHighlightTerms = useMemo(
+    () => githubInboxSearchHighlightTerms(trimmedNotificationSearch),
+    [trimmedNotificationSearch],
+  );
+  const filteredNotifications = useMemo(() => {
+    void detailSearchVersion;
+    void lookupSearchVersion;
+    if (!trimmedNotificationSearch && !notificationUnreadOnly && !notificationOpenOnly) return notifications;
+    const repoAlias = boundRepository
+      ? references.repositories.get(boundRepository.toLowerCase())?.shortName ?? null
+      : null;
+    return notifications.filter((item) => {
+      if (notificationUnreadOnly && !item.unread) return false;
+      const hasLink = item.number !== null && (item.subject_type === "PullRequest" || item.subject_type === "Issue");
+      const detail = hasLink ? getGithubInboxDetail(githubInboxDetailKey(item.repository, item.number!)) : null;
+      const refKey = hasLink ? githubReferenceKey({ nameWithOwner: item.repository, number: item.number! }) : "";
+      const reference = refKey ? (references.items.get(refKey) ?? lookedUpGithubReference(refKey)) : null;
+      const context = { detail, reference, channelName: channel.name, repositoryAlias: repoAlias };
+      if (notificationOpenOnly && isGithubInboxItemClosed(item, context)) return false;
+      if (trimmedNotificationSearch && !matchesGithubInboxSearch(item, trimmedNotificationSearch, context)) return false;
+      return true;
+    });
+  }, [
+    boundRepository,
+    channel.name,
+    detailSearchVersion,
+    lookupSearchVersion,
+    notificationOpenOnly,
+    notificationUnreadOnly,
+    notifications,
+    references,
+    trimmedNotificationSearch,
+  ]);
 
   if (loading && !overview) {
     return (
@@ -930,20 +985,63 @@ export function GithubPanel({
 
           {activeResource === "notifications" ? (
             <section className="github-queue github-notifications" aria-label="GitHub notifications">
-              <div className="github-issue-controls">
-                <p className="github-notifications-summary">
-                  Unread notifications here are the ones in your GitHub inbox; reading one in either
-                  place reads it on GitHub.
-                </p>
-                <button
-                  type="button"
-                  className="github-notifications-read-all"
-                  disabled={unreadNotificationCount === 0 || markingAllRead}
-                  onClick={() => void markAllNotificationsRead()}
-                >
-                  {markingAllRead ? <LoaderCircle className="spin" size={15} /> : <MailOpen size={15} />}
-                  Mark all read
-                </button>
+              <div className="github-issue-controls github-notifications-controls">
+                <label className="github-issue-search github-notifications-search">
+                  <Search size={15} />
+                  <input
+                    type="search"
+                    value={notificationSearch}
+                    onChange={(event) => setNotificationSearch(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape" && notificationSearch) {
+                        event.preventDefault();
+                        setNotificationSearch("");
+                      }
+                    }}
+                    placeholder="Search title, #number, @author, org…"
+                    aria-label="Search GitHub notifications"
+                    enterKeyHint="search"
+                  />
+                  {notificationSearch && (
+                    <button
+                      type="button"
+                      className="github-search-clear"
+                      aria-label="Clear search"
+                      onClick={() => setNotificationSearch("")}
+                    >
+                      <X size={14} />
+                    </button>
+                  )}
+                </label>
+                <div className="github-notifications-actions">
+                  <button
+                    type="button"
+                    className="github-inbox-open-toggle"
+                    aria-pressed={notificationOpenOnly}
+                    onClick={() => setNotificationOpenOnly((current) => !current)}
+                  >
+                    <span className="github-inbox-open-toggle-dot" aria-hidden="true" />
+                    Open only
+                  </button>
+                  <button
+                    type="button"
+                    className="github-inbox-unread-toggle"
+                    aria-pressed={notificationUnreadOnly}
+                    onClick={() => setNotificationUnreadOnly((current) => !current)}
+                  >
+                    <span className="github-inbox-unread-toggle-dot" aria-hidden="true" />
+                    Unread only
+                  </button>
+                  <button
+                    type="button"
+                    className="github-notifications-read-all"
+                    disabled={unreadNotificationCount === 0 || markingAllRead}
+                    onClick={() => void markAllNotificationsRead()}
+                  >
+                    {markingAllRead ? <LoaderCircle className="spin" size={15} /> : <MailOpen size={15} />}
+                    Mark all read
+                  </button>
+                </div>
               </div>
               {(notificationError ?? inbox?.error) && (
                 <div className="github-inline-error" role="alert">
@@ -956,9 +1054,27 @@ export function GithubPanel({
                   <h2>No notifications</h2>
                   <p>Review requests, mentions and replies on {binding.name_with_owner} show up here.</p>
                 </div>
+              ) : filteredNotifications.length === 0 ? (
+                <div className="empty-state compact github-empty-state">
+                  <Bell size={32} />
+                  <h2>No matching notifications</h2>
+                  <p>Try another search term or clear the active filters.</p>
+                  <button
+                    type="button"
+                    className="empty-state-action"
+                    onClick={() => {
+                      setNotificationSearch("");
+                      setNotificationUnreadOnly(false);
+                      setNotificationOpenOnly(false);
+                    }}
+                  >
+                    <RotateCcw size={14} />
+                    Reset filters
+                  </button>
+                </div>
               ) : (
                 <div className="github-notification-list github-inbox-list">
-                  {notifications.map((item) => {
+                  {filteredNotifications.map((item) => {
                     const reviewable = item.subject_type === "PullRequest" && item.number !== null
                       && !item.thread_root_id && agents.length > 0;
                     return (
@@ -967,6 +1083,7 @@ export function GithubPanel({
                         item={item}
                         references={references}
                         highlighted={highlightedThreadId === item.thread_id}
+                        highlightTerms={notificationHighlightTerms}
                         onOpen={openNotification}
                         onDone={(target) => void markNotification(target, "done")}
                         onOpenThread={(target, threadRootId) => {
@@ -1012,11 +1129,29 @@ export function GithubPanel({
                 <label className="github-issue-search">
                   <Search size={15} />
                   <input
+                    type="search"
                     value={pullRequestSearch}
                     onChange={(event) => setPullRequestSearch(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape" && pullRequestSearch) {
+                        event.preventDefault();
+                        setPullRequestSearch("");
+                      }
+                    }}
                     placeholder="Search title, author, org, or #"
                     aria-label="Search GitHub pull requests"
+                    enterKeyHint="search"
                   />
+                  {pullRequestSearch && (
+                    <button
+                      type="button"
+                      className="github-search-clear"
+                      aria-label="Clear search"
+                      onClick={() => setPullRequestSearch("")}
+                    >
+                      <X size={14} />
+                    </button>
+                  )}
                 </label>
               </div>
 
@@ -1041,11 +1176,24 @@ export function GithubPanel({
               ) : filteredPullRequests.length === 0 ? (
                 <div className="empty-state compact github-empty-state">
                   <GitPullRequest size={32} />
-                  <h2>No open PRs</h2>
+                  <h2>{pullRequestSearch.trim() ? "No matching PRs" : "No open PRs"}</h2>
                   <p>
                     No open pull requests match the {pullRequestFilter.replace(/_/g, " ")} filter
                     {pullRequestSearch.trim() ? " and current search" : ""}.
                   </p>
+                  {(pullRequestSearch.trim() || pullRequestFilter !== "all") && (
+                    <button
+                      type="button"
+                      className="empty-state-action"
+                      onClick={() => {
+                        setPullRequestSearch("");
+                        setPullRequestFilter("all");
+                      }}
+                    >
+                      <RotateCcw size={14} />
+                      Show all PRs
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="github-pull-list">
@@ -1235,11 +1383,29 @@ export function GithubPanel({
                 <label className="github-issue-search">
                   <Search size={15} />
                   <input
+                    type="search"
                     value={issueSearch}
                     onChange={(event) => setIssueSearch(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape" && issueSearch) {
+                        event.preventDefault();
+                        setIssueSearch("");
+                      }
+                    }}
                     placeholder="Search title, # or label"
                     aria-label="Search GitHub issues"
+                    enterKeyHint="search"
                   />
+                  {issueSearch && (
+                    <button
+                      type="button"
+                      className="github-search-clear"
+                      aria-label="Clear search"
+                      onClick={() => setIssueSearch("")}
+                    >
+                      <X size={14} />
+                    </button>
+                  )}
                 </label>
               </div>
 
@@ -1261,6 +1427,19 @@ export function GithubPanel({
                       ? "Try another word or filter."
                       : `No open issues match the ${issueFilter} filter for @${binding.review_login}.`}
                   </p>
+                  {(issueSearch.trim() || issueFilter !== "open") && (
+                    <button
+                      type="button"
+                      className="empty-state-action"
+                      onClick={() => {
+                        setIssueSearch("");
+                        setIssueFilter("open");
+                      }}
+                    >
+                      <RotateCcw size={14} />
+                      Show all open issues
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="github-issue-list">

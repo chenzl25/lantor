@@ -2,15 +2,22 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  githubExternalSearchUrl,
   githubInboxCounts,
+  githubInboxItemState,
   githubInboxItemsWithPending,
   githubInboxReasonLabel,
   githubInboxRepositories,
+  githubInboxSearchHighlightTerms,
   githubInboxUnreadCount,
   githubInboxWorkItems,
   githubNotificationKey,
   githubNotificationsByResource,
+  isGithubInboxItemClosed,
   matchesGithubInboxFilter,
+  matchesGithubInboxSearch,
+  matchesGithubInboxTypeFilter,
+  matchesGithubSearchTokens,
 } from "../src/github-inbox";
 import {
   clearGithubInboxDetails,
@@ -304,4 +311,106 @@ test("seeded details hydrate synchronously, snapshot cleanly, and resist stale r
   assert.equal(getGithubInboxDetail(key), null);
   assert.deepEqual(snapshotGithubInboxDetails(), []);
   resetGithubInboxDetailsForTest();
+});
+
+test("inbox item state resolves from detail or reference and identifies closed threads", () => {
+  const openPr = item("10", "review_requested", true);
+  const draftDetail = detailFixture({ number: 10, state: "open", is_draft: true });
+  const mergedDetail = detailFixture({ number: 10, state: "merged", is_draft: false });
+  const closedDetail = detailFixture({ number: 10, state: "closed", is_draft: false });
+  const advisory = { ...item("11", "comment", true), subject_type: "RepositoryAdvisory", number: null };
+
+  assert.equal(githubInboxItemState(openPr, { detail: detailFixture({ number: 10 }) }), "open");
+  assert.equal(githubInboxItemState(openPr, { detail: draftDetail }), "draft");
+  assert.equal(githubInboxItemState(openPr, { detail: mergedDetail }), "merged");
+  assert.equal(githubInboxItemState(openPr, { detail: closedDetail }), "closed");
+  assert.equal(githubInboxItemState(openPr, {}), null);
+  assert.equal(githubInboxItemState(advisory, {}), null);
+
+  assert.equal(isGithubInboxItemClosed(openPr, { detail: draftDetail }), false);
+  assert.equal(isGithubInboxItemClosed(openPr, { detail: mergedDetail }), true);
+  assert.equal(isGithubInboxItemClosed(openPr, { detail: closedDetail }), true);
+  assert.equal(isGithubInboxItemClosed(openPr, {}), false);
+
+  const issueItem = { ...item("12", "mention", true), subject_type: "Issue" };
+  assert.equal(matchesGithubInboxTypeFilter(openPr, "all"), true);
+  assert.equal(matchesGithubInboxTypeFilter(openPr, "pull"), true);
+  assert.equal(matchesGithubInboxTypeFilter(openPr, "issue"), false);
+  assert.equal(matchesGithubInboxTypeFilter(issueItem, "issue"), true);
+  assert.equal(matchesGithubInboxTypeFilter(advisory, "pull"), false);
+  assert.equal(matchesGithubInboxTypeFilter(advisory, "issue"), false);
+});
+
+test("inbox search matches multi-term text, references, mentions, qualifiers, and negation", () => {
+  const prItem: GithubInboxItem = {
+    ...item("4210", "review_requested", true, "acme/engine"),
+    title: "Optimize KV cache offload batching",
+    thread_root_id: "00000000-0000-4000-8000-000000000001",
+  };
+  const prDetail = detailFixture({
+    name_with_owner: "acme/engine",
+    number: 4210,
+    state: "open",
+    author_login: "alice",
+    author_org: "NVIDIA",
+    author_orgs: ["nvidia-ai"],
+    review_decision: "APPROVED",
+    approvers: [{ login: "bob", avatar_url: "" }],
+    last_comment_author: "carol",
+  });
+  const ctx = { detail: prDetail, channelName: "engine-dev", repositoryAlias: "eng" };
+
+  // Multi-word AND + quoted phrase
+  assert.equal(matchesGithubInboxSearch(prItem, "kv batching", ctx), true);
+  assert.equal(matchesGithubInboxSearch(prItem, '"kv cache" nvidia', ctx), true);
+  assert.equal(matchesGithubInboxSearch(prItem, '"cache kv"', ctx), false);
+
+  // References (#number and alias#number)
+  assert.equal(matchesGithubInboxSearch(prItem, "#4210", ctx), true);
+  assert.equal(matchesGithubInboxSearch(prItem, "#421", ctx), true);
+  assert.equal(matchesGithubInboxSearch(prItem, "eng#4210", ctx), true);
+  assert.equal(matchesGithubInboxSearch(prItem, "acme/engine#4210", ctx), true);
+  assert.equal(matchesGithubInboxSearch(prItem, "other#4210", ctx), false);
+
+  // @mentions match author, approvers, and recent commenters
+  assert.equal(matchesGithubInboxSearch(prItem, "@alice", ctx), true);
+  assert.equal(matchesGithubInboxSearch(prItem, "@bob", ctx), true);
+  assert.equal(matchesGithubInboxSearch(prItem, "@carol", ctx), true);
+  assert.equal(matchesGithubInboxSearch(prItem, "@dave", ctx), false);
+
+  // Structured qualifiers
+  assert.equal(matchesGithubInboxSearch(prItem, "author:alice org:nvidia repo:eng", ctx), true);
+  assert.equal(matchesGithubInboxSearch(prItem, "org:nvidia-ai channel:engine-dev", ctx), true);
+  assert.equal(matchesGithubInboxSearch(prItem, "is:unread is:open is:pr is:linked", ctx), true);
+  assert.equal(matchesGithubInboxSearch(prItem, "review:approved reason:review", ctx), true);
+  assert.equal(matchesGithubInboxSearch(prItem, "is:merged", ctx), false);
+  assert.equal(matchesGithubInboxSearch(prItem, "is:issue", ctx), false);
+
+  // Negation
+  assert.equal(matchesGithubInboxSearch(prItem, "kv -is:merged -author:bob", ctx), true);
+  assert.equal(matchesGithubInboxSearch(prItem, "kv -author:alice", ctx), false);
+  assert.equal(matchesGithubInboxSearch(prItem, "-is:unread", ctx), false);
+
+  // Highlight terms include only positive plain-text terms
+  assert.deepEqual(
+    githubInboxSearchHighlightTerms('kv "offload batching" @alice is:open -closed #4210 kv'),
+    ["kv", "offload batching"],
+  );
+});
+
+test("multi-token search and external GitHub search URL work cleanly", () => {
+  const fields = ["4210", "#4210", "Optimize KV cache", "alice", "@alice", "NVIDIA"];
+  assert.equal(matchesGithubSearchTokens(fields, "nvidia kv"), true);
+  assert.equal(matchesGithubSearchTokens(fields, "@alice #4210"), true);
+  assert.equal(matchesGithubSearchTokens(fields, "kv -amd"), true);
+  assert.equal(matchesGithubSearchTokens(fields, "kv -nvidia"), false);
+
+  assert.equal(
+    githubExternalSearchUrl("kv cache is:unread channel:vllm-dev", "vllm-project/vllm"),
+    "https://github.com/search?q=repo%3Avllm-project%2Fvllm%20kv%20cache&type=issues",
+  );
+  assert.equal(
+    githubExternalSearchUrl("repo:org/other fp8", "vllm-project/vllm"),
+    "https://github.com/search?q=repo%3Aorg%2Fother%20fp8&type=issues",
+  );
 });

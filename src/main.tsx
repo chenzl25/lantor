@@ -6028,6 +6028,7 @@ function App() {
             onRefresh={refreshGithubInbox}
             onMarkRead={markGithubInboxRead}
             onMarkDone={markGithubInboxDone}
+            onMarkRepositoryRead={markGithubInboxRepositoryRead}
             onOpenUrl={openGithubUrl}
             onOpenThread={openGithubInboxThread}
             onOpenChannel={openGithubInboxChannel}

@@ -13,13 +13,34 @@ import {
 } from "lucide-react";
 
 import { useRef } from "react";
-import { githubInboxReasonLabel } from "../github-inbox";
+import { githubInboxItemState, githubInboxReasonLabel } from "../github-inbox";
 import { useGithubInboxDetailState } from "../github-inbox-details";
 import { type GithubReferenceIndex, githubReferenceStatus } from "../github-references";
 import type { GithubInboxItem } from "../types";
 import { formatRelativeTime, formatTime } from "../ui-utils";
 import { GithubItemDetailPlaceholder, GithubItemDetailStrip } from "./GithubItemDetailStrip";
 import { GithubReferenceLink, GithubStatusIcon, useGithubReferenceItem } from "./GithubReferenceLink";
+
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function HighlightedTitle({ text, terms }: { text: string; terms?: readonly string[] }) {
+  if (!terms || terms.length === 0) return <span>{text}</span>;
+  const cleaned = terms.filter((term) => term.length > 0).sort((a, b) => b.length - a.length);
+  if (cleaned.length === 0) return <span>{text}</span>;
+  const pattern = new RegExp(`(${cleaned.map(escapeRegExp).join("|")})`, "ig");
+  const lowerSet = new Set(cleaned.map((term) => term.toLocaleLowerCase()));
+  return (
+    <span>
+      {text.split(pattern).map((part, index) =>
+        lowerSet.has(part.toLocaleLowerCase())
+          ? <mark className="github-inbox-match" key={`${index}-${part}`}>{part}</mark>
+          : part,
+      )}
+    </span>
+  );
+}
 
 function SubjectIcon({ type }: { type: string }) {
   const props = { size: 16, "aria-hidden": true } as const;
@@ -36,6 +57,10 @@ type GithubInboxRowProps = {
   item: GithubInboxItem;
   references: GithubReferenceIndex;
   highlighted?: boolean;
+  /** Keyboard-focused row in the inbox list. */
+  selected?: boolean;
+  /** Search terms to softly highlight inside the title. */
+  highlightTerms?: readonly string[];
   /** The bound channel's name, shown as a link to its GitHub tab. */
   channelName?: string | null;
   /** Opens the thread's GitHub page and marks it read. */
@@ -52,6 +77,8 @@ export function GithubInboxRow({
   item,
   references,
   highlighted = false,
+  selected = false,
+  highlightTerms,
   channelName,
   onOpen,
   onDone,
@@ -66,7 +93,10 @@ export function GithubInboxRow({
   // Like GitHub, the type icon shows the PR or issue state once it is known.
   const reference = useGithubReferenceItem(link, references);
   const { detail, loading: detailLoading } = useGithubInboxDetailState(link ? item : null, rowRef);
-  const status = reference ? githubReferenceStatus(reference) : null;
+  const resolvedState = githubInboxItemState(item, { detail, reference });
+  const status = reference ? githubReferenceStatus(reference) : resolvedState;
+  const iconKind = reference?.kind ?? (item.subject_type === "PullRequest" ? "pull" : item.subject_type === "Issue" ? "issue" : null);
+  const canReview = Boolean(onReview && resolvedState !== "merged" && resolvedState !== "closed");
   const threadRootId = item.thread_root_id;
   const showChannel = Boolean(channelName && onOpenChannel);
   const reason = githubInboxReasonLabel(item.reason);
@@ -78,15 +108,20 @@ export function GithubInboxRow({
   return (
     <article
       ref={rowRef}
-      className={["github-inbox-row", item.unread ? "unread" : "", highlighted ? "highlighted" : ""]
-        .filter(Boolean).join(" ")}
+      className={[
+        "github-inbox-row",
+        item.unread ? "unread" : "",
+        highlighted ? "highlighted" : "",
+        selected ? "selected" : "",
+      ].filter(Boolean).join(" ")}
       data-thread-id={item.thread_id}
+      data-state={resolvedState ?? undefined}
       onClick={() => onOpen(item)}
     >
       <span className="github-inbox-type" data-status={status ?? undefined} aria-hidden="true">
         {item.unread && <span className="github-inbox-unread-dot" />}
-        {reference && status
-          ? <GithubStatusIcon kind={reference.kind} status={status} size={16} className="github-inbox-type-icon" />
+        {iconKind && status
+          ? <GithubStatusIcon kind={iconKind} status={status} size={16} className="github-inbox-type-icon" />
           : <SubjectIcon type={item.subject_type} />}
       </span>
       <div
@@ -124,14 +159,14 @@ export function GithubInboxRow({
           </span>
         </div>
         <h3>
-          <span>{item.title}</span>
+          <HighlightedTitle text={item.title} terms={highlightTerms} />
         </h3>
         {detail
           ? <GithubItemDetailStrip detail={detail} />
           : detailLoading
             ? <GithubItemDetailPlaceholder />
             : null}
-        {(threadRootId || showChannel || onReview) && (
+        {(threadRootId || showChannel || canReview) && (
           <div className="github-inbox-links">
             {showChannel && (
               <button
@@ -159,13 +194,13 @@ export function GithubInboxRow({
                 <MessageSquare size={14} />
                 Open Lantor thread
               </button>
-            ) : onReview ? (
+            ) : canReview ? (
               <button
                 type="button"
                 className="github-inbox-review"
                 onClick={(event) => {
                   event.stopPropagation();
-                  onReview(item, detail?.author_login ?? null, detail?.author_org || null);
+                  onReview!(item, detail?.author_login ?? null, detail?.author_org || null);
                 }}
               >
                 <Bot size={14} />
