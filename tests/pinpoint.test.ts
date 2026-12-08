@@ -12,6 +12,7 @@ import {
   type PinpointAnnotation,
   type PinpointContextSnapshot,
 } from "../src/pinpoint.ts";
+import { isImeComposing } from "../src/input-utils.ts";
 
 test("simplifyStrokePoints preserves endpoints and filters dense jitter", () => {
   const simplified = simplifyStrokePoints(
@@ -221,4 +222,12 @@ test("formatPinpointMessage formats DM surfaces without leaking raw dm:<uuid> na
   });
   assert.ok(fallbackLabel.includes("`DM`"));
   assert.ok(!fallbackLabel.includes("#dm:"));
+});
+
+test("isImeComposing catches WebKit Pinyin Enter confirmation (keyCode 229) and Process events", () => {
+  assert.equal(isImeComposing({ key: "Enter", keyCode: 229, nativeEvent: { isComposing: false } }), true);
+  assert.equal(isImeComposing({ key: "Enter", nativeEvent: { isComposing: false, keyCode: 229 } }), true);
+  assert.equal(isImeComposing({ key: "Enter", keyCode: 13, nativeEvent: { isComposing: true } }), true);
+  assert.equal(isImeComposing({ key: "Process", keyCode: 229, nativeEvent: { isComposing: false } }), true);
+  assert.equal(isImeComposing({ key: "Enter", keyCode: 13, nativeEvent: { isComposing: false } }), false);
 });
