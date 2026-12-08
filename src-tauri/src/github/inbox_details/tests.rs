@@ -438,7 +438,10 @@ fn resolves_author_org_across_signals_and_filters_noise() {
                     "avatarUrl": "",
                     "company": "  @Acme   Labs  ",
                     "email": "alice@other.io",
-                    "organizations": {"nodes": [{"login": "org"}, {"login": "acme-labs"}]}
+                    "organizations": {"nodes": [
+                        {"login": "org", "name": "Org", "avatarUrl": "https://avatars.githubusercontent.com/u/700?s=32"},
+                        {"login": "acme-labs", "name": "Acme Labs", "avatarUrl": "https://avatars.githubusercontent.com/u/701?s=32"}
+                    ]}
                 },
                 "headRepositoryOwner": {"__typename": "Organization", "login": "fork-org"},
                 "commits": {"nodes": [{"commit": {"author": {"email": "alice@corp.dev", "user": {"login": "alice"}}}}]}
@@ -494,7 +497,7 @@ fn resolves_author_org_across_signals_and_filters_noise() {
                     "email": "dave@gmail.com",
                     "organizations": {"nodes": []}
                 },
-                "headRepositoryOwner": {"__typename": "Organization", "login": "partner-org"},
+                "headRepositoryOwner": {"__typename": "Organization", "login": "partner-org", "avatarUrl": "https://avatars.githubusercontent.com/u/704?s=32"},
                 "commits": {"nodes": [
                     {"commit": {"author": {"email": "dave@outlook.com", "user": {"login": "dave"}}}}
                 ]}
@@ -511,7 +514,10 @@ fn resolves_author_org_across_signals_and_filters_noise() {
                     "avatarUrl": "",
                     "company": null,
                     "email": null,
-                    "organizations": {"nodes": [{"login": "org"}, {"login": "cloud-team"}]}
+                    "organizations": {"nodes": [
+                        {"login": "org", "avatarUrl": "https://avatars.githubusercontent.com/u/700?s=32"},
+                        {"login": "cloud-team", "avatarUrl": "https://avatars.githubusercontent.com/u/705?s=32"}
+                    ]}
                 },
                 "headRepositoryOwner": {"__typename": "Organization", "login": "org"},
                 "commits": {"nodes": []}
@@ -563,6 +569,10 @@ fn resolves_author_org_across_signals_and_filters_noise() {
     let d1 = detail(1);
     assert_eq!(d1.author_org, "Acme Labs");
     assert_eq!(d1.author_org_source, "company");
+    assert_eq!(
+        d1.author_org_avatar_url,
+        "https://avatars.githubusercontent.com/u/701?s=32"
+    );
     assert_eq!(d1.author_orgs, vec!["org", "acme-labs"]);
 
     // Placeholder company falls back to matching author's corporate commit email
@@ -581,11 +591,19 @@ fn resolves_author_org_across_signals_and_filters_noise() {
     let d4 = detail(4);
     assert_eq!(d4.author_org, "partner-org");
     assert_eq!(d4.author_org_source, "fork_org");
+    assert_eq!(
+        d4.author_org_avatar_url,
+        "https://avatars.githubusercontent.com/u/704?s=32"
+    );
 
     // Same-repo org fork is skipped; public org fallback prefers non-repo org.
     let d5 = detail(5);
     assert_eq!(d5.author_org, "cloud-team");
     assert_eq!(d5.author_org_source, "public_org");
+    assert_eq!(
+        d5.author_org_avatar_url,
+        "https://avatars.githubusercontent.com/u/705?s=32"
+    );
 
     // Unlinked commit email (user: null) still resolves when no linked author commit exists.
     let d6 = detail(6);

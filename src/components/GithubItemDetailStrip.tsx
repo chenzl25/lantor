@@ -1,4 +1,4 @@
-import { AlertCircle, Building2, Check, MessageCircle } from "lucide-react";
+import { AlertCircle, Building2, Check, GraduationCap, MessageCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import {
@@ -7,6 +7,7 @@ import {
   githubDiscussionSummary,
   githubReactionEmoji,
   githubReviewBadge,
+  type GithubAuthorOrgKind,
 } from "../github-inbox-details";
 import type { GithubInboxDetail } from "../types";
 import { formatRelativeTime, formatTime } from "../ui-utils";
@@ -41,6 +42,32 @@ export function GithubAvatar({ login, url, size }: { login: string; url: string;
       onError={() => setFailed(true)}
     />
   );
+}
+
+function GithubOrgBadgeIcon({ logoUrl, kind }: { logoUrl: string | null; kind: GithubAuthorOrgKind }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [logoUrl]);
+
+  if (logoUrl && !failed) {
+    return (
+      <img
+        className="github-inbox-author-org-logo"
+        src={logoUrl}
+        alt=""
+        width={13}
+        height={13}
+        loading="lazy"
+        decoding="async"
+        onError={() => setFailed(true)}
+      />
+    );
+  }
+  if (kind === "academic") {
+    return <GraduationCap size={12} aria-hidden="true" data-org-icon="academic" />;
+  }
+  return <Building2 size={11} aria-hidden="true" data-org-icon="company" />;
 }
 
 type GithubItemDetailStripProps = {
@@ -93,9 +120,10 @@ export function GithubItemDetailStrip({
         {authorOrgBadge && (
           <span
             className="github-inbox-author-org"
+            data-org-kind={authorOrgBadge.kind}
             title={authorOrgBadge.title}
           >
-            <Building2 size={11} aria-hidden="true" />
+            <GithubOrgBadgeIcon logoUrl={authorOrgBadge.logoUrl} kind={authorOrgBadge.kind} />
             <span className="github-inbox-author-org-label">{authorOrgBadge.label}</span>
           </span>
         )}

@@ -160,6 +160,7 @@ function detailsEqual(left: GithubInboxDetail | null, right: GithubInboxDetail |
     || left.author_association !== right.author_association
     || (left.author_org ?? "") !== (right.author_org ?? "")
     || (left.author_org_source ?? "") !== (right.author_org_source ?? "")
+    || (left.author_org_avatar_url ?? "") !== (right.author_org_avatar_url ?? "")
     || !stringArraysEqual(left.author_orgs, right.author_orgs)
     || left.author_pr_count !== right.author_pr_count
     || left.author_merged_pr_count !== right.author_merged_pr_count
@@ -604,10 +605,298 @@ const ORG_SOURCE_LABELS: Record<string, string> = {
   public_org: "Public GitHub organization",
 };
 
+export type GithubAuthorOrgKind = "company" | "academic";
+
 export type GithubAuthorOrgBadge = {
   label: string;
   title: string;
+  logoUrl: string | null;
+  kind: GithubAuthorOrgKind;
 };
+
+// Verified official GitHub organization handles for high-frequency tech companies,
+// AI labs, chipmakers, cloud providers, and open-source foundations. Resolved over
+// GitHub's standard avatar CDN with graceful icon fallback on image load failure.
+const CURATED_ORG_GITHUB_HANDLES: Readonly<Record<string, string>> = {
+  // AI labs, inference & ML infra
+  inferact: "Inferact",
+  "inferact.ai": "Inferact",
+  vllm: "vllm-project",
+  "vllm-project": "vllm-project",
+  sglang: "sgl-project",
+  "sgl-project": "sgl-project",
+  neuralmagic: "neuralmagic",
+  "neural magic": "neuralmagic",
+  "neuralmagic.com": "neuralmagic",
+  huggingface: "huggingface",
+  "hugging face": "huggingface",
+  "huggingface.co": "huggingface",
+  openai: "openai",
+  "openai.com": "openai",
+  anthropic: "anthropics",
+  anthropics: "anthropics",
+  "anthropic.com": "anthropics",
+  xai: "xai-org",
+  "x.ai": "xai-org",
+  deepseek: "deepseek-ai",
+  "deepseek-ai": "deepseek-ai",
+  "deepseek.com": "deepseek-ai",
+  mistral: "mistralai",
+  "mistral ai": "mistralai",
+  "mistral.ai": "mistralai",
+  cohere: "cohere-ai",
+  "cohere.com": "cohere-ai",
+  deepmind: "google-deepmind",
+  "google deepmind": "google-deepmind",
+  "deepmind.com": "google-deepmind",
+  anyscale: "anyscale",
+  "anyscale.com": "anyscale",
+  together: "togethercomputer",
+  "together ai": "togethercomputer",
+  "together.ai": "togethercomputer",
+  fireworks: "fw-ai",
+  "fireworks ai": "fw-ai",
+  "fireworks.ai": "fw-ai",
+  modal: "modal-labs",
+  "modal.com": "modal-labs",
+  coreweave: "coreweave",
+  "coreweave.com": "coreweave",
+  baseten: "basetenlabs",
+  "baseten.co": "basetenlabs",
+  bentoml: "bentoml",
+  "bentoml.com": "bentoml",
+  wandb: "wandb",
+  "weights & biases": "wandb",
+  "weights and biases": "wandb",
+  "wandb.com": "wandb",
+  perplexity: "perplexityai",
+  "perplexity.ai": "perplexityai",
+  cursor: "getcursor",
+  anysphere: "getcursor",
+  "cursor.com": "getcursor",
+  scale: "scaleapi",
+  "scale ai": "scaleapi",
+  "scale.com": "scaleapi",
+  moonshot: "MoonshotAI",
+  moonshotai: "MoonshotAI",
+  "moonshot.cn": "MoonshotAI",
+  kimi: "MoonshotAI",
+  "月之暗面": "MoonshotAI",
+  "01.ai": "01-ai",
+  "01ai": "01-ai",
+  "零一万物": "01-ai",
+  internlm: "internlm",
+  "shanghai ai lab": "internlm",
+  "上海人工智能实验室": "internlm",
+  pytorch: "pytorch",
+  paddlepaddle: "PaddlePaddle",
+  mindspore: "mindspore-ai",
+
+  // Major cloud, enterprise, chipmakers & systems
+  redhat: "RedHatOfficial",
+  "red hat": "RedHatOfficial",
+  "redhat.com": "RedHatOfficial",
+  google: "google",
+  "google cloud": "google",
+  "google research": "google",
+  "google.com": "google",
+  nvidia: "NVIDIA",
+  "nvidia.com": "NVIDIA",
+  amd: "amd",
+  "advanced micro devices": "amd",
+  "amd.com": "amd",
+  intel: "intel",
+  "intel.com": "intel",
+  meta: "facebook",
+  "meta ai": "facebook",
+  "meta platforms": "facebook",
+  facebook: "facebook",
+  "meta.com": "facebook",
+  "fb.com": "facebook",
+  microsoft: "microsoft",
+  "microsoft research": "microsoft",
+  msra: "microsoft",
+  "microsoft.com": "microsoft",
+  aws: "aws",
+  amazon: "aws",
+  "amazon web services": "aws",
+  "amazon.com": "aws",
+  apple: "apple",
+  "apple.com": "apple",
+  ibm: "IBM",
+  "ibm research": "IBM",
+  "ibm.com": "IBM",
+  oracle: "oracle",
+  "oracle.com": "oracle",
+  cloudflare: "cloudflare",
+  "cloudflare.com": "cloudflare",
+  databricks: "databricks",
+  "databricks.com": "databricks",
+  snowflake: "snowflakedb",
+  "snowflake.com": "snowflakedb",
+  canonical: "canonical",
+  ubuntu: "canonical",
+  "canonical.com": "canonical",
+  suse: "SUSE",
+  "suse.com": "SUSE",
+  docker: "docker",
+  "docker.com": "docker",
+  hashicorp: "hashicorp",
+  "hashicorp.com": "hashicorp",
+  stripe: "stripe",
+  "stripe.com": "stripe",
+  shopify: "shopify",
+  "shopify.com": "shopify",
+  uber: "uber",
+  "uber.com": "uber",
+  airbnb: "airbnb",
+  "airbnb.com": "airbnb",
+  netflix: "Netflix",
+  "netflix.com": "Netflix",
+  linkedin: "linkedin",
+  "linkedin.com": "linkedin",
+  paypal: "paypal",
+  "paypal.com": "paypal",
+  cisco: "cisco",
+  "cisco.com": "cisco",
+  qualcomm: "qualcomm",
+  "qualcomm.com": "qualcomm",
+  arm: "ARM-software",
+  "arm.com": "ARM-software",
+  samsung: "samsung",
+  "samsung.com": "samsung",
+  tesla: "teslamotors",
+  "tesla.com": "teslamotors",
+  vercel: "vercel",
+  "vercel.com": "vercel",
+  supabase: "supabase",
+  "supabase.com": "supabase",
+  "supabase.io": "supabase",
+  github: "github",
+  "github.com": "github",
+  gitlab: "gitlabhq",
+  "gitlab.com": "gitlabhq",
+
+  // Data infra & Chinese tech
+  risingwave: "risingwavelabs",
+  risingwavelabs: "risingwavelabs",
+  "risingwave labs": "risingwavelabs",
+  "risingwave-labs.com": "risingwavelabs",
+  "risingwave.com": "risingwavelabs",
+  pingcap: "pingcap",
+  tidb: "pingcap",
+  "pingcap.com": "pingcap",
+  starrocks: "starrocks",
+  celerdata: "starrocks",
+  clickhouse: "ClickHouse",
+  "clickhouse.com": "ClickHouse",
+  duckdb: "duckdb",
+  "duckdblabs.com": "duckdb",
+  bytedance: "bytedance",
+  tiktok: "bytedance",
+  "bytedance.com": "bytedance",
+  "tiktok.com": "bytedance",
+  "字节跳动": "bytedance",
+  volcengine: "volcengine",
+  "volcengine.com": "volcengine",
+  "火山引擎": "volcengine",
+  alibaba: "alibaba",
+  "alibaba cloud": "alibaba",
+  aliyun: "alibaba",
+  "alibaba-inc.com": "alibaba",
+  "aliyun.com": "alibaba",
+  "阿里": "alibaba",
+  "阿里巴巴": "alibaba",
+  "阿里云": "alibaba",
+  qwen: "QwenLM",
+  qwenlm: "QwenLM",
+  "通义": "QwenLM",
+  tencent: "Tencent",
+  "tencent.com": "Tencent",
+  "腾讯": "Tencent",
+  huawei: "Huawei",
+  "huawei.com": "Huawei",
+  "华为": "Huawei",
+  baidu: "baidu",
+  "baidu.com": "baidu",
+  "百度": "baidu",
+  xiaomi: "XiaoMi",
+  "xiaomi.com": "XiaoMi",
+  "小米": "XiaoMi",
+  meituan: "Meituan-Dianping",
+  "meituan.com": "Meituan-Dianping",
+  "美团": "Meituan-Dianping",
+
+  // OSS foundations & ecosystems
+  kubernetes: "kubernetes",
+  cncf: "cncf",
+  apache: "apache",
+  "apache.org": "apache",
+  mozilla: "mozilla",
+  "mozilla.org": "mozilla",
+};
+
+const CORP_SUFFIX_PATTERN = /\b(?:inc\.?|corp\.?|corporation|ltd\.?|llc\.?|co\.?|limited|gmbh|technologies|technology|systems|software|labs|lab|group|holdings|china|usa)\b/gi;
+
+const ACADEMIC_DOMAIN_PATTERN = /(?:^|\.)(?:edu(?:\.[a-z]{2})?|ac\.[a-z]{2})$/i;
+const ACADEMIC_PHRASE_PATTERN = /(?:\buniversity\b|\buniv\.?\b|\binstitute of technology\b|\bpolytechnic\b|\bcollege\b|\bschool of\b|\bacademy of sciences\b|\bnational lab(?:oratory)?\b|\beth zurich\b|\bepfl\b|\bmit\b|\bcmu\b|\bcaltech\b|\bstanford\b|\bberkeley\b|\btsinghua\b|\bpeking\b|\bpku\b|\bfudan\b|\bsjtu\b|\bzju\b|\bustc\b|\bnju\b|\bbit\.edu\b|大学|学院|中科院|中国科学院|研究所)/i;
+
+export function isAcademicOrganization(org: string): boolean {
+  const trimmed = org.trim();
+  if (!trimmed) return false;
+  return ACADEMIC_DOMAIN_PATTERN.test(trimmed) || ACADEMIC_PHRASE_PATTERN.test(trimmed);
+}
+
+function lookupCuratedOrgHandle(candidate: string): string | null {
+  const cleaned = candidate.trim().replace(/^@+/, "").replace(/\s+/g, " ").toLowerCase();
+  if (!cleaned) return null;
+  if (CURATED_ORG_GITHUB_HANDLES[cleaned]) return CURATED_ORG_GITHUB_HANDLES[cleaned];
+
+  const compact = cleaned.replace(/[^a-z0-9\u4e00-\u9fff]+/g, "");
+  if (compact && CURATED_ORG_GITHUB_HANDLES[compact]) return CURATED_ORG_GITHUB_HANDLES[compact];
+
+  const stripped = cleaned
+    .replace(CORP_SUFFIX_PATTERN, " ")
+    .replace(/[,.;()[\]]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (stripped && stripped !== cleaned) {
+    if (CURATED_ORG_GITHUB_HANDLES[stripped]) return CURATED_ORG_GITHUB_HANDLES[stripped];
+    const strippedCompact = stripped.replace(/[^a-z0-9\u4e00-\u9fff]+/g, "");
+    if (strippedCompact && CURATED_ORG_GITHUB_HANDLES[strippedCompact]) {
+      return CURATED_ORG_GITHUB_HANDLES[strippedCompact];
+    }
+  }
+  return null;
+}
+
+export function resolveGithubAuthorOrgIcon(
+  org: string,
+  avatarUrl?: string | null,
+): { logoUrl: string | null; kind: GithubAuthorOrgKind } {
+  const trimmed = org.trim();
+  const kind: GithubAuthorOrgKind = isAcademicOrganization(trimmed) ? "academic" : "company";
+
+  const verifiedAvatar = avatarUrl?.trim() ?? "";
+  if (verifiedAvatar && /^https?:\/\//i.test(verifiedAvatar)) {
+    return { logoUrl: verifiedAvatar, kind };
+  }
+
+  // Try full string first, then segments for role-prefixed strings like "SWE @ Google" or "Red Hat / vLLM".
+  let handle = lookupCuratedOrgHandle(trimmed);
+  if (!handle && /[@/|,·]|\bat\b/i.test(trimmed)) {
+    const segments = trimmed.split(/(?:\s+at\s+|[@/|,·])+/i).map((part) => part.trim()).filter(Boolean);
+    for (const segment of segments) {
+      handle = lookupCuratedOrgHandle(segment);
+      if (handle) break;
+    }
+  }
+
+  return {
+    logoUrl: handle ? `https://github.com/${handle}.png?size=32` : null,
+    kind,
+  };
+}
 
 export function githubAuthorOrgBadge(detail: GithubInboxDetail): GithubAuthorOrgBadge | null {
   const org = detail.author_org?.trim();
@@ -619,9 +908,12 @@ export function githubAuthorOrgBadge(detail: GithubInboxDetail): GithubAuthorOrg
   if (publicOrgs.length > 0) {
     parts.push(`GitHub orgs: ${publicOrgs.join(", ")}`);
   }
+  const { logoUrl, kind } = resolveGithubAuthorOrgIcon(org, detail.author_org_avatar_url);
   return {
     label: org,
     title: parts.join(" · "),
+    logoUrl,
+    kind,
   };
 }
 
