@@ -50,6 +50,7 @@ import {
   subscribeDirectTouchEvents,
   type DirectTouchEventPayload,
 } from "../touch-bridge";
+import { isDomImeComposing, isImeComposing } from "../input-utils";
 import type { Agent, Channel, ChannelMember } from "../types";
 import { isDmChannelName, visibleChannelDescription } from "../ui-utils";
 
@@ -111,6 +112,10 @@ const TOOL_ITEMS: readonly { id: PinpointTool; label: string; shortcut: string; 
 
 const TAP_DISTANCE_PX = 6;
 const NATIVE_MOUSE_DEDUP_MS = 420;
+// macOS WebKit can dispatch compositionend immediately before the confirming
+// keydown(Enter) on the same keystroke; keep a brief post-end guard alongside
+// keyCode 229 / isComposing checks so confirming Pinyin candidates never sends.
+const WEBKIT_IME_POST_END_GUARD_MS = 35;
 
 function makeAnnotationId() {
   return `pin-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -329,6 +334,8 @@ export function PinpointOverlay({
   const toolRef = useRef(tool);
   const colorRef = useRef(color);
   const openPickerRef = useRef<OpenPicker>(openPicker);
+  const isNoteComposingRef = useRef(false);
+  const lastNoteCompositionEndMsRef = useRef<number>(-Infinity);
   const draftRef = useRef<PinpointAnnotation | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
   const activePointerTypeRef = useRef<string>("mouse");
@@ -366,7 +373,7 @@ export function PinpointOverlay({
       }
     }
     function handlePickerKeyDown(event: KeyboardEvent) {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || isDomImeComposing(event)) return;
       event.preventDefault();
       event.stopPropagation();
       const closing = openPicker;
@@ -874,6 +881,13 @@ export function PinpointOverlay({
   // Overlay keyboard shortcuts: 1-4 tools, Cmd/Ctrl+Z undo, Cmd/Ctrl+Enter send.
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
+      if (
+        isDomImeComposing(event)
+        || isNoteComposingRef.current
+        || performance.now() - lastNoteCompositionEndMsRef.current < WEBKIT_IME_POST_END_GUARD_MS
+      ) {
+        return;
+      }
       const target = event.target as HTMLElement | null;
       const inTextField = Boolean(
         target && (
@@ -929,8 +943,21 @@ export function PinpointOverlay({
   }
 
   function onNoteKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
-    if (event.nativeEvent.isComposing) return;
-    if (event.key === "Enter" && !event.shiftKey) {
+    if (
+      isImeComposing(event)
+      || isNoteComposingRef.current
+      || performance.now() - lastNoteCompositionEndMsRef.current < WEBKIT_IME_POST_END_GUARD_MS
+    ) {
+      return;
+    }
+    if (
+      event.key === "Enter"
+      && !event.repeat
+      && !event.shiftKey
+      && !event.metaKey
+      && !event.ctrlKey
+      && !event.altKey
+    ) {
       event.preventDefault();
       void handleSubmit("send");
     }
@@ -1451,6 +1478,16 @@ export function PinpointOverlay({
               }
               value={note}
               onChange={(event) => setNote(event.target.value)}
+              onCompositionStart={() => {
+                isNoteComposingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                isNoteComposingRef.current = false;
+                lastNoteCompositionEndMsRef.current = performance.now();
+              }}
+              onBlur={() => {
+                isNoteComposingRef.current = false;
+              }}
               onKeyDown={onNoteKeyDown}
             />
 

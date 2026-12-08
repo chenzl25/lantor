@@ -513,7 +513,22 @@ async function runDesktopBrowserFlow(engine, name, captureShots = false) {
     await agentMenu.getByRole("option", { name: /@Pedro/ }).click();
     await agentMenu.waitFor({ state: "hidden" });
     assert.equal(await agentTrigger.locator(".agent-avatar").count(), 1, `${name}: selected @agent trigger displays agent avatar`);
-    await dialog.getByLabel("Pinpoint note").fill("Please tighten this sidebar spacing");
+    const noteInput = dialog.getByLabel("Pinpoint note");
+    await noteInput.fill("Please tighten this sidebar spacing");
+
+    // Verify macOS WebKit Pinyin IME confirmation (keyCode 229, isComposing, or immediate
+    // post-compositionend Enter) NEVER prematurely submits the Pinpoint note.
+    await noteInput.evaluate((input) => {
+      input.focus();
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, isComposing: false, bubbles: true, cancelable: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 13, isComposing: true, bubbles: true, cancelable: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Process", keyCode: 229, isComposing: false, bubbles: true, cancelable: true }));
+      input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "zhongwen" }));
+      input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "中文" }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 13, isComposing: false, bubbles: true, cancelable: true }));
+    });
+    assert.equal(await dialog.isVisible(), true, `${name}: IME confirmation Enter must keep Pinpoint open`);
+    assert.equal(sentMessages.length, 0, `${name}: IME confirmation Enter must not send message`);
 
     if (captureShots) {
       await page.screenshot({ path: join(screenshotsDir, "pinpoint-live-desktop-light.png") });
@@ -527,8 +542,10 @@ async function runDesktopBrowserFlow(engine, name, captureShots = false) {
       await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
     }
 
-    // 4. Send -> uploads real PNG + structured DOM message!
-    await dialog.getByRole("button", { name: "Send" }).click();
+    // 4. Plain Enter (after IME ends) sends -> uploads real PNG + structured DOM message!
+    await page.waitForTimeout(50);
+    await noteInput.focus();
+    await noteInput.press("Enter");
     await dialog.waitFor({ state: "hidden" });
 
     assert.equal(sentMessages.length, 1, `${name}: one pinpoint message sent`);
