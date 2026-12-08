@@ -29,7 +29,9 @@ import {
   githubInboxDetailKey,
   githubReactionEmoji,
   githubReviewBadge,
+  isAcademicOrganization,
   resetGithubInboxDetailsForTest,
+  resolveGithubAuthorOrgIcon,
   seedGithubInboxDetails,
   snapshotGithubInboxDetails,
 } from "../src/github-inbox-details";
@@ -196,6 +198,8 @@ test("author organization badge formats source tooltip, public orgs, and search 
   assert.deepEqual(fromCompany, {
     label: "Acme Corp",
     title: "Acme Corp · GitHub profile company · GitHub orgs: org, acme-hq",
+    logoUrl: null,
+    kind: "company",
   });
 
   const fromCommitEmail = githubAuthorOrgBadge(detailFixture({
@@ -206,6 +210,52 @@ test("author organization badge formats source tooltip, public orgs, and search 
   assert.deepEqual(fromCommitEmail, {
     label: "cloud-labs.io",
     title: "cloud-labs.io · PR commit email domain",
+    logoUrl: null,
+    kind: "company",
+  });
+
+  // GraphQL-verified org avatar takes highest priority.
+  const fromGraphqlAvatar = githubAuthorOrgBadge(detailFixture({
+    author_org: "Inferact",
+    author_org_source: "company",
+    author_org_avatar_url: "https://avatars.githubusercontent.com/u/999?s=32",
+    author_orgs: ["Inferact"],
+  }));
+  assert.equal(fromGraphqlAvatar?.logoUrl, "https://avatars.githubusercontent.com/u/999?s=32");
+  assert.equal(fromGraphqlAvatar?.kind, "company");
+
+  // Curated companies & role-prefixed / domain variants resolve to verified GitHub org avatars.
+  assert.deepEqual(resolveGithubAuthorOrgIcon("Red Hat"), {
+    logoUrl: "https://github.com/RedHatOfficial.png?size=32",
+    kind: "company",
+  });
+  assert.deepEqual(resolveGithubAuthorOrgIcon("Google"), {
+    logoUrl: "https://github.com/google.png?size=32",
+    kind: "company",
+  });
+  assert.deepEqual(resolveGithubAuthorOrgIcon("SWE @ NVIDIA"), {
+    logoUrl: "https://github.com/NVIDIA.png?size=32",
+    kind: "company",
+  });
+  assert.deepEqual(resolveGithubAuthorOrgIcon("RisingWave Labs, Inc."), {
+    logoUrl: "https://github.com/risingwavelabs.png?size=32",
+    kind: "company",
+  });
+  assert.deepEqual(resolveGithubAuthorOrgIcon("bytedance.com"), {
+    logoUrl: "https://github.com/bytedance.png?size=32",
+    kind: "company",
+  });
+
+  // Universities and research institutes classify as academic for GraduationCap icon fallback.
+  assert.equal(isAcademicOrganization("Beijing Institute of Technology"), true);
+  assert.equal(isAcademicOrganization("univ.edu.cn"), true);
+  assert.equal(isAcademicOrganization("Stanford University"), true);
+  assert.equal(isAcademicOrganization("清华大学"), true);
+  assert.equal(isAcademicOrganization("Red Hat"), false);
+  assert.equal(isAcademicOrganization("Commit Corp"), false);
+  assert.deepEqual(resolveGithubAuthorOrgIcon("Beijing Institute of Technology"), {
+    logoUrl: null,
+    kind: "academic",
   });
 
   assert.deepEqual(

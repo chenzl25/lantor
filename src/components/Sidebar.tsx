@@ -328,15 +328,6 @@ export function Sidebar({
           <span className="channel-name">GitHub</span>
           {githubUnreadCount > 0 && <UnreadBadge value={githubUnreadCount} />}
         </button>
-        <button
-          type="button"
-          className="channel quick-action-row"
-          title="Pinpoint UI (⌘⇧P)"
-          onClick={openPinpoint}
-        >
-          <Crosshair size={17} />
-          <span className="channel-name">Pinpoint</span>
-        </button>
       </section>
 
       <div className={`sidebar-sections ${collapsedSections.channels ? "channels-collapsed" : ""} ${collapsedSections.dms ? "dms-collapsed" : ""}`}>

@@ -27,6 +27,7 @@ import {
   canvasToPngFile,
   formatPinpointMessage,
   inspectElementAtViewportPoint,
+  isCursorWarpJump,
   loadImageElement,
   renderAnnotationsToCanvas,
   renderSchematicLiveUiCanvas,
@@ -89,7 +90,7 @@ const TOOL_ITEMS: readonly { id: PinpointTool; label: string; shortcut: string; 
 ];
 
 const TAP_DISTANCE_PX = 6;
-const NATIVE_MOUSE_DEDUP_MS = 320;
+const NATIVE_MOUSE_DEDUP_MS = 420;
 
 function makeAnnotationId() {
   return `pin-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -200,6 +201,8 @@ export function PinpointOverlay({
   const colorRef = useRef(color);
   const draftRef = useRef<PinpointAnnotation | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
+  const activePointerTypeRef = useRef<string>("mouse");
+  const activePointerDownMsRef = useRef<number>(-Infinity);
   const activeNativeTouchIdRef = useRef<string | null>(null);
   const lastNativeTouchMsRef = useRef<number>(-Infinity);
   const baseSizeRef = useRef<{ width: number; height: number }>({
@@ -365,6 +368,8 @@ export function PinpointOverlay({
         if (!first) return;
         const hit = document.elementFromPoint(first.x, first.y);
         if (hit !== canvas) return;
+        // Native direct touch cleanly supersedes any synthesized pointerdown in flight.
+        activePointerIdRef.current = null;
         activeNativeTouchIdRef.current = first.id;
         startStrokeAt(first.x, first.y);
         return;
@@ -457,6 +462,8 @@ export function PinpointOverlay({
     event.preventDefault();
     event.stopPropagation();
     activePointerIdRef.current = event.pointerId;
+    activePointerTypeRef.current = event.pointerType || "mouse";
+    activePointerDownMsRef.current = performance.now();
     try {
       event.currentTarget.setPointerCapture(event.pointerId);
     } catch {
@@ -477,6 +484,35 @@ export function PinpointOverlay({
     const samples = coalesced.length > 0
       ? coalesced.map((pt) => ({ x: pt.clientX, y: pt.clientY }))
       : [{ x: event.clientX, y: event.clientY }];
+
+    // Guard against macOS 27 WKWebView synthesizing mouse pointerdown at the
+    // stale cursor location and jumping immediately to the finger on first move.
+    const current = draftRef.current;
+    if (
+      current
+      && current.points.length === 1
+      && activePointerTypeRef.current === "mouse"
+      && samples.length > 0
+    ) {
+      const firstMapped = mapClientToSurface(samples[0].x, samples[0].y);
+      if (
+        firstMapped
+        && isCursorWarpJump(
+          current.points[0],
+          firstMapped,
+          performance.now() - activePointerDownMsRef.current,
+        )
+      ) {
+        const reanchored: PinpointAnnotation = { ...current, points: [firstMapped] };
+        draftRef.current = reanchored;
+        setDraftAnnotation(reanchored);
+        if (samples.length > 1) {
+          extendStrokeAt(samples.slice(1));
+        }
+        return;
+      }
+    }
+
     extendStrokeAt(samples);
   }
 
@@ -489,6 +525,26 @@ export function PinpointOverlay({
       }
     } catch {
       // Ignore synthetic release errors.
+    }
+    const current = draftRef.current;
+    if (
+      current
+      && current.points.length === 1
+      && activePointerTypeRef.current === "mouse"
+    ) {
+      const upMapped = mapClientToSurface(event.clientX, event.clientY);
+      if (
+        upMapped
+        && isCursorWarpJump(
+          current.points[0],
+          upMapped,
+          performance.now() - activePointerDownMsRef.current,
+          42,
+          200,
+        )
+      ) {
+        draftRef.current = { ...current, points: [upMapped] };
+      }
     }
     commitDraftAnnotation(draftRef.current);
   }

@@ -512,6 +512,8 @@ export type GithubInboxDetail = {
   author_org?: string;
   /** `company`, `commit_email`, `profile_email`, `fork_org`, `public_org`, or empty. */
   author_org_source?: string;
+  /** Verified GitHub organization avatar URL resolved from GraphQL when available. */
+  author_org_avatar_url?: string;
   author_orgs?: string[];
   author_pr_count: number | null;
   author_merged_pr_count: number | null;

@@ -621,6 +621,7 @@ pub(crate) async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             author_association text not null,
             author_org text not null default '',
             author_org_source text not null default '',
+            author_org_avatar_url text not null default '',
             author_orgs_json text not null default '[]',
             detail_schema_version integer not null default 1,
             review_decision text not null,
@@ -1208,6 +1209,13 @@ pub(crate) async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         pool,
         "github_inbox_detail_cache",
         "author_org_source",
+        "text not null default ''",
+    )
+    .await?;
+    ensure_text_column(
+        pool,
+        "github_inbox_detail_cache",
+        "author_org_avatar_url",
         "text not null default ''",
     )
     .await?;

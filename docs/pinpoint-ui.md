@@ -4,8 +4,8 @@ Pinpoint UI lets the owner circle, arrow, box, or pin any part of the live Lanto
 
 ## Entry Points
 
-1. **Sidebar quick action**: click **Pinpoint** (or **Pinpoint UI** inside the mobile owner menu).
-2. **Global shortcut**: press `⌘⇧P` (`Ctrl+Shift+P`) from any channel, thread, or open modal (e.g. GitHub Inbox, Needs You, Settings).
+1. **Global shortcut (Desktop)**: press `⌘⇧P` (`Ctrl+Shift+P`) from any channel, thread, or open modal (e.g. GitHub Inbox, Needs You, Settings).
+2. **Mobile owner menu**: tap your avatar menu and choose **Pinpoint UI**.
 3. **Image Lightbox (`Annotate & reply`)**: open any image attachment in `ImageLightbox` and click the **Annotate** pen button to mark up the image at full natural resolution and reply with the annotated PNG.
 
 ## Architecture

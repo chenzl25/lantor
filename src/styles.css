@@ -15839,9 +15839,9 @@ body.resizing-column * {
 .github-inbox-author-org {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   max-width: 180px;
-  padding: 0 6px;
+  padding: 0 6px 0 4px;
   border: 1px solid var(--border-subtle);
   border-radius: 999px;
   background: var(--bg-recessed);
@@ -15855,6 +15855,15 @@ body.resizing-column * {
 .github-inbox-author-org svg {
   flex: 0 0 auto;
   color: var(--ink-muted);
+}
+
+.github-inbox-author-org-logo {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  border-radius: 3px;
+  object-fit: cover;
+  background: var(--surface-panel-strong);
 }
 
 .github-inbox-author-org-label {
