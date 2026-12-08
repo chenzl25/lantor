@@ -35,17 +35,37 @@ cached threads and shows the error in the panel.
 ## List
 
 The panel follows github.com/notifications: the filters, each with its unread
-count, and the repositories, each with its thread count, sit beside one list;
-phones fold them into a row of filter pills and a repository menu. The list is
-newest first, as GitHub lists it, so a thread keeps its place when it is read
-and stays listed until it is done.
+count, and the repositories (with unread dots and thread counts) sit beside one
+list; phones fold filters into a row of pills and put the repository picker
+directly in the list toolbar. The list is newest first, as GitHub lists it, so a
+thread keeps its place when it is read and stays listed until it is done.
+
+Pinned controls above the scrolling list provide instant multi-field search and
+quick filters:
+
+- **Search** (`matchesGithubInboxSearch` in `src/github-inbox.ts`) filters
+  across title, `#number` / `alias#number`, repository, author `@login`, author
+  organization, reviewers/commenters, bound channel, reason, and state, with
+  title match highlighting and optional GitHub-style qualifiers (`is:open`,
+  `is:merged`, `is:closed`, `is:draft`, `is:unread`, `is:read`, `is:pr`,
+  `is:issue`, `is:linked`, `author:`, `org:`, `repo:`, `review:`, `channel:`,
+  and `-` negation). When matches exist outside the active filter or repository,
+  the panel offers a one-click **Show all matches** action; when nothing matches
+  locally, it offers a direct **Search on GitHub** link.
+- **Type filter** (`All / PRs / Issues`), **Open only** (hides known merged or
+  closed threads), and **Unread only** narrow the list; a thread read while
+  **Unread only** is on stays until it is turned off or the panel opens again
+  (`useGithubInboxUnreadOnly`), so opening a row does not pull it away. When
+  filtered to one repository with unread PR/issue threads, **Mark repo read**
+  marks them read via `mark_github_inbox_repository_read`.
+- On desktop, `/` focuses search, `Escape` clears an active query before closing
+  the panel, `↑`/`↓` (`j`/`k`) steps through rows, `Enter` opens the selected
+  row, and `e` marks it Done.
 
 A row shows the thread's state icon (in GitHub's colors once the pull request
-or issue state is known, `useGithubReferenceItem`), its reference and title,
-its reason and its time. Unread rows are brighter, with a blue dot and a bold
-title. **Unread only** narrows the list to unread threads; a thread read while
-it is on stays until it is turned off or the panel opens again
-(`useGithubInboxUnreadOnly`), so opening a row does not pull it away.
+or issue state is known from cached detail or `useGithubReferenceItem`), its
+reference and title, its reason and its time. Unread rows are brighter, with a
+blue dot and a bold title; read merged/closed rows are visually quieter.
 
 ## Read and done
 
@@ -65,9 +85,10 @@ again, as on GitHub.
 ## Lantor threads
 
 A pull request or issue with a review or issue task in a channel bound to its
-repository (`github_resource_threads`) shows **Open Lantor thread**. A pull
-request without one, in a bound repository, shows **Review with agent**: it
-starts the same review task as the channel's GitHub tab, in that channel.
+repository (`github_resource_threads`) shows **Open Lantor thread**. An open
+pull request without one, in a bound repository, shows **Review with agent**
+(hidden once a PR is known merged or closed): it starts the same review task as
+the channel's GitHub tab, in that channel.
 
 ## Channels
 
@@ -84,9 +105,10 @@ Once the inbox is on for the account a channel reviews as
   too. Until then, and for a channel that reviews as another login, the badge
   counts review requests not seen yet and clears when the tab opens.
 - The tab's **Notifications** view lists those threads with the inbox's row
-  and order, and **Mark all read**, which writes each unread one to GitHub
-  in turn (`mark_github_inbox_repository_read`). A thread GitHub took stays
-  read when a later one fails.
+  and order, instant search (sharing `matchesGithubInboxSearch`), **Open only**
+  and **Unread only** toggles, and **Mark all read**, which writes each unread
+  one to GitHub in turn (`mark_github_inbox_repository_read`). A thread GitHub
+  took stays read when a later one fails.
 - Pull request and issue cards with an unread thread show its reason; opening
   one marks the thread read.
 

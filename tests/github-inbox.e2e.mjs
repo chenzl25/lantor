@@ -128,6 +128,17 @@ const detailFixtures = () => ({
     last_activity_kind: "commented", last_activity_at: minutesAgo(30), last_activity_author: "alice",
     updated_at: minutesAgo(2),
   },
+  "org/repo#103": {
+    name_with_owner: "org/repo", number: 103, kind: "pull", state: "merged", is_draft: false,
+    author_login: "henry", author_avatar_url: avatarDataUrl("H"), author_association: "MEMBER",
+    author_org: "Core Labs", author_org_source: "company", author_orgs: ["core-labs"],
+    author_pr_count: 25, author_merged_pr_count: 24, review_decision: "APPROVED",
+    approvers: [{ login: "alice", avatar_url: avatarDataUrl("A") }], changes_requested_by: [],
+    reactions: [], comments_count: 1, reviews_count: 1,
+    last_comment_at: minutesAgo(90), last_comment_author: "alice",
+    last_activity_kind: "merged", last_activity_at: minutesAgo(80), last_activity_author: "henry",
+    updated_at: minutesAgo(80),
+  },
   "org/repo#105": {
     name_with_owner: "org/repo", number: 105, kind: "pull", state: "open", is_draft: false,
     author_login: "frank", author_avatar_url: avatarDataUrl("F"), author_association: "FIRST_TIME_CONTRIBUTOR",
@@ -331,8 +342,42 @@ async function run(engine, name, contextOptions) {
     if (mobile) await panel.getByRole("combobox", { name: "Repository" }).selectOption("org/docs");
     else await repositories.getByRole("button", { name: /^org\/docs/ }).click();
     assert.deepEqual(await visibleIds(), ["102"], `${name}: one repository`);
-    if (mobile) await panel.getByRole("combobox", { name: "Repository" }).selectOption("");
-    else await repositories.getByRole("button", { name: /^org\/docs/ }).click();
+
+    // Search narrows by title, author, organization, #number, and qualifiers;
+    // Escape clears search first before closing the dialog.
+    const searchInput = panel.getByRole("searchbox", { name: "Search GitHub notifications" });
+    await searchInput.fill("Acme Corp");
+    assert.deepEqual(await visibleIds(), [], `${name}: org/docs has no Acme Corp match`);
+    // Cross-filter discovery offers to widen scope when matches exist elsewhere.
+    await panel.getByRole("button", { name: "Show all 1 match" }).click();
+    assert.deepEqual(await visibleIds(), ["101"], `${name}: widening search scope finds #101`);
+    await searchInput.fill("spilling is:open");
+    assert.deepEqual(await visibleIds(), ["101", "102"], `${name}: multi-word + qualifier search`);
+    assert.equal(await panel.locator('.github-inbox-row[data-thread-id="101"] mark.github-inbox-match').count(), 1, `${name}: highlights search term in title`);
+    await searchInput.focus();
+    await page.keyboard.press("Escape");
+    assert.equal(await searchInput.inputValue(), "", `${name}: Escape clears search without closing panel`);
+    assert.equal(await panel.isVisible(), true, `${name}: panel stays open after Escape clears search`);
+
+    // Open only hides merged/closed threads, and type filter narrows PRs vs Issues.
+    const openOnly = panel.getByRole("button", { name: "Open only" });
+    await openOnly.click();
+    assert.deepEqual(await visibleIds(), ["100", "101", "102", "104", "105"], `${name}: Open only hides merged #103`);
+    await panel.getByRole("group", { name: "Filter by type" }).getByRole("button", { name: "Issues" }).click();
+    assert.deepEqual(await visibleIds(), ["102"], `${name}: Issues filter narrows to issues`);
+    await panel.getByRole("button", { name: "Reset" }).click();
+    assert.deepEqual(await visibleIds(), ["100", "101", "102", "103", "104", "105"], `${name}: Reset restores full view`);
+
+    if (!mobile) {
+      // Desktop keyboard navigation: `/` focuses search, ArrowDown/j moves selection.
+      await page.keyboard.press("/");
+      assert.equal(await searchInput.evaluate(el => document.activeElement === el), true, `${name}: / focuses search`);
+      await searchInput.fill("#105");
+      assert.deepEqual(await visibleIds(), ["105"], `${name}: #number search finds #105`);
+      await page.keyboard.press("ArrowDown");
+      await panel.locator('.github-inbox-row.selected[data-thread-id="105"]').waitFor();
+      await panel.getByRole("button", { name: "Clear search" }).click();
+    }
 
     // Opening a thread opens GitHub at the latest comment and marks it read
     // there; it keeps its place until the panel opens again.
@@ -430,6 +475,8 @@ async function runLinked(engine, name, contextOptions) {
     assert.equal(await inboxRow("102").locator(".github-inbox-channel").count(), 0, `${name}: org/docs has no channel`);
     assert.equal(await inboxRow("104").locator(".github-inbox-channel").count(), 0, `${name}: the tab lists no advisories`);
     assert.equal(await inboxRow("101").getByRole("button", { name: "Review with agent" }).count(), 0, `${name}: reviewed already`);
+    await inboxRow("103").locator(".github-inbox-author", { hasText: "@henry" }).waitFor();
+    assert.equal(await inboxRow("103").getByRole("button", { name: "Review with agent" }).count(), 0, `${name}: merged PR hides Review with agent`);
     await inboxRow("105").getByRole("button", { name: "Review with agent" }).waitFor();
     if (mobile) {
       // A tap just above or below a link still hits it, not the row that
@@ -452,8 +499,17 @@ async function runLinked(engine, name, contextOptions) {
     // Pull requests and issues of org/repo; not its advisory, not org/docs.
     assert.deepEqual(await list.locator(".github-inbox-row").evaluateAll(nodes => nodes.map(node => node.dataset.threadId)),
       ["101", "103", "105", "106"], `${name}: newest first`);
-    // Rich details also render in the channel's Notifications tab.
+    // Rich details also render in the channel's Notifications tab, and notifications can be searched.
     await list.locator('.github-inbox-row[data-thread-id="101"] .github-inbox-review-badge.approved', { hasText: "2 approved" }).waitFor();
+    const notifSearch = page.getByRole("searchbox", { name: "Search GitHub notifications" });
+    await notifSearch.fill("Acme Corp");
+    assert.deepEqual(
+      await list.locator(".github-inbox-row").evaluateAll(nodes => nodes.map(node => node.dataset.threadId)),
+      ["101"],
+      `${name}: channel Notifications tab searches by author org`,
+    );
+    await page.getByRole("button", { name: "Clear search" }).click();
+    assert.equal(await list.locator(".github-inbox-row").count(), 4, `${name}: clearing Notifications search restores list`);
 
     // A pull request card shows its unread notification and rich details; opening it reads it on GitHub.
     await page.getByRole("tab", { name: /^Pull requests/ }).click();
