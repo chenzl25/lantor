@@ -51,7 +51,7 @@ import type { Agent, Channel, GithubInbox, GithubInboxItem } from "../types";
 import { formatRelativeTime, formatTime } from "../ui-utils";
 import { DialogHeader } from "./DialogHeader";
 import { DialogSurface } from "./DialogSurface";
-import { GithubInboxRow } from "./GithubInboxRow";
+import { GithubInboxRow, GithubInboxTableHeader } from "./GithubInboxRow";
 import { GithubReviewDialog, type GithubReviewTarget } from "./GithubReviewDialog";
 
 /** Opening the inbox syncs it when the last sync is older than this. */
@@ -739,6 +739,7 @@ export function GithubInboxModal({
             ) : (
               <>
                 <div className="github-inbox-list">
+                  <GithubInboxTableHeader />
                   {visibleItems.map((item) => {
                     // The channel's GitHub tab lists pull requests and issues, not releases or advisories.
                     const listedInChannel = item.number !== null

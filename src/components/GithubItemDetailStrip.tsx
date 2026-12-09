@@ -92,50 +92,95 @@ export function GithubItemDetailPlaceholder({ className }: { className?: string 
   );
 }
 
-/** Inline author, repo PR count, review decision, reactions, and recent comment/activity strip. */
-export function GithubItemDetailStrip({
+/** Author avatar, login, repo PR count, and optional organization badge. */
+export function GithubAuthorMeta({
   detail,
-  trailingUpdatedAt,
-  className,
-}: GithubItemDetailStripProps) {
+  stacked = false,
+}: {
+  detail: GithubInboxDetail;
+  stacked?: boolean;
+}) {
   const authorOrgBadge = githubAuthorOrgBadge(detail);
   const authorPrBadge = githubAuthorPrBadge(detail);
+
+  if (stacked) {
+    return (
+      <div
+        className="github-inbox-author github-inbox-author-stacked"
+        title={authorPrBadge?.title ?? `@${detail.author_login}`}
+      >
+        <div className="github-inbox-author-primary">
+          <GithubAvatar login={detail.author_login} url={detail.author_avatar_url} size={18} />
+          <span className="github-inbox-author-login">@{detail.author_login}</span>
+        </div>
+        {(authorOrgBadge || authorPrBadge) && (
+          <div className="github-inbox-author-secondary">
+            {authorOrgBadge && (
+              <span
+                className="github-inbox-author-org"
+                data-org-kind={authorOrgBadge.kind}
+                title={authorOrgBadge.title}
+              >
+                <GithubOrgBadgeIcon logoUrl={authorOrgBadge.logoUrl} kind={authorOrgBadge.kind} />
+                <span className="github-inbox-author-org-label">{authorOrgBadge.label}</span>
+              </span>
+            )}
+            {authorPrBadge && (
+              <span
+                className={`github-inbox-pr-count${authorPrBadge.highlight ? " first-time" : ""}`}
+              >
+                {authorPrBadge.label}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <span
+      className="github-inbox-author"
+      title={authorPrBadge?.title ?? `@${detail.author_login}`}
+    >
+      <GithubAvatar login={detail.author_login} url={detail.author_avatar_url} size={18} />
+      <span className="github-inbox-author-login">@{detail.author_login}</span>
+      {authorOrgBadge && (
+        <span
+          className="github-inbox-author-org"
+          data-org-kind={authorOrgBadge.kind}
+          title={authorOrgBadge.title}
+        >
+          <GithubOrgBadgeIcon logoUrl={authorOrgBadge.logoUrl} kind={authorOrgBadge.kind} />
+          <span className="github-inbox-author-org-label">{authorOrgBadge.label}</span>
+        </span>
+      )}
+      {authorPrBadge && (
+        <span
+          className={`github-inbox-pr-count${authorPrBadge.highlight ? " first-time" : ""}`}
+        >
+          {authorPrBadge.label}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** Review decision badge (approved / changes requested / needs review) and optional reactions. */
+export function GithubReviewMeta({
+  detail,
+  includeReactions = false,
+}: {
+  detail: GithubInboxDetail;
+  includeReactions?: boolean;
+}) {
   const reviewBadge = githubReviewBadge(detail);
-  const discussion = githubDiscussionSummary(detail);
   const reactionsTitle = detail.reactions.length > 0
     ? detail.reactions.map((reaction) => `${githubReactionEmoji(reaction.content)} ${reaction.count}`).join(" · ")
     : undefined;
 
   return (
-    <div
-      className={["github-inbox-detail", className].filter(Boolean).join(" ")}
-      aria-label="GitHub thread details"
-    >
-      <span
-        className="github-inbox-author"
-        title={authorPrBadge?.title ?? `@${detail.author_login}`}
-      >
-        <GithubAvatar login={detail.author_login} url={detail.author_avatar_url} size={18} />
-        <span className="github-inbox-author-login">@{detail.author_login}</span>
-        {authorOrgBadge && (
-          <span
-            className="github-inbox-author-org"
-            data-org-kind={authorOrgBadge.kind}
-            title={authorOrgBadge.title}
-          >
-            <GithubOrgBadgeIcon logoUrl={authorOrgBadge.logoUrl} kind={authorOrgBadge.kind} />
-            <span className="github-inbox-author-org-label">{authorOrgBadge.label}</span>
-          </span>
-        )}
-        {authorPrBadge && (
-          <span
-            className={`github-inbox-pr-count${authorPrBadge.highlight ? " first-time" : ""}`}
-          >
-            {authorPrBadge.label}
-          </span>
-        )}
-      </span>
-
+    <>
       {reviewBadge && (
         <span
           className={`github-inbox-review-badge ${reviewBadge.tone}`}
@@ -154,7 +199,7 @@ export function GithubItemDetailStrip({
         </span>
       )}
 
-      {detail.reactions.length > 0 && (
+      {includeReactions && detail.reactions.length > 0 && (
         <span className="github-inbox-reactions" title={reactionsTitle}>
           {detail.reactions.slice(0, 3).map((reaction) => (
             <span className="github-inbox-reaction" key={reaction.content}>
@@ -167,7 +212,22 @@ export function GithubItemDetailStrip({
           )}
         </span>
       )}
+    </>
+  );
+}
 
+/** Latest comment/discussion summary and recent push/merge/close activity. */
+export function GithubActivityMeta({
+  detail,
+  trailingUpdatedAt,
+}: {
+  detail: GithubInboxDetail;
+  trailingUpdatedAt?: string;
+}) {
+  const discussion = githubDiscussionSummary(detail);
+
+  return (
+    <>
       {discussion.lastCommentAt ? (
         <span
           className="github-inbox-activity"
@@ -178,9 +238,9 @@ export function GithubItemDetailStrip({
           }
         >
           <MessageCircle size={12} aria-hidden="true" />
-          <span>{discussion.totalDiscussions}</span>
-          <span className="github-inbox-activity-sep" aria-hidden="true">·</span>
-          <span>
+          <span className="github-inbox-activity-text">
+            {discussion.totalDiscussions}
+            <span className="github-inbox-activity-sep" aria-hidden="true"> · </span>
             {discussion.lastCommentAuthor ? `@${discussion.lastCommentAuthor} ` : ""}
             {formatRelativeTime(discussion.lastCommentAt)}
           </span>
@@ -188,7 +248,7 @@ export function GithubItemDetailStrip({
       ) : !discussion.latestNonCommentActivity ? (
         <span className="github-inbox-activity muted">
           <MessageCircle size={12} aria-hidden="true" />
-          <span>No comments</span>
+          <span className="github-inbox-activity-text">No comments</span>
         </span>
       ) : null}
 
@@ -210,6 +270,24 @@ export function GithubItemDetailStrip({
           Updated {formatRelativeTime(trailingUpdatedAt)}
         </span>
       )}
+    </>
+  );
+}
+
+/** Inline author, repo PR count, review decision, reactions, and recent comment/activity strip. */
+export function GithubItemDetailStrip({
+  detail,
+  trailingUpdatedAt,
+  className,
+}: GithubItemDetailStripProps) {
+  return (
+    <div
+      className={["github-inbox-detail", className].filter(Boolean).join(" ")}
+      aria-label="GitHub thread details"
+    >
+      <GithubAuthorMeta detail={detail} />
+      <GithubReviewMeta detail={detail} includeReactions />
+      <GithubActivityMeta detail={detail} trailingUpdatedAt={trailingUpdatedAt} />
     </div>
   );
 }

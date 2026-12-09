@@ -62,10 +62,15 @@ quick filters:
   the panel, `↑`/`↓` (`j`/`k`) steps through rows, `Enter` opens the selected
   row, and `e` marks it Done.
 
-A row shows the thread's state icon (in GitHub's colors once the pull request
-or issue state is known from cached detail or `useGithubReferenceItem`), its
-reference and title, its reason and its time. Unread rows are brighter, with a
-blue dot and a bold title; read merged/closed rows are visually quieter.
+The list renders as a structured multi-column table (`Thread`, `Author`, `Review`,
+`Activity`, `Updated`) with a sticky header on desktop and container-responsive
+collapse on narrower panes and phones. Each row shows the thread's state icon (in
+GitHub's colors once the pull request or issue state is known from cached detail
+or `useGithubReferenceItem`), its title, reference, and Lantor actions in the
+first column, followed by aligned columns for author/organization/PR count, review
+decision and reactions, latest comments/pushes, and relative update time with
+reason. Unread rows are brighter, with a blue dot and a bold title; read
+merged/closed rows are visually quieter.
 
 ## Read and done
 
