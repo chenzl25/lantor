@@ -3533,7 +3533,7 @@ function App() {
         isMobileViewport()
           && activeElement instanceof HTMLElement
           && isTextInput(activeElement)
-          && activeElement.closest(".composer, .reply-composer"),
+          && activeElement.closest(".composer, .reply-composer, .decision-note"),
       );
       setMobileComposerFocused((current) => current === isFocused ? current : isFocused);
     }
