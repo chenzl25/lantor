@@ -2,6 +2,7 @@ import { Check, CheckCircle2, ChevronDown, Hand, MessageSquareText, Star, X } fr
 import { useEffect, useRef, useState } from "react";
 import { decisionStatusLabel, useDecisionActions } from "../decisions";
 import { isDomImeComposing, isEditableTarget } from "../input-utils";
+import { prefersReducedMotion } from "../mobile-back-swipe";
 import type { Decision } from "../types";
 import { formatTime } from "../ui-utils";
 import { MessageMarkdown } from "./MessageMarkdown";
@@ -35,6 +36,7 @@ export function DecisionCard({ decision, compact = false, keyboardActive = false
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const cardRef = useRef<HTMLDivElement | null>(null);
+  const actionsRef = useRef<HTMLDivElement | null>(null);
   const noteRef = useRef<HTMLTextAreaElement | null>(null);
   const open = decision.status === "open" && actions !== null;
   // Resolved cards stay short in the conversation: the chosen option (or just
@@ -55,6 +57,17 @@ export function DecisionCard({ decision, compact = false, keyboardActive = false
     setNote("");
     setError(null);
   }, [decision.id]);
+
+  useEffect(() => {
+    if (!composing) return;
+    const raf = window.requestAnimationFrame(() => {
+      actionsRef.current?.scrollIntoView?.({
+        block: "nearest",
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+      });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [composing, selected]);
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -196,7 +209,7 @@ export function DecisionCard({ decision, compact = false, keyboardActive = false
         </button>
       )}
       {open && (
-        <div className="decision-card-actions">
+        <div ref={actionsRef} className="decision-card-actions">
           {composing && (
             <textarea
               ref={noteRef}

@@ -823,6 +823,82 @@ try {
     await dialog.locator(".triage-accordion-item.is-collapsed .triage-queue-text small", { hasText: "DM · @Speed" }).waitFor();
     assert.equal((await dialog.textContent()).includes("dm:6d459443"), false, "iphone DM decision: collapsed row never leaks raw dm:<uuid>");
 
+    // Tall 3-option Decision Card on iPhone: selecting an option must leave the Send button
+    // reachable and tappable completely above the floating .mobile-bottom-nav, and focusing
+    // the note field must hide .mobile-bottom-nav without iOS Safari font-size zoom.
+    state.decisions[0] = {
+      ...state.decisions[0],
+      requester_handle: "Vegapunk",
+      channel_name: "vllm-dev",
+      title: "Apply all review fixes across both local PR commits?",
+      context: "Both should-fix items (relax detail validation, add full registry table-driven consistency tests and explicit allowlist) plus the two small code nits are ready to land together before pushing.",
+      options: [
+        {
+          id: "apply_all",
+          label: "Apply all fixes (2 should-fix + 2 nits) and verify locally",
+          detail: "Updates validation, adds full table-driven registry tests covering multimodal models, validates worker capability bits before image fetches, trims both commit messages, and runs full verification before asking to push.",
+          recommended: true,
+        },
+        {
+          id: "apply_and_push",
+          label: "Apply all fixes and push both branches to open PRs immediately",
+          detail: "Runs rustfmt, clippy, and full test suite after applying all review items, then pushes directly and opens PR 1 (Ready) plus PR 2 (Draft stacked on PR 1) without another confirmation round.",
+          recommended: false,
+        },
+        {
+          id: "should_fix_only",
+          label: "Only apply the 2 should-fix items and keep trait unchanged",
+          detail: "Removes the detail rejection, finishes registry consistency tests and allowlist comments, keeps the existing trait signature untouched, and reports back for push confirmation.",
+          recommended: false,
+        },
+      ],
+    };
+    state.tasks = [];
+    publish({ type: "refresh", reason: "task_status_updated" });
+    publish({ type: "refresh", reason: "decision_updated" });
+    await dialog.locator(".decision-card-title", { hasText: "Apply all review fixes" }).waitFor();
+    await dialog.locator(".decision-option").first().tap();
+    const sendBtn = dialog.locator(".decision-send");
+    await sendBtn.waitFor();
+    // Scroll the mobile Needs-you body to the bottom and verify Send clears the floating bottom nav.
+    await dialog.locator(".needs-you-body").evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    await page.waitForTimeout(180);
+    const sendGeom = await page.evaluate(() => {
+      const send = document.querySelector(".needs-you-panel .decision-send");
+      const nav = document.querySelector(".needs-you-panel .mobile-bottom-nav");
+      const note = document.querySelector(".needs-you-panel .decision-note");
+      const sendRect = send.getBoundingClientRect();
+      const navRect = nav.getBoundingClientRect();
+      const hit = document.elementFromPoint(sendRect.left + sendRect.width / 2, sendRect.top + sendRect.height / 2);
+      return {
+        sendHeight: Math.round(sendRect.height),
+        sendBottom: Math.round(sendRect.bottom),
+        navTop: Math.round(navRect.top),
+        clearsBottomNav: sendRect.bottom <= navRect.top - 4,
+        hitIsSend: Boolean(hit && send.contains(hit)),
+        noteFontPx: parseFloat(getComputedStyle(note).fontSize),
+      };
+    });
+    assert.equal(sendGeom.clearsBottomNav, true, `iphone tall decision: Send button clears mobile-bottom-nav (${JSON.stringify(sendGeom)})`);
+    assert.equal(sendGeom.hitIsSend, true, `iphone tall decision: Send button is directly tappable, not occluded (${JSON.stringify(sendGeom)})`);
+    assert.ok(sendGeom.sendHeight >= 44, `iphone tall decision: Send button meets 44px touch height (${JSON.stringify(sendGeom)})`);
+    assert.ok(sendGeom.noteFontPx >= 16, `iphone tall decision: note textarea >= 16px to avoid iOS zoom (${JSON.stringify(sendGeom)})`);
+
+    if (captureDir) {
+      await page.screenshot({ path: join(captureDir, "05d-iphone-triage-tall-decision-send.png") });
+    }
+
+    // Focusing the optional note hides the floating bottom nav while typing; blurring restores it.
+    await dialog.locator(".decision-note").focus();
+    await page.waitForFunction(() => document.querySelector(".app")?.classList.contains("mobile-composer-focused"));
+    await dialog.locator(".decision-note").fill("Looks good, ship it");
+    await sendBtn.tap();
+    await dialog.locator(".triage-all-clear").waitFor();
+    assert.ok(
+      requests.some((r) => r.path === "/api/answer_decision" && r.args.optionId === "apply_all" && r.args.note === "Looks good, ship it"),
+      "iphone tall decision: tapping Send submits the selected option and note",
+    );
+
     // Return to Home via bottom nav, open #lantor-dev, and verify compact mobile channel topbar pill.
     await dialog.locator(".mobile-bottom-nav button", { hasText: "Home" }).tap();
     await dialog.waitFor({ state: "detached" });
