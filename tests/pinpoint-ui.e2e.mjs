@@ -578,11 +578,68 @@ async function runDesktopBrowserFlow(engine, name, captureShots = false) {
     assert.equal(sentMessages[1].request.channelId, pedroDmId, `${name}: DM pinpoint routes to Pedro DM channel`);
     assert.ok(!sentMessages[1].request.body.startsWith("@arch"), `${name}: DM send must not prepend unrelated @agent mention`);
 
-    // Quick Escape close check.
+    // 5b. Test configurable Live UI default target (★ button + Settings) and verify
+    //     saved defaults apply to Live UI from other channels while Image Lightbox ignores them.
+    await page.locator(".sidebar").getByRole("button", { name: /vllm-dev/ }).click();
     await page.keyboard.press("Control+Shift+KeyP");
-    await page.getByRole("dialog", { name: "Pinpoint UI" }).waitFor();
+    const defaultSetupDialog = page.getByRole("dialog", { name: "Pinpoint UI" });
+    await defaultSetupDialog.waitFor();
+    assert.ok(
+      (await defaultSetupDialog.getByRole("button", { name: "Destination" }).textContent())?.includes("vllm-dev"),
+      `${name}: before saving defaults, Live UI starts on active channel #vllm-dev`,
+    );
+    await defaultSetupDialog.getByRole("button", { name: "Destination" }).click();
+    await defaultSetupDialog.getByRole("listbox", { name: "Destination options" }).getByRole("option", { name: /lantor-dev/ }).click();
+    await defaultSetupDialog.getByRole("button", { name: "Mention agent" }).click();
+    await defaultSetupDialog.getByRole("listbox", { name: "Mention agent options" }).getByRole("option", { name: /@Pedro/ }).click();
+    const saveDefaultBtn = defaultSetupDialog.getByRole("button", { name: "Set as default Live UI target" });
+    await saveDefaultBtn.click();
+    const clearDefaultBtn = defaultSetupDialog.getByRole("button", { name: "Clear default Live UI target" });
+    await clearDefaultBtn.waitFor();
+    assert.equal(await clearDefaultBtn.getAttribute("aria-pressed"), "true", `${name}: star button reflects saved default`);
+    if (captureShots) {
+      await page.screenshot({ path: join(screenshotsDir, "pinpoint-default-starred-desktop-light.png") });
+    }
     await page.keyboard.press("Escape");
-    await page.getByRole("dialog", { name: "Pinpoint UI" }).waitFor({ state: "hidden" });
+    await defaultSetupDialog.waitFor({ state: "hidden" });
+
+    // Re-open Live UI while still on #vllm-dev -> must auto-select #lantor-dev + @Pedro!
+    await page.keyboard.press("Control+Shift+KeyP");
+    const defaultAppliedDialog = page.getByRole("dialog", { name: "Pinpoint UI" });
+    await defaultAppliedDialog.waitFor();
+    assert.ok(
+      (await defaultAppliedDialog.getByRole("button", { name: "Destination" }).textContent())?.includes("lantor-dev"),
+      `${name}: Live UI opens with saved default channel #lantor-dev even from #vllm-dev`,
+    );
+    assert.ok(
+      (await defaultAppliedDialog.getByRole("button", { name: "Mention agent" }).textContent())?.includes("@Pedro"),
+      `${name}: Live UI opens with saved default @Pedro`,
+    );
+    await page.keyboard.press("Escape");
+    await defaultAppliedDialog.waitFor({ state: "hidden" });
+
+    // Verify Settings modal reflects saved Pinpoint defaults and supports editing/resetting.
+    await page.getByRole("button", { name: "Open settings" }).click();
+    const settingsDialog = page.getByRole("dialog", { name: "Settings" });
+    await settingsDialog.waitFor();
+    const settingsDestSelect = settingsDialog.getByLabel("Pinpoint default destination");
+    const settingsAgentSelect = settingsDialog.getByLabel("Pinpoint default agent");
+    assert.equal(await settingsDestSelect.inputValue(), lantorDevId, `${name}: Settings shows saved default channel`);
+    assert.equal(await settingsAgentSelect.inputValue(), "Pedro", `${name}: Settings shows saved default @agent`);
+    if (captureShots) {
+      await settingsDestSelect.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(screenshotsDir, "settings-pinpoint-defaults-light.png") });
+      await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
+      await page.waitForTimeout(100);
+      await page.screenshot({ path: join(screenshotsDir, "settings-pinpoint-defaults-dark.png") });
+      await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
+    }
+    // Keep a different default channel (#vllm-dev) saved while opening ImageLightbox in #lantor-dev
+    // to verify Image Lightbox ignores Live UI defaults and stays on #lantor-dev!
+    await settingsDestSelect.selectOption(vllmDevId);
+    await settingsAgentSelect.selectOption("Pedro");
+    await page.keyboard.press("Escape");
+    await settingsDialog.waitFor({ state: "hidden" });
 
     // Return to #lantor-dev for ImageLightbox test.
     await page.locator(".sidebar").getByRole("button", { name: /lantor-dev/ }).click();
@@ -595,6 +652,19 @@ async function runDesktopBrowserFlow(engine, name, captureShots = false) {
 
     const imgDialog = page.getByRole("dialog", { name: "Annotate image" });
     await imgDialog.waitFor();
+    assert.ok(
+      (await imgDialog.getByRole("button", { name: "Destination" }).textContent())?.includes("lantor-dev"),
+      `${name}: Image Lightbox must ignore Live UI defaults and stay anchored to #lantor-dev`,
+    );
+    assert.ok(
+      (await imgDialog.getByRole("button", { name: "Mention agent" }).textContent())?.includes("No @agent"),
+      `${name}: Image Lightbox must not auto-apply Live UI default @agent`,
+    );
+    assert.equal(
+      await imgDialog.locator(".pinpoint-default-btn").count(),
+      0,
+      `${name}: Image Lightbox hides Live UI default star button`,
+    );
     await imgDialog.locator(".pinpoint-image-backdrop").evaluate((img) => img.decode());
     const imgCanvasBox = await imgDialog.getByTestId("pinpoint-canvas").boundingBox();
     assert.ok(imgCanvasBox && imgCanvasBox.width > 300, `${name}: image canvas fitted over image`);
@@ -646,6 +716,16 @@ async function runDesktopBrowserFlow(engine, name, captureShots = false) {
     assert.equal(sentMessages.length, 3, `${name}: annotated image message sent`);
     assert.ok(sentMessages[2].request.body.includes("**Pinpoint Image**"));
     assert.ok(sentMessages[2].files[0].bytes.subarray(0, 8).equals(PNG_MAGIC));
+
+    // Reset Pinpoint defaults via Settings and confirm Live UI returns to following active channel.
+    await page.getByRole("button", { name: "Open settings" }).click();
+    const settingsResetDialog = page.getByRole("dialog", { name: "Settings" });
+    await settingsResetDialog.waitFor();
+    await settingsResetDialog.getByRole("button", { name: "Reset" }).click();
+    assert.equal(await settingsResetDialog.getByLabel("Pinpoint default destination").inputValue(), "", `${name}: Reset clears default destination`);
+    assert.equal(await settingsResetDialog.getByLabel("Pinpoint default agent").inputValue(), "", `${name}: Reset clears default agent`);
+    await page.keyboard.press("Escape");
+    await settingsResetDialog.waitFor({ state: "hidden" });
 
     assert.deepEqual(errors, [], `${name}: zero uncaught page errors`);
     console.log(`✓ ${name} browser flow (live UI + DOM hit-test + ImageLightbox Annotate + To draft + Send)`);

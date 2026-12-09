@@ -1,6 +1,6 @@
 // Pinpoint UI ("指哪改哪") pure annotation engine, DOM inspector, Retina canvas
 // compositor, and structured message formatter.
-import { createContext, useContext } from "react";
+import { createContext, useContext, useSyncExternalStore } from "react";
 import { formatChannelNameLabel } from "./ui-utils";
 
 export type PinpointTool = "pen" | "arrow" | "rect" | "pin";
@@ -112,6 +112,178 @@ export const PinpointContext = createContext<PinpointTriggerValue | null>(null);
 
 export function usePinpointTrigger(): PinpointTriggerValue | null {
   return useContext(PinpointContext);
+}
+
+export const PINPOINT_LIVE_DEFAULTS_STORAGE_KEY = "lantor:pinpoint-live-defaults:v1";
+
+export type PinpointLiveDefaults = {
+  /** Saved default channel or DM ID for Live UI (`⌘⇧P`), or `null` to follow the active surface. */
+  channelId: string | null;
+  /** Saved default `@agent` handle for Live UI (`⌘⇧P`), or `null` for no default mention. */
+  mentionHandle: string | null;
+};
+
+const EMPTY_PINPOINT_LIVE_DEFAULTS: PinpointLiveDefaults = Object.freeze({
+  channelId: null,
+  mentionHandle: null,
+});
+
+function normalizePinpointLiveDefaults(input: Partial<PinpointLiveDefaults> | null | undefined): PinpointLiveDefaults {
+  const channelId = typeof input?.channelId === "string" ? input.channelId.trim() || null : null;
+  const rawHandle = typeof input?.mentionHandle === "string"
+    ? input.mentionHandle.trim().replace(/^@+/, "")
+    : "";
+  const mentionHandle = rawHandle || null;
+  if (!channelId && !mentionHandle) return EMPTY_PINPOINT_LIVE_DEFAULTS;
+  return { channelId, mentionHandle };
+}
+
+function parsePinpointLiveDefaults(raw: string | null): PinpointLiveDefaults {
+  if (!raw) return EMPTY_PINPOINT_LIVE_DEFAULTS;
+  try {
+    const parsed = JSON.parse(raw) as Partial<PinpointLiveDefaults> | null;
+    if (!parsed || typeof parsed !== "object") return EMPTY_PINPOINT_LIVE_DEFAULTS;
+    return normalizePinpointLiveDefaults(parsed);
+  } catch {
+    return EMPTY_PINPOINT_LIVE_DEFAULTS;
+  }
+}
+
+let cachedRawDefaults: string | null = null;
+let cachedParsedDefaults: PinpointLiveDefaults = EMPTY_PINPOINT_LIVE_DEFAULTS;
+const pinpointDefaultsListeners = new Set<() => void>();
+
+function notifyPinpointDefaultsListeners() {
+  for (const listener of pinpointDefaultsListeners) {
+    listener();
+  }
+}
+
+export function loadPinpointLiveDefaults(storage?: Pick<Storage, "getItem"> | null): PinpointLiveDefaults {
+  const target = storage === undefined
+    ? (typeof window !== "undefined" ? window.localStorage : null)
+    : storage;
+  if (!target) return EMPTY_PINPOINT_LIVE_DEFAULTS;
+  let raw: string | null = null;
+  try {
+    raw = target.getItem(PINPOINT_LIVE_DEFAULTS_STORAGE_KEY);
+  } catch {
+    return EMPTY_PINPOINT_LIVE_DEFAULTS;
+  }
+  if (storage !== undefined) {
+    return parsePinpointLiveDefaults(raw);
+  }
+  if (raw !== cachedRawDefaults) {
+    cachedRawDefaults = raw;
+    cachedParsedDefaults = parsePinpointLiveDefaults(raw);
+  }
+  return cachedParsedDefaults;
+}
+
+export function savePinpointLiveDefaults(
+  next: Partial<PinpointLiveDefaults>,
+  storage?: Pick<Storage, "setItem" | "removeItem"> | null,
+): PinpointLiveDefaults {
+  const normalized = normalizePinpointLiveDefaults(next);
+  const target = storage === undefined
+    ? (typeof window !== "undefined" ? window.localStorage : null)
+    : storage;
+  const serialized = normalized.channelId || normalized.mentionHandle
+    ? JSON.stringify(normalized)
+    : null;
+  if (target) {
+    try {
+      if (serialized) {
+        target.setItem(PINPOINT_LIVE_DEFAULTS_STORAGE_KEY, serialized);
+      } else {
+        target.removeItem(PINPOINT_LIVE_DEFAULTS_STORAGE_KEY);
+      }
+    } catch {
+      // Session state still updates even if localStorage is unavailable.
+    }
+  }
+  if (storage === undefined) {
+    cachedRawDefaults = serialized;
+    cachedParsedDefaults = normalized;
+    notifyPinpointDefaultsListeners();
+  }
+  return normalized;
+}
+
+function subscribePinpointLiveDefaults(listener: () => void): () => void {
+  pinpointDefaultsListeners.add(listener);
+  if (typeof window === "undefined") {
+    return () => {
+      pinpointDefaultsListeners.delete(listener);
+    };
+  }
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== null && event.key !== PINPOINT_LIVE_DEFAULTS_STORAGE_KEY) return;
+    listener();
+  };
+  window.addEventListener("storage", onStorage);
+  return () => {
+    pinpointDefaultsListeners.delete(listener);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+export function usePinpointLiveDefaults(): PinpointLiveDefaults {
+  return useSyncExternalStore(
+    subscribePinpointLiveDefaults,
+    () => loadPinpointLiveDefaults(),
+    () => EMPTY_PINPOINT_LIVE_DEFAULTS,
+  );
+}
+
+export type ResolveInitialPinpointTargetInput = {
+  mode: PinpointMode;
+  activeChannel: { id: string } | null;
+  activeThreadRootId: string | null;
+  channels: readonly { id: string }[];
+  agents: readonly { handle: string }[];
+  defaults: PinpointLiveDefaults;
+  fallbackDestinationKey?: string;
+};
+
+/**
+ * Resolves the initial destination key and `@agent` handle when Pinpoint opens.
+ * Saved defaults apply exclusively to Live UI (`⌘⇧P`) captures so Image Lightbox
+ * annotations stay anchored to the thread/channel where the image lives.
+ */
+export function resolveInitialPinpointTarget({
+  mode,
+  activeChannel,
+  activeThreadRootId,
+  channels,
+  agents,
+  defaults,
+  fallbackDestinationKey = "",
+}: ResolveInitialPinpointTargetInput): { destinationKey: string; mentionHandle: string } {
+  const activeKey = activeChannel && activeThreadRootId
+    ? `thread:${activeChannel.id}:${activeThreadRootId}`
+    : activeChannel
+      ? `channel:${activeChannel.id}`
+      : (channels[0] ? `channel:${channels[0].id}` : fallbackDestinationKey);
+
+  if (mode !== "live-ui") {
+    return { destinationKey: activeKey, mentionHandle: "" };
+  }
+
+  const savedChannel = defaults.channelId
+    ? channels.find((ch) => ch.id === defaults.channelId) ?? null
+    : null;
+  const destinationKey = savedChannel ? `channel:${savedChannel.id}` : activeKey;
+
+  const savedHandle = defaults.mentionHandle?.toLowerCase() ?? "";
+  const matchedAgent = savedHandle
+    ? agents.find((agent) => agent.handle.toLowerCase() === savedHandle) ?? null
+    : null;
+
+  return {
+    destinationKey,
+    mentionHandle: matchedAgent?.handle ?? "",
+  };
 }
 
 const CIRCLED_NUMBERS = ["①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩", "⑪", "⑫", "⑬", "⑭", "⑮", "⑯", "⑰", "⑱", "⑲", "⑳"];

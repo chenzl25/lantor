@@ -6260,6 +6260,8 @@ function App() {
         chatTextSize={chatTextSize}
         fontPreset={fontPreset}
         showImageThumbnails={showImageThumbnails}
+        channels={data.channels}
+        agents={data.agents}
         supervisor={data.supervisor}
         webAccess={!isTauriRuntime() ? (data.web_access ?? null) : null}
         onSignOutWebAccess={

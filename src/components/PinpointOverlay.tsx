@@ -12,6 +12,7 @@ import {
   PenTool,
   Send,
   Square,
+  Star,
   Trash2,
   Undo2,
   X,
@@ -37,9 +38,13 @@ import {
   inspectElementAtViewportPoint,
   isCursorWarpJump,
   loadImageElement,
+  loadPinpointLiveDefaults,
   renderAnnotationsToCanvas,
   renderSchematicLiveUiCanvas,
+  resolveInitialPinpointTarget,
+  savePinpointLiveDefaults,
   simplifyStrokePoints,
+  usePinpointLiveDefaults,
   type PinpointAnnotation,
   type PinpointContextSnapshot,
   type PinpointPoint,
@@ -175,10 +180,10 @@ export function PinpointOverlay({
   const [annotations, setAnnotations] = useState<PinpointAnnotation[]>([]);
   const [draftAnnotation, setDraftAnnotation] = useState<PinpointAnnotation | null>(null);
   const [note, setNote] = useState("");
-  const [mentionHandle, setMentionHandle] = useState("");
   const [openPicker, setOpenPicker] = useState<OpenPicker>(null);
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const liveDefaults = usePinpointLiveDefaults();
   const [imageDimensions, setImageDimensions] = useState<{ width: number; height: number }>(() => ({
     width: session.context.viewport.width,
     height: session.context.viewport.height,
@@ -216,11 +221,17 @@ export function PinpointOverlay({
       });
     }
 
+    const savedDefaultChannelId = session.mode === "live-ui" ? liveDefaults.channelId : null;
+
     const channelItems = channels
       .filter((ch) => ch.kind === "channel")
       .sort((left, right) => {
         if (left.id === activeChannel?.id) return -1;
         if (right.id === activeChannel?.id) return 1;
+        if (savedDefaultChannelId) {
+          if (left.id === savedDefaultChannelId && right.id !== savedDefaultChannelId) return -1;
+          if (right.id === savedDefaultChannelId && left.id !== savedDefaultChannelId) return 1;
+        }
         // Surface #lantor-dev near the top for self-bootstrapping UI feedback.
         if (left.name === "lantor-dev" && right.name !== "lantor-dev") return -1;
         if (right.name === "lantor-dev" && left.name !== "lantor-dev") return 1;
@@ -245,6 +256,10 @@ export function PinpointOverlay({
       .sort((left, right) => {
         if (left.ch.id === activeChannel?.id) return -1;
         if (right.ch.id === activeChannel?.id) return 1;
+        if (savedDefaultChannelId) {
+          if (left.ch.id === savedDefaultChannelId && right.ch.id !== savedDefaultChannelId) return -1;
+          if (right.ch.id === savedDefaultChannelId && left.ch.id !== savedDefaultChannelId) return 1;
+        }
         const leftName = left.dmAgent?.display_name ?? left.ch.name;
         const rightName = right.dmAgent?.display_name ?? right.ch.name;
         return leftName.localeCompare(rightName);
@@ -263,7 +278,7 @@ export function PinpointOverlay({
       }));
 
     return [...threadItems, ...channelItems, ...dmItems];
-  }, [activeChannel, activeThreadRootId, agentsById, channels]);
+  }, [activeChannel, activeThreadRootId, agentsById, channels, liveDefaults.channelId, session.mode]);
 
   const defaultDestinationKey = useMemo(() => {
     if (activeChannel && activeThreadRootId) {
@@ -275,7 +290,25 @@ export function PinpointOverlay({
     return destinations[0]?.key ?? "";
   }, [activeChannel, activeThreadRootId, destinations]);
 
-  const [selectedDestinationKey, setSelectedDestinationKey] = useState<string>(() => defaultDestinationKey);
+  const initialTargetRef = useRef<{ destinationKey: string; mentionHandle: string } | null>(null);
+  if (initialTargetRef.current === null) {
+    initialTargetRef.current = resolveInitialPinpointTarget({
+      mode: session.mode,
+      activeChannel,
+      activeThreadRootId,
+      channels,
+      agents,
+      defaults: loadPinpointLiveDefaults(),
+      fallbackDestinationKey: defaultDestinationKey,
+    });
+  }
+
+  const [selectedDestinationKey, setSelectedDestinationKey] = useState<string>(
+    () => initialTargetRef.current?.destinationKey || defaultDestinationKey,
+  );
+  const [mentionHandle, setMentionHandle] = useState<string>(
+    () => initialTargetRef.current?.mentionHandle || "",
+  );
 
   const selectedDestination = useMemo(
     () => destinations.find((item) => item.key === selectedDestinationKey)
@@ -329,6 +362,27 @@ export function PinpointOverlay({
     [mentionHandle, mentionableAgents],
   );
   const isDmDestination = selectedDestination?.channelKind === "dm";
+  const effectiveDefaultMention = isDmDestination ? null : (selectedMentionAgent?.handle ?? null);
+  const isCurrentTargetDefault = Boolean(
+    session.mode === "live-ui"
+    && selectedDestination
+    && selectedDestination.group !== "thread"
+    && liveDefaults.channelId === selectedDestination.channelId
+    && (liveDefaults.mentionHandle?.toLowerCase() ?? null) === (effectiveDefaultMention?.toLowerCase() ?? null),
+  );
+
+  function handleToggleLiveDefault() {
+    if (session.mode !== "live-ui" || !selectedDestination) return;
+    setOpenPicker(null);
+    if (isCurrentTargetDefault) {
+      savePinpointLiveDefaults({ channelId: null, mentionHandle: null });
+    } else {
+      savePinpointLiveDefaults({
+        channelId: selectedDestination.channelId,
+        mentionHandle: effectiveDefaultMention,
+      });
+    }
+  }
 
   // Refs synced for low-latency native direct touch & pointer listeners.
   const toolRef = useRef(tool);
@@ -1130,7 +1184,7 @@ export function PinpointOverlay({
           )}
 
           <div className="pinpoint-dock-row">
-            <div className="pinpoint-targets" ref={targetsRef}>
+            <div className={`pinpoint-targets ${session.mode === "live-ui" ? "has-default-btn" : ""}`} ref={targetsRef}>
               <div className="pinpoint-picker pinpoint-destination-picker">
                 <button
                   ref={destinationTriggerRef}
@@ -1245,6 +1299,9 @@ export function PinpointOverlay({
                               <strong>{dest.title}</strong>
                               {dest.subtitle && <span>{dest.subtitle}</span>}
                             </span>
+                            {session.mode === "live-ui" && liveDefaults.channelId === dest.channelId && (
+                              <span className="pinpoint-kind-badge is-default">Default</span>
+                            )}
                             {dest.isCurrent && (
                               <span className="pinpoint-kind-badge">Current</span>
                             )}
@@ -1287,6 +1344,9 @@ export function PinpointOverlay({
                               <strong>{dest.title}</strong>
                               <span>{dest.subtitle}</span>
                             </span>
+                            {session.mode === "live-ui" && liveDefaults.channelId === dest.channelId && (
+                              <span className="pinpoint-kind-badge is-default">Default</span>
+                            )}
                             <span className="pinpoint-kind-badge is-dm">DM</span>
                             <span className="pinpoint-picker-check" aria-hidden="true">
                               {selectedDestination?.key === dest.key && <Check size={14} />}
@@ -1419,6 +1479,10 @@ export function PinpointOverlay({
                               <strong>{agent.display_name}</strong>
                               <span>@{agent.handle}</span>
                             </span>
+                            {session.mode === "live-ui"
+                              && liveDefaults.mentionHandle?.toLowerCase() === agent.handle.toLowerCase() && (
+                              <span className="pinpoint-kind-badge is-default">Default</span>
+                            )}
                             <span className="pinpoint-picker-check" aria-hidden="true">
                               {mentionHandle === agent.handle && <Check size={14} />}
                             </span>
@@ -1454,6 +1518,10 @@ export function PinpointOverlay({
                               <strong>{agent.display_name}</strong>
                               <span>@{agent.handle}</span>
                             </span>
+                            {session.mode === "live-ui"
+                              && liveDefaults.mentionHandle?.toLowerCase() === agent.handle.toLowerCase() && (
+                              <span className="pinpoint-kind-badge is-default">Default</span>
+                            )}
                             <span className="pinpoint-picker-check" aria-hidden="true">
                               {mentionHandle === agent.handle && <Check size={14} />}
                             </span>
@@ -1464,6 +1532,23 @@ export function PinpointOverlay({
                   </div>
                 )}
               </div>
+
+              {session.mode === "live-ui" && selectedDestination && (
+                <button
+                  type="button"
+                  className={`pinpoint-default-btn ${isCurrentTargetDefault ? "active" : ""}`}
+                  aria-label={isCurrentTargetDefault ? "Clear default Live UI target" : "Set as default Live UI target"}
+                  aria-pressed={isCurrentTargetDefault}
+                  title={
+                    isCurrentTargetDefault
+                      ? `Default Live UI target (${selectedDestination.channelKind === "dm" ? `DM · ${selectedDestination.title}` : `#${selectedDestination.title}`}${effectiveDefaultMention ? ` · @${effectiveDefaultMention}` : ""}) — click to clear`
+                      : `Set ${selectedDestination.channelKind === "dm" ? `DM · ${selectedDestination.title}` : `#${selectedDestination.title}`}${effectiveDefaultMention ? ` · @${effectiveDefaultMention}` : ""} as default Live UI target`
+                  }
+                  onClick={handleToggleLiveDefault}
+                >
+                  <Star size={15} fill={isCurrentTargetDefault ? "currentColor" : "none"} />
+                </button>
+              )}
             </div>
 
             <input
