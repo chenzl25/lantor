@@ -38,7 +38,7 @@ const AUTHOR_STATS_BATCH_SIZE: usize = 5;
 const MAX_AUTHOR_STATS_PER_REQUEST: usize = 20;
 const MISSING_KIND: &str = "missing";
 /// Bump when cached detail rows need a one-time background backfill for new fields.
-const DETAIL_SCHEMA_VERSION: i64 = 4;
+const DETAIL_SCHEMA_VERSION: i64 = 5;
 pub(crate) const DETAILS_UPDATED_REASON: &str = "github_inbox_details_updated";
 
 /// Deduplicates concurrent background revalidations / pre-warms for the same item.
@@ -114,6 +114,8 @@ pub(crate) struct GithubInboxDetail {
     pub(crate) additions: Option<i64>,
     pub(crate) deletions: Option<i64>,
     pub(crate) changed_files: Option<i64>,
+    #[serde(default)]
+    pub(crate) head_sha: String,
     /// `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`, or empty.
     pub(crate) review_decision: String,
     pub(crate) approvers: Vec<GithubActorSummary>,
@@ -162,6 +164,7 @@ struct StoredDetail {
     additions: Option<i64>,
     deletions: Option<i64>,
     changed_files: Option<i64>,
+    head_sha: String,
     review_decision: String,
     approvers: Vec<GithubActorSummary>,
     changes_requested_by: Vec<GithubActorSummary>,
@@ -336,6 +339,7 @@ fn build_inbox_detail(
         additions: detail.additions,
         deletions: detail.deletions,
         changed_files: detail.changed_files,
+        head_sha: detail.head_sha,
         review_decision: detail.review_decision,
         approvers: detail.approvers,
         changes_requested_by: detail.changes_requested_by,
@@ -779,7 +783,7 @@ async fn load_cached_details(
             repository_key, number, kind, name_with_owner, state, is_draft,
             author_login, author_avatar_url, author_association,
             author_org, author_org_source, author_org_avatar_url, author_orgs_json, detail_schema_version,
-            additions, deletions, changed_files,
+            additions, deletions, changed_files, head_sha,
             review_decision,
             approvers_json, changes_requested_by_json, reactions_json,
             comments_count, reviews_count, last_comment_at, last_comment_author,
@@ -822,6 +826,7 @@ async fn load_cached_details(
                 additions: row.get("additions"),
                 deletions: row.get("deletions"),
                 changed_files: row.get("changed_files"),
+                head_sha: row.get("head_sha"),
                 review_decision: row.get("review_decision"),
                 approvers: serde_json::from_str(row.get::<&str, _>("approvers_json"))
                     .unwrap_or_default(),
@@ -887,6 +892,7 @@ async fn store_details(
                     additions: None,
                     deletions: None,
                     changed_files: None,
+                    head_sha: String::new(),
                     review_decision: String::new(),
                     approvers: Vec::new(),
                     changes_requested_by: Vec::new(),
@@ -920,7 +926,7 @@ async fn store_details(
                 approvers_json, changes_requested_by_json, reactions_json,
                 comments_count, reviews_count, last_comment_at, last_comment_author,
                 last_activity_kind, last_activity_at, last_activity_author,
-                github_updated_at, fetched_at
+                github_updated_at, fetched_at, head_sha
             )
             values (
                 $1, $2, $3, $4, $5, $6,
@@ -931,7 +937,7 @@ async fn store_details(
                 $19, $20, $21,
                 $22, $23, $24, $25,
                 $26, $27, $28,
-                $29, $30
+                $29, $30, $31
             )
             on conflict (repository_key, number) do update set
                 kind = excluded.kind,
@@ -949,6 +955,7 @@ async fn store_details(
                 additions = excluded.additions,
                 deletions = excluded.deletions,
                 changed_files = excluded.changed_files,
+                head_sha = excluded.head_sha,
                 review_decision = excluded.review_decision,
                 approvers_json = excluded.approvers_json,
                 changes_requested_by_json = excluded.changes_requested_by_json,
@@ -994,6 +1001,7 @@ async fn store_details(
         .bind(&detail.last_activity_author)
         .bind(&detail.updated_at)
         .bind(&fetched_at)
+        .bind(&detail.head_sha)
         .execute(&mut *tx)
         .await
         .map_err(to_string)?;
@@ -1207,7 +1215,7 @@ fn detail_batch_query(numbers: &[i64]) -> String {
             __typename
             ... on PullRequest {{
                 number state isDraft updatedAt authorAssociation reviewDecision
-                additions deletions changedFiles
+                headRefOid additions deletions changedFiles
                 headRepositoryOwner {{ __typename login avatarUrl(size: 32) }}
                 author {{
                     login avatarUrl(size: 64)
@@ -1502,6 +1510,8 @@ struct DetailNode {
     commits: Option<PullCommitsConnection>,
     #[serde(default)]
     review_decision: Option<String>,
+    #[serde(default)]
+    head_ref_oid: String,
     #[serde(default)]
     additions: Option<i64>,
     #[serde(default)]
@@ -2118,6 +2128,11 @@ fn stored_detail(node: DetailNode, name_with_owner: &str) -> Option<StoredDetail
         additions: (kind == "pull").then_some(node.additions).flatten(),
         deletions: (kind == "pull").then_some(node.deletions).flatten(),
         changed_files: (kind == "pull").then_some(node.changed_files).flatten(),
+        head_sha: if kind == "pull" {
+            node.head_ref_oid
+        } else {
+            String::new()
+        },
         review_decision: node.review_decision.unwrap_or_default(),
         approvers,
         changes_requested_by,

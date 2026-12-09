@@ -13,6 +13,7 @@ import type {
   GithubInboxDetail,
   GithubInboxDetailLookup,
   GithubInboxItem,
+  GithubPullRequest,
 } from "./types";
 
 type LookupEntry = {
@@ -167,6 +168,7 @@ function detailsEqual(left: GithubInboxDetail | null, right: GithubInboxDetail |
     || (left.additions ?? null) !== (right.additions ?? null)
     || (left.deletions ?? null) !== (right.deletions ?? null)
     || (left.changed_files ?? null) !== (right.changed_files ?? null)
+    || (left.head_sha ?? "") !== (right.head_sha ?? "")
     || left.review_decision !== right.review_decision
     || left.comments_count !== right.comments_count
     || left.reviews_count !== right.reviews_count
@@ -256,6 +258,21 @@ export function snapshotGithubInboxDetails(limit = RESUME_DETAIL_LIMIT): GithubI
   }
   entries.sort((left, right) => right.touchedAt - left.touchedAt);
   return entries.slice(0, limit).map((entry) => entry.detail);
+}
+
+/** Keeps the in-memory PR head SHA aligned after a review task is created or re-anchored. */
+export function updateGithubInboxDetailHeadSha(repository: string, number: number, headSha: string) {
+  const trimmed = headSha.trim();
+  if (!trimmed) return;
+  const key = githubInboxDetailKey(repository, number);
+  const entry = lookups.get(key);
+  if (!entry?.detail || entry.detail.kind !== "pull" || entry.detail.head_sha === trimmed) return;
+  lookups.set(key, {
+    ...entry,
+    detail: { ...entry.detail, head_sha: trimmed },
+    touchedAt: Date.now(),
+  });
+  emitChange();
 }
 
 /** Clears cached details in memory (for example on session expiry or sign-out). */
@@ -1088,6 +1105,62 @@ export function githubDiscussionSummary(detail: GithubInboxDetail): GithubDiscus
     lastCommentAuthor: detail.last_comment_author,
     latestNonCommentActivity,
   };
+}
+
+export type GithubInboxReviewStaleness = {
+  isStale: boolean;
+  anchorSha: string | null;
+  headSha: string | null;
+  channelId: string | null;
+  label: string;
+  title: string | undefined;
+};
+
+/**
+ * Determines whether a PR notification has commits beyond its linked Lantor
+ * review anchor, using channel PR context when loaded and falling back to
+ * `item.review_anchor_sha` + `detail.head_sha` so global and channel
+ * notifications detect stale reviews automatically.
+ */
+export function githubInboxReviewStaleness(
+  item: Pick<
+    GithubInboxItem,
+    "subject_type" | "number" | "thread_root_id" | "channel_id" | "review_channel_id" | "review_anchor_sha"
+  >,
+  options: {
+    detail?: Pick<GithubInboxDetail, "head_sha"> | null;
+    resolvedState: string | null;
+    pullContext?: Pick<
+      GithubPullRequest,
+      "review_is_stale" | "review_anchor_sha" | "head_sha" | "review_commits_ahead"
+    > | null;
+  },
+): GithubInboxReviewStaleness {
+  const { detail = null, resolvedState, pullContext = null } = options;
+  const anchorSha = (pullContext?.review_anchor_sha || item.review_anchor_sha || "").trim() || null;
+  const headSha = (pullContext?.head_sha || detail?.head_sha || "").trim() || null;
+  const channelId = item.review_channel_id ?? (pullContext?.review_is_stale ? item.channel_id : null) ?? null;
+  const isClosedOrMerged = resolvedState === "merged" || resolvedState === "closed";
+  const isStale = Boolean(
+    item.subject_type === "PullRequest"
+    && item.number !== null
+    && item.thread_root_id
+    && !isClosedOrMerged
+    && (
+      pullContext?.review_is_stale
+      || (Boolean(anchorSha && headSha && anchorSha !== headSha && channelId))
+    ),
+  );
+  const commitsAhead = pullContext?.review_commits_ahead ?? null;
+  const label = commitsAhead && commitsAhead > 0
+    ? `+${commitsAhead} ${commitsAhead === 1 ? "commit" : "commits"}`
+    : "New commits";
+  const title = anchorSha && headSha
+    ? `Reviewed ${anchorSha.slice(0, 7)}; current head ${headSha.slice(0, 7)}`
+    : anchorSha
+      ? `Reviewed ${anchorSha.slice(0, 7)}`
+      : undefined;
+  return { isStale, anchorSha, headSha, channelId, label, title };
 }
 
 export function resetGithubInboxDetailsForTest() {

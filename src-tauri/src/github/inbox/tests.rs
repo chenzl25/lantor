@@ -799,3 +799,115 @@ async fn a_failed_write_keeps_the_threads_github_took() {
     assert_eq!(unread_ids(&inbox), ["2", "3"]);
     drop_test_schema(pool, schema).await;
 }
+
+#[tokio::test]
+async fn linked_pr_review_task_exposes_anchor_sha_and_task_metadata() {
+    let (pool, schema) = test_pool().await.expect("create test database");
+    let channel_id: Uuid = sqlx::query_scalar(
+        "insert into channels (name, kind, description) values ('repo', 'channel', '') returning id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let agent_id: Uuid = sqlx::query_scalar(
+        "insert into agents (handle, display_name, role, status, runtime) values ('Speed', 'Pro-Speed', 'agent', 'idle', 'claude') returning id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let root_assigned: Uuid = sqlx::query_scalar(
+        "insert into messages (channel_id, sender_name, body) values ($1, 'Me', 'Review #7') returning id",
+    )
+    .bind(channel_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let root_unassigned: Uuid = sqlx::query_scalar(
+        "insert into messages (channel_id, sender_name, body) values ($1, 'Me', 'Review #8') returning id",
+    )
+    .bind(channel_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let task_assigned: Uuid = sqlx::query_scalar(
+        "insert into tasks (channel_id, number, title, status, assignee_agent_id, message_id) values ($1, 42, 'Review #7', 'in_review', $2, $3) returning id",
+    )
+    .bind(channel_id)
+    .bind(agent_id)
+    .bind(root_assigned)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let task_unassigned: Uuid = sqlx::query_scalar(
+        "insert into tasks (channel_id, number, title, status, assignee_agent_id, message_id) values ($1, 43, 'Review #8', 'todo', null, $2) returning id",
+    )
+    .bind(channel_id)
+    .bind(root_unassigned)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"
+        insert into channel_github_repositories (
+            channel_id, repository_id, name_with_owner, url, account_login, review_login
+        )
+        values ($1, 'R_1', 'Org/Repo', 'https://github.com/Org/Repo', 'octo', 'octo')
+        "#,
+    )
+    .bind(channel_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"
+        insert into github_resource_threads (
+            channel_id, repository_id, resource_kind, resource_number, resource_url,
+            thread_root_id, task_id, head_sha
+        )
+        values
+            ($1, 'R_1', 'pull_request', 7, 'https://github.com/Org/Repo/pull/7', $2, $3, 'aaa1111'),
+            ($1, 'R_1', 'pull_request', 8, 'https://github.com/Org/Repo/pull/8', $4, $5, 'bbb2222')
+        "#,
+    )
+    .bind(channel_id)
+    .bind(root_assigned)
+    .bind(task_assigned)
+    .bind(root_unassigned)
+    .bind(task_unassigned)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let github = FakeGithub::new();
+    github.set(vec![
+        notification("7", "mention", true, NOW),
+        notification("8", "comment", true, "2026-11-09T02:00:00Z"),
+    ]);
+    sync_with(&pool, at(NOW), github.runner()).await.unwrap();
+    let inbox = load_github_inbox(&pool).await.unwrap();
+
+    let pr7 = inbox
+        .items
+        .iter()
+        .find(|item| item.thread_id == "7")
+        .unwrap();
+    assert_eq!(pr7.review_channel_id, Some(channel_id));
+    assert_eq!(pr7.review_anchor_sha.as_deref(), Some("aaa1111"));
+    assert_eq!(pr7.linked_task_number, Some(42));
+    assert_eq!(pr7.linked_task_status.as_deref(), Some("in_review"));
+    assert_eq!(pr7.linked_assignee_name.as_deref(), Some("Pro-Speed"));
+
+    // Unassigned review task keeps task metadata, but omits review_anchor_sha/review_channel_id
+    // because rereview_github_pull_request requires a live assignee.
+    let pr8 = inbox
+        .items
+        .iter()
+        .find(|item| item.thread_id == "8")
+        .unwrap();
+    assert_eq!(pr8.review_channel_id, None);
+    assert_eq!(pr8.review_anchor_sha, None);
+    assert_eq!(pr8.linked_task_number, Some(43));
+    assert_eq!(pr8.linked_task_status.as_deref(), Some("todo"));
+
+    drop_test_schema(pool, schema).await;
+}

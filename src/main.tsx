@@ -134,9 +134,11 @@ import {
   seedGithubInboxDetails,
   snapshotGithubInboxDetails,
   subscribeGithubInboxDetails,
+  updateGithubInboxDetailHeadSha,
 } from "./github-inbox-details";
 import {
   clearGithubOverviewCache,
+  invalidateCachedGithubOverview,
   restoreGithubOverviews,
   snapshotGithubOverviews,
   subscribeGithubOverviewCache,
@@ -4694,6 +4696,25 @@ function App() {
       agentId,
       ...(trimmedFocus ? { focus: trimmedFocus } : {}),
     });
+    invalidateCachedGithubOverview(channelId);
+    dismissAppModal("github");
+    dispatchNavigation({ type: "goToChannel", channelId, tab: "chat" });
+    revealThread(result.thread_root_id, channelId);
+    setFocusedMessageId(result.thread_root_id);
+    return result;
+  }
+
+  async function rereviewGithubInboxPullRequest(
+    channelId: string,
+    pullNumber: number,
+    repository: string,
+  ) {
+    const result = await mutate("rereview_github_pull_request", {
+      channelId,
+      pullNumber,
+    });
+    updateGithubInboxDetailHeadSha(repository, pullNumber, result.head_sha);
+    invalidateCachedGithubOverview(channelId);
     dismissAppModal("github");
     dispatchNavigation({ type: "goToChannel", channelId, tab: "chat" });
     revealThread(result.thread_root_id, channelId);
@@ -6212,6 +6233,7 @@ function App() {
             onOpenThread={openGithubInboxThread}
             onOpenChannel={openGithubInboxChannel}
             onCreateReviewTask={createGithubInboxReviewTask}
+            onRereviewPullRequest={rereviewGithubInboxPullRequest}
             onClose={() => closeAppModal("github", () => dismissAppModal("github"))}
           />
         </Suspense>

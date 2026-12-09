@@ -48,7 +48,7 @@ quick filters:
   organization, reviewers/commenters, bound channel, reason, and state, with
   title match highlighting and optional GitHub-style qualifiers (`is:open`,
   `is:merged`, `is:closed`, `is:draft`, `is:unread`, `is:read`, `is:pr`,
-  `is:issue`, `is:linked`, `author:`, `org:`, `repo:`, `review:`, `channel:`,
+  `is:issue`, `is:linked`, `is:stale`, `author:`, `org:`, `repo:`, `review:`, `channel:`,
   and `-` negation). When matches exist outside the active filter or repository,
   the panel offers a one-click **Show all matches** action; when nothing matches
   locally, it offers a direct **Search on GitHub** link.
@@ -91,10 +91,17 @@ again, as on GitHub.
 ## Lantor threads
 
 A pull request or issue with a review or issue task in a channel bound to its
-repository (`github_resource_threads`) shows **Open Lantor thread**. An open
-pull request without one, in a bound repository, shows **Review with agent**
-(hidden once a PR is known merged or closed): it starts the same review task as
-the channel's GitHub tab, in that channel.
+repository (`github_resource_threads`) shows its task badge (`Task #N · status`)
+and **Open Lantor thread**. For open pull requests with a live review assignee,
+Lantor compares the task's anchored commit SHA (`review_anchor_sha`) against
+the PR's cached head commit (`head_sha`, fetched alongside PR details in
+`github_inbox_detail_cache`) and automatically shows **New commits** (or
+`+N commits` when channel comparison data is loaded) plus a one-click
+**Re-review** action in both the global GitHub notifications panel and a
+channel's **Notifications** tab. An open pull request without a Lantor thread,
+in a bound repository, shows **Review with agent** (hidden once a PR is known
+merged or closed): it starts the same review task as the channel's GitHub tab,
+in that channel.
 
 ## Channels
 

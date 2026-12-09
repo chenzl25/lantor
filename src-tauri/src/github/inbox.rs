@@ -73,6 +73,19 @@ pub(crate) struct GithubInboxItem {
     /// The channel bound to the repository, preferring one that reviews as the
     /// inbox's account.
     pub(crate) channel_id: Option<Uuid>,
+    /// Channel owning the linked pull request review task (when eligible for re-review).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) review_channel_id: Option<Uuid>,
+    /// Last reviewed PR head commit SHA when the linked review task has a live assignee.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) review_anchor_sha: Option<String>,
+    /// Linked Lantor task number for this PR or issue, when a task exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) linked_task_number: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) linked_task_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) linked_assignee_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -262,36 +275,64 @@ async fn load_state(pool: &SqlitePool) -> CommandResult<InboxState> {
 }
 
 const VISIBLE_THREADS: &str = r#"
-    select n.thread_id, n.repository, n.subject_type, n.title, n.number, n.url, n.reason,
-        n.unread, n.github_updated_at,
-        (
-            select t.thread_root_id
-            from github_resource_threads t
-            join channel_github_repositories b
-                on b.channel_id = t.channel_id and b.repository_id = t.repository_id
-            where lower(b.name_with_owner) = lower(n.repository)
-                and t.resource_number = n.number
-                and t.resource_kind = case n.subject_type
-                    when 'PullRequest' then 'pull_request'
-                    when 'Issue' then 'issue'
-                end
-            order by t.updated_at desc
-            limit 1
-        ) as thread_root_id,
-        (
-            select b.channel_id
-            from channel_github_repositories b
-            where lower(b.name_with_owner) = lower(n.repository)
-            order by lower(b.review_login) = lower(coalesce(
-                    (select s.account_login from github_inbox_state s where s.id = 1),
-                    ''
-                )) desc,
-                b.created_at, b.channel_id
-            limit 1
-        ) as channel_id
-    from github_inbox_threads n
-    where n.done_updated_at is null or n.github_updated_at > n.done_updated_at
-    order by n.github_updated_at desc, n.thread_id desc
+    with visible as (
+        select n.thread_id, n.repository, n.subject_type, n.title, n.number, n.url, n.reason,
+            n.unread, n.github_updated_at,
+            (
+                select t.id
+                from github_resource_threads t
+                join channel_github_repositories b
+                    on b.channel_id = t.channel_id and b.repository_id = t.repository_id
+                where lower(b.name_with_owner) = lower(n.repository)
+                    and t.resource_number = n.number
+                    and t.resource_kind = case n.subject_type
+                        when 'PullRequest' then 'pull_request'
+                        when 'Issue' then 'issue'
+                    end
+                order by t.updated_at desc
+                limit 1
+            ) as linked_resource_id,
+            (
+                select b.channel_id
+                from channel_github_repositories b
+                where lower(b.name_with_owner) = lower(n.repository)
+                order by lower(b.review_login) = lower(coalesce(
+                        (select s.account_login from github_inbox_state s where s.id = 1),
+                        ''
+                    )) desc,
+                    b.created_at, b.channel_id
+                limit 1
+            ) as channel_id
+        from github_inbox_threads n
+        where n.done_updated_at is null or n.github_updated_at > n.done_updated_at
+    )
+    select
+        v.thread_id, v.repository, v.subject_type, v.title, v.number, v.url, v.reason,
+        v.unread, v.github_updated_at,
+        t.thread_root_id as thread_root_id,
+        v.channel_id as channel_id,
+        case when v.subject_type = 'PullRequest'
+            and t.head_sha is not null
+            and t.head_sha != ''
+            and ag.id is not null
+            then t.channel_id
+            else null
+        end as review_channel_id,
+        case when v.subject_type = 'PullRequest'
+            and t.head_sha is not null
+            and t.head_sha != ''
+            and ag.id is not null
+            then t.head_sha
+            else null
+        end as review_anchor_sha,
+        tk.number as linked_task_number,
+        tk.status as linked_task_status,
+        ag.display_name as linked_assignee_name
+    from visible v
+    left join github_resource_threads t on t.id = v.linked_resource_id
+    left join tasks tk on tk.id = t.task_id
+    left join agents ag on ag.id = tk.assignee_agent_id
+    order by v.github_updated_at desc, v.thread_id desc
 "#;
 
 async fn load_items<'e, E>(executor: E) -> CommandResult<Vec<GithubInboxItem>>
@@ -316,6 +357,11 @@ where
             updated_at: row.get("github_updated_at"),
             thread_root_id: row.get("thread_root_id"),
             channel_id: row.get("channel_id"),
+            review_channel_id: row.get("review_channel_id"),
+            review_anchor_sha: row.get("review_anchor_sha"),
+            linked_task_number: row.get("linked_task_number"),
+            linked_task_status: row.get("linked_task_status"),
+            linked_assignee_name: row.get("linked_assignee_name"),
         })
         .collect())
 }

@@ -92,6 +92,11 @@ type GithubInboxModalProps = {
     agentId: string,
     focus?: string,
   ) => Promise<unknown>;
+  onRereviewPullRequest: (
+    channelId: string,
+    pullNumber: number,
+    repository: string,
+  ) => Promise<unknown>;
   onClose: () => void;
 };
 
@@ -109,6 +114,7 @@ export function GithubInboxModal({
   onOpenThread,
   onOpenChannel,
   onCreateReviewTask,
+  onRereviewPullRequest,
   onClose,
 }: GithubInboxModalProps) {
   const [filter, setFilter] = useState<GithubInboxFilter>("participating");
@@ -120,6 +126,7 @@ export function GithubInboxModal({
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [markingRepoRead, setMarkingRepoRead] = useState(false);
+  const [rereviewingThreadId, setRereviewingThreadId] = useState<string | null>(null);
   const [review, setReview] = useState<{ channelId: string; target: GithubReviewTarget } | null>(null);
   const refreshingRef = useRef(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -376,6 +383,21 @@ export function GithubInboxModal({
         authorOrg: authorOrg ?? null,
       },
     });
+  }
+
+  async function rereviewItem(item: GithubInboxItem, channelId: string | null) {
+    const targetChannelId = channelId ?? item.review_channel_id ?? item.channel_id;
+    if (!targetChannelId || item.number === null || rereviewingThreadId !== null) return;
+    setRereviewingThreadId(item.thread_id);
+    setActionError(null);
+    try {
+      await onRereviewPullRequest(targetChannelId, item.number, item.repository);
+      if (item.unread) void mark(item, "read");
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setRereviewingThreadId(null);
+    }
   }
 
   function showAllSearchMatches() {
@@ -755,6 +777,8 @@ export function GithubInboxModal({
                         selected={selectedThreadId === item.thread_id}
                         highlightTerms={highlightTerms}
                         channelName={channelName}
+                        rereviewing={rereviewingThreadId === item.thread_id}
+                        rereviewBusy={rereviewingThreadId !== null}
                         onOpen={openItem}
                         onDone={(target) => void mark(target, "done")}
                         onOpenThread={(target, threadRootId) => {
@@ -763,6 +787,7 @@ export function GithubInboxModal({
                         }}
                         onOpenChannel={onOpenChannel}
                         onReview={reviewable ? startReview : undefined}
+                        onRereview={(target, targetChannelId) => void rereviewItem(target, targetChannelId)}
                       />
                     );
                   })}

@@ -28,6 +28,7 @@ import {
   githubDiffStats,
   githubDiscussionSummary,
   githubInboxDetailKey,
+  githubInboxReviewStaleness,
   githubReactionEmoji,
   githubReviewBadge,
   isAcademicOrganization,
@@ -35,6 +36,7 @@ import {
   resolveGithubAuthorOrgIcon,
   seedGithubInboxDetails,
   snapshotGithubInboxDetails,
+  updateGithubInboxDetailHeadSha,
 } from "../src/github-inbox-details";
 import { scopesForRefresh } from "../src/ui-state-sync";
 import type { GithubInbox, GithubInboxDetail, GithubInboxItem } from "../src/types";
@@ -373,6 +375,7 @@ test("seeded details hydrate synchronously, snapshot cleanly, and resist stale r
     additions: 128,
     deletions: 19,
     changed_files: 4,
+    head_sha: "abc1111",
   });
   seedGithubInboxDetails([withOrg], { fromResumeCopy: false, now: 4_000 });
   assert.equal(getGithubInboxDetail(key)?.author_org, "Acme Corp");
@@ -380,6 +383,10 @@ test("seeded details hydrate synchronously, snapshot cleanly, and resist stale r
   assert.equal(getGithubInboxDetail(key)?.additions, 128);
   assert.equal(getGithubInboxDetail(key)?.deletions, 19);
   assert.equal(getGithubInboxDetail(key)?.changed_files, 4);
+  assert.equal(getGithubInboxDetail(key)?.head_sha, "abc1111");
+
+  updateGithubInboxDetailHeadSha("org/repo", 101, "def2222");
+  assert.equal(getGithubInboxDetail(key)?.head_sha, "def2222");
 
   const snap = snapshotGithubInboxDetails();
   assert.equal(snap.length, 1);
@@ -492,4 +499,58 @@ test("multi-token search and external GitHub search URL work cleanly", () => {
     githubExternalSearchUrl("repo:org/other fp8", "vllm-project/vllm"),
     "https://github.com/search?q=repo%3Aorg%2Fother%20fp8&type=issues",
   );
+});
+
+test("notification stale-review detection tracks anchor vs head SHA and supports is:stale", () => {
+  const linkedPr: GithubInboxItem = {
+    ...item("101", "review_requested", true),
+    thread_root_id: "00000000-0000-4000-8000-000000000001",
+    channel_id: "00000000-0000-4000-8000-000000001000",
+    review_channel_id: "00000000-0000-4000-8000-000000001000",
+    review_anchor_sha: "aaa11112222",
+    linked_task_number: 7,
+    linked_task_status: "in_review",
+  };
+  const newerHead = detailFixture({ number: 101, state: "open", head_sha: "bbb22223333" });
+  const sameHead = detailFixture({ number: 101, state: "open", head_sha: "aaa11112222" });
+
+  // Open PR whose current head SHA differs from review_anchor_sha is stale.
+  const stale = githubInboxReviewStaleness(linkedPr, { detail: newerHead, resolvedState: "open" });
+  assert.equal(stale.isStale, true);
+  assert.equal(stale.label, "New commits");
+  assert.equal(stale.channelId, linkedPr.review_channel_id);
+  assert.equal(stale.title, "Reviewed aaa1111; current head bbb2222");
+  assert.equal(matchesGithubInboxSearch(linkedPr, "is:stale", { detail: newerHead }), true);
+  assert.equal(matchesGithubInboxSearch(linkedPr, "is:rereview", { detail: newerHead }), true);
+
+  // Matching head SHA clears staleness.
+  assert.equal(githubInboxReviewStaleness(linkedPr, { detail: sameHead, resolvedState: "open" }).isStale, false);
+  assert.equal(matchesGithubInboxSearch(linkedPr, "is:stale", { detail: sameHead }), false);
+
+  // Merged or closed PRs are never stale even when SHAs differ.
+  assert.equal(githubInboxReviewStaleness(linkedPr, { detail: newerHead, resolvedState: "merged" }).isStale, false);
+  assert.equal(githubInboxReviewStaleness(linkedPr, { detail: newerHead, resolvedState: "closed" }).isStale, false);
+
+  // Without review_channel_id (e.g. unassigned task), re-review stays hidden.
+  assert.equal(
+    githubInboxReviewStaleness(
+      { ...linkedPr, review_channel_id: null },
+      { detail: newerHead, resolvedState: "open" },
+    ).isStale,
+    false,
+  );
+
+  // Channel pullContext upgrades the label to exact commit count when available.
+  const withCount = githubInboxReviewStaleness(linkedPr, {
+    detail: newerHead,
+    resolvedState: "open",
+    pullContext: {
+      review_is_stale: true,
+      review_anchor_sha: "aaa11112222",
+      head_sha: "bbb22223333",
+      review_commits_ahead: 3,
+    },
+  });
+  assert.equal(withCount.isStale, true);
+  assert.equal(withCount.label, "+3 commits");
 });

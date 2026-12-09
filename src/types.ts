@@ -477,6 +477,16 @@ export type GithubInboxItem = {
   thread_root_id: string | null;
   /** The channel bound to the repository. */
   channel_id: string | null;
+  /** Bound channel owning the linked PR review task when it can be re-reviewed. */
+  review_channel_id?: string | null;
+  /** Commit SHA anchored by the linked PR review task when it has a live assignee. */
+  review_anchor_sha?: string | null;
+  /** Number of the linked Lantor task for this PR or issue. */
+  linked_task_number?: number | null;
+  /** Current status of the linked Lantor task. */
+  linked_task_status?: string | null;
+  /** Display name of the agent assigned to the linked Lantor task. */
+  linked_assignee_name?: string | null;
 };
 
 export type GithubInbox = {
@@ -520,6 +530,8 @@ export type GithubInboxDetail = {
   additions?: number | null;
   deletions?: number | null;
   changed_files?: number | null;
+  /** Latest head commit OID for pull requests (`headRefOid`); empty for issues or older cache rows. */
+  head_sha?: string;
   review_decision: string;
   approvers: GithubActorSummary[];
   changes_requested_by: GithubActorSummary[];
