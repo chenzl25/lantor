@@ -18667,6 +18667,130 @@ body.resizing-column * {
 }
 
 /* Pinpoint UI ("指哪改哪") full-screen annotation overlay */
+.settings-pinpoint-card {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-recessed);
+}
+
+.settings-pinpoint-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.settings-pinpoint-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  color: var(--ink-primary);
+  font-size: var(--type-size-body);
+}
+
+.settings-pinpoint-label strong {
+  font-weight: var(--type-weight-medium);
+}
+
+.settings-pinpoint-icon {
+  display: inline-grid;
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border-radius: 7px;
+  background: var(--surface-control);
+  color: var(--ink-secondary);
+}
+
+.settings-pinpoint-avatar.agent-avatar {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  font-size: var(--type-size-caption);
+  --avatar-pixel-inset: 4px;
+}
+
+.settings-pinpoint-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 240px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-md);
+  background: var(--surface-input);
+  color: var(--ink-primary);
+  font-size: var(--type-size-meta);
+  font-weight: var(--type-weight-medium);
+}
+
+.settings-pinpoint-select:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--state-focus-ring);
+}
+
+.settings-pinpoint-select:disabled {
+  opacity: 0.68;
+  cursor: default;
+}
+
+.settings-pinpoint-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 2px;
+}
+
+.settings-pinpoint-foot p {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--type-size-caption);
+  line-height: 1.35;
+}
+
+.settings-pinpoint-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  background: var(--surface-control);
+  color: var(--ink-secondary);
+  font-size: var(--type-size-caption);
+  font-weight: var(--type-weight-semibold);
+}
+
+.settings-pinpoint-reset:hover {
+  background: var(--surface-control-hover);
+  color: var(--ink-primary);
+}
+
+@media (max-width: 760px) {
+  .settings-pinpoint-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .settings-pinpoint-select {
+    max-width: none;
+    width: 100%;
+    height: 40px;
+  }
+}
+
 .pinpoint-backdrop {
   position: fixed;
   inset: 0;
@@ -19102,6 +19226,43 @@ body.resizing-column * {
   color: var(--accent-soft-ink);
 }
 
+.pinpoint-kind-badge.is-default {
+  border-color: var(--status-warning-border);
+  background: var(--status-warning-soft);
+  color: var(--status-warning);
+}
+
+.pinpoint-default-btn {
+  display: inline-grid;
+  flex: 0 0 auto;
+  width: 34px;
+  height: 36px;
+  padding: 0;
+  place-items: center;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-md);
+  background: var(--surface-input);
+  color: var(--ink-muted);
+}
+
+.pinpoint-default-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-control-hover);
+  color: var(--ink-primary);
+}
+
+.pinpoint-default-btn.active {
+  border-color: var(--status-warning-border);
+  background: var(--status-warning-soft);
+  color: var(--status-warning);
+}
+
+.pinpoint-default-btn:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--state-focus-ring);
+}
+
 .pinpoint-picker-menu {
   position: absolute;
   bottom: calc(100% + 8px);
@@ -19300,10 +19461,15 @@ body.resizing-column * {
   }
 
   :root[data-input-mode="touch"] .pinpoint-picker-trigger,
+  :root[data-input-mode="touch"] .pinpoint-default-btn,
   :root[data-input-mode="touch"] .pinpoint-note-input,
   :root[data-input-mode="touch"] .pinpoint-secondary-btn,
   :root[data-input-mode="touch"] .pinpoint-primary-btn {
     min-height: 40px;
+  }
+
+  :root[data-input-mode="touch"] .pinpoint-default-btn {
+    width: 40px;
   }
 
   :root[data-input-mode="touch"] .pinpoint-picker-option {
@@ -19374,6 +19540,15 @@ body.resizing-column * {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 0.9fr);
     width: 100%;
+  }
+
+  .pinpoint-targets.has-default-btn {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.85fr) 42px;
+  }
+
+  .pinpoint-default-btn {
+    width: 42px;
+    height: 42px;
   }
 
   .pinpoint-picker {

@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
-import { Hand, Image, LogOut, MessageSquare, Monitor, Moon, Sun, Type } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { AtSign, Crosshair, Hand, Hash, Image, LogOut, MessageSquare, Monitor, Moon, RotateCcw, Sun, Type } from "lucide-react";
 import { setAgentReplyMode, useAgentReplyMode } from "../hooks/useAgentReplyMode";
+import { savePinpointLiveDefaults, usePinpointLiveDefaults } from "../pinpoint";
 import { supervisorStatusLines } from "../supervisor-status";
 import {
   setAdaptiveTouchMode,
@@ -8,7 +9,8 @@ import {
   useAdaptiveTouchMode,
   useTouchBridgeState,
 } from "../touch-bridge";
-import type { SupervisorStatus, WebAccessSession } from "../types";
+import type { Agent, Channel, SupervisorStatus, WebAccessSession } from "../types";
+import { AgentAvatar } from "./AgentAvatar";
 import { Modal } from "./Modal";
 import { PushNotificationsRow } from "./PushNotificationsRow";
 
@@ -22,6 +24,8 @@ type SettingsModalProps = {
   chatTextSize: ChatTextSize;
   fontPreset: FontPreset;
   showImageThumbnails: boolean;
+  channels?: Channel[];
+  agents?: Agent[];
   supervisor?: SupervisorStatus;
   webAccess?: WebAccessSession | null;
   onSignOutWebAccess?: () => Promise<void>;
@@ -66,6 +70,8 @@ export function SettingsModal({
   chatTextSize,
   fontPreset,
   showImageThumbnails,
+  channels = [],
+  agents = [],
   supervisor,
   webAccess,
   onSignOutWebAccess,
@@ -78,10 +84,52 @@ export function SettingsModal({
   const agentReplyMode = useAgentReplyMode();
   const touchBridge = useTouchBridgeState();
   const adaptiveTouchMode = useAdaptiveTouchMode();
+  const pinpointDefaults = usePinpointLiveDefaults();
   const touchStatus = touchBridgeStatusSummary(touchBridge);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [supervisorState, ...supervisorNotes] = supervisorStatusLines(supervisor);
+
+  const agentsById = useMemo(() => new Map(agents.map((agent) => [agent.id, agent])), [agents]);
+  const sortedChannels = useMemo(
+    () => channels.filter((ch) => ch.kind === "channel").sort((a, b) => a.name.localeCompare(b.name)),
+    [channels],
+  );
+  const sortedDmChannels = useMemo(
+    () => channels
+      .filter((ch) => ch.kind === "dm")
+      .map((ch) => ({
+        channel: ch,
+        agent: ch.dm_agent_id ? agentsById.get(ch.dm_agent_id) ?? null : null,
+      }))
+      .sort((a, b) => (a.agent?.display_name ?? a.channel.name).localeCompare(b.agent?.display_name ?? b.channel.name)),
+    [agentsById, channels],
+  );
+  const sortedAgents = useMemo(
+    () => [...agents].filter((agent) => Boolean(agent.handle)).sort((a, b) => a.display_name.localeCompare(b.display_name)),
+    [agents],
+  );
+  const defaultChannel = useMemo(
+    () => (pinpointDefaults.channelId ? channels.find((ch) => ch.id === pinpointDefaults.channelId) ?? null : null),
+    [channels, pinpointDefaults.channelId],
+  );
+  const defaultChannelDmAgent = defaultChannel?.kind === "dm" && defaultChannel.dm_agent_id
+    ? agentsById.get(defaultChannel.dm_agent_id) ?? null
+    : null;
+  const defaultMentionAgent = useMemo(() => {
+    const saved = pinpointDefaults.mentionHandle?.toLowerCase();
+    if (!saved) return null;
+    return sortedAgents.find((agent) => agent.handle.toLowerCase() === saved) ?? null;
+  }, [pinpointDefaults.mentionHandle, sortedAgents]);
+  const defaultChannelIsDm = defaultChannel?.kind === "dm";
+  const hasPinpointDefaults = Boolean(defaultChannel || defaultMentionAgent);
+  const avatarProjection = (agent: Agent) => ({
+    id: agent.id,
+    handle: agent.handle,
+    display_name: agent.display_name,
+    status: agent.status,
+    avatar: agent.avatar,
+  });
 
   useEffect(() => {
     if (!open) {
@@ -205,6 +253,129 @@ export function SettingsModal({
             ))}
           </div>
         </fieldset>
+        {(channels.length > 0 || agents.length > 0) && (
+          <fieldset className="settings-fieldset">
+            <legend>Pinpoint UI</legend>
+            <div className="settings-pinpoint-card">
+              <label className="settings-pinpoint-row">
+                <span className="settings-pinpoint-label">
+                  {defaultChannelDmAgent ? (
+                    <AgentAvatar
+                      agent={avatarProjection(defaultChannelDmAgent)}
+                      size="sm"
+                      showStatus={false}
+                      className="settings-pinpoint-avatar"
+                    />
+                  ) : defaultChannel ? (
+                    <span className="settings-pinpoint-icon" aria-hidden="true">
+                      <Hash size={14} />
+                    </span>
+                  ) : (
+                    <span className="settings-pinpoint-icon" aria-hidden="true">
+                      <Crosshair size={14} />
+                    </span>
+                  )}
+                  <strong>Default destination</strong>
+                </span>
+                <select
+                  className="settings-pinpoint-select"
+                  aria-label="Pinpoint default destination"
+                  value={defaultChannel?.id ?? ""}
+                  onChange={(event) => {
+                    const nextChannelId = event.target.value || null;
+                    const nextChannel = nextChannelId ? channels.find((ch) => ch.id === nextChannelId) ?? null : null;
+                    savePinpointLiveDefaults({
+                      channelId: nextChannelId,
+                      mentionHandle: nextChannel?.kind === "dm" ? null : (defaultMentionAgent?.handle ?? null),
+                    });
+                  }}
+                >
+                  <option value="">Follow current channel</option>
+                  {sortedChannels.length > 0 && (
+                    <optgroup label="Channels">
+                      {sortedChannels.map((ch) => (
+                        <option key={ch.id} value={ch.id}>
+                          #{ch.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {sortedDmChannels.length > 0 && (
+                    <optgroup label="Direct messages">
+                      {sortedDmChannels.map(({ channel, agent }) => (
+                        <option key={channel.id} value={channel.id}>
+                          {agent ? `DM · ${agent.display_name} (@${agent.handle})` : "Direct message"}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+              </label>
+
+              <label className="settings-pinpoint-row">
+                <span className="settings-pinpoint-label">
+                  {defaultChannelIsDm && defaultChannelDmAgent ? (
+                    <AgentAvatar
+                      agent={avatarProjection(defaultChannelDmAgent)}
+                      size="sm"
+                      showStatus={false}
+                      className="settings-pinpoint-avatar"
+                    />
+                  ) : defaultMentionAgent ? (
+                    <AgentAvatar
+                      agent={avatarProjection(defaultMentionAgent)}
+                      size="sm"
+                      showStatus={false}
+                      className="settings-pinpoint-avatar"
+                    />
+                  ) : (
+                    <span className="settings-pinpoint-icon" aria-hidden="true">
+                      <AtSign size={14} />
+                    </span>
+                  )}
+                  <strong>Default @agent</strong>
+                </span>
+                <select
+                  className="settings-pinpoint-select"
+                  aria-label="Pinpoint default agent"
+                  disabled={defaultChannelIsDm}
+                  value={defaultChannelIsDm ? "" : (defaultMentionAgent?.handle ?? "")}
+                  onChange={(event) => {
+                    savePinpointLiveDefaults({
+                      channelId: defaultChannel?.id ?? null,
+                      mentionHandle: event.target.value || null,
+                    });
+                  }}
+                >
+                  <option value="">
+                    {defaultChannelIsDm
+                      ? (defaultChannelDmAgent ? `Direct · @${defaultChannelDmAgent.handle}` : "Direct DM")
+                      : "No default @agent"}
+                  </option>
+                  {!defaultChannelIsDm && sortedAgents.map((agent) => (
+                    <option key={agent.id} value={agent.handle}>
+                      {agent.display_name} (@{agent.handle})
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <div className="settings-pinpoint-foot">
+                <p>Applies to live UI captures (⌘⇧P). Image annotations always reply in the current thread.</p>
+                {hasPinpointDefaults && (
+                  <button
+                    type="button"
+                    className="settings-pinpoint-reset"
+                    onClick={() => savePinpointLiveDefaults({ channelId: null, mentionHandle: null })}
+                  >
+                    <RotateCcw size={13} />
+                    <span>Reset</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </fieldset>
+        )}
         <PushNotificationsRow />
         <div className="settings-section-head">
           <h4>Status</h4>

@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  PINPOINT_LIVE_DEFAULTS_STORAGE_KEY,
   annotationBadgeAnchor,
   annotationBounds,
   annotationInspectPoint,
   computeSnapshotCompositeRect,
   formatPinpointMessage,
   isCursorWarpJump,
+  loadPinpointLiveDefaults,
   pinpointNumberBadge,
+  resolveInitialPinpointTarget,
+  savePinpointLiveDefaults,
   simplifyStrokePoints,
   type PinpointAnnotation,
   type PinpointContextSnapshot,
@@ -230,4 +234,73 @@ test("isImeComposing catches WebKit Pinyin Enter confirmation (keyCode 229) and 
   assert.equal(isImeComposing({ key: "Enter", keyCode: 13, nativeEvent: { isComposing: true } }), true);
   assert.equal(isImeComposing({ key: "Process", keyCode: 229, nativeEvent: { isComposing: false } }), true);
   assert.equal(isImeComposing({ key: "Enter", keyCode: 13, nativeEvent: { isComposing: false } }), false);
+});
+
+test("Pinpoint live defaults normalize, persist, clear, and survive malformed storage", () => {
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => { store.set(key, value); },
+    removeItem: (key: string) => { store.delete(key); },
+  };
+
+  assert.deepEqual(loadPinpointLiveDefaults(storage), { channelId: null, mentionHandle: null });
+
+  const saved = savePinpointLiveDefaults({ channelId: " ch-dev ", mentionHandle: "@Pedro " }, storage);
+  assert.deepEqual(saved, { channelId: "ch-dev", mentionHandle: "Pedro" });
+  assert.deepEqual(loadPinpointLiveDefaults(storage), { channelId: "ch-dev", mentionHandle: "Pedro" });
+
+  // Clearing both values removes the storage key completely.
+  savePinpointLiveDefaults({ channelId: null, mentionHandle: "" }, storage);
+  assert.equal(store.has(PINPOINT_LIVE_DEFAULTS_STORAGE_KEY), false);
+  assert.deepEqual(loadPinpointLiveDefaults(storage), { channelId: null, mentionHandle: null });
+
+  // Corrupted JSON falls back cleanly.
+  store.set(PINPOINT_LIVE_DEFAULTS_STORAGE_KEY, "{not-valid-json");
+  assert.deepEqual(loadPinpointLiveDefaults(storage), { channelId: null, mentionHandle: null });
+});
+
+test("resolveInitialPinpointTarget applies saved defaults to live-ui only and falls back safely", () => {
+  const channels = [{ id: "ch-vllm" }, { id: "ch-lantor" }];
+  const agents = [{ handle: "Pedro" }, { handle: "arch" }];
+  const saved = { channelId: "ch-lantor", mentionHandle: "pedro" };
+
+  // Live UI from #vllm-dev thread applies saved #lantor-dev + @Pedro (canonical casing).
+  assert.deepEqual(
+    resolveInitialPinpointTarget({
+      mode: "live-ui",
+      activeChannel: { id: "ch-vllm" },
+      activeThreadRootId: "thread-1",
+      channels,
+      agents,
+      defaults: saved,
+    }),
+    { destinationKey: "channel:ch-lantor", mentionHandle: "Pedro" },
+  );
+
+  // Image Lightbox ignores Live UI defaults and stays anchored to the current thread.
+  assert.deepEqual(
+    resolveInitialPinpointTarget({
+      mode: "image",
+      activeChannel: { id: "ch-vllm" },
+      activeThreadRootId: "thread-1",
+      channels,
+      agents,
+      defaults: saved,
+    }),
+    { destinationKey: "thread:ch-vllm:thread-1", mentionHandle: "" },
+  );
+
+  // Deleted default channel / agent falls back cleanly to active surface + no mention.
+  assert.deepEqual(
+    resolveInitialPinpointTarget({
+      mode: "live-ui",
+      activeChannel: { id: "ch-vllm" },
+      activeThreadRootId: null,
+      channels,
+      agents,
+      defaults: { channelId: "ch-deleted", mentionHandle: "deleted" },
+    }),
+    { destinationKey: "channel:ch-vllm", mentionHandle: "" },
+  );
 });

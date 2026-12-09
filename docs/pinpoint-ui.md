@@ -28,7 +28,8 @@ Pinpoint UI lets the owner circle, arrow, box, or pin any part of the live Lanto
   - Rounded viewport bounding box (`x,y W×H`) and truncation diagnostics (`overflow-x`, `overflow-y`)
 - `formatPinpointMessage()` produces a compact markdown payload pairing the owner's `@Agent` mention + note with viewport/theme/input-mode metadata and numbered `① ② ③` DOM entries.
 
-### 4. Destination Routing (`Send` vs `To draft`)
+### 4. Destination Routing & Live UI Defaults (`Send` vs `To draft`)
 - Destination selector defaults to the current thread (when open) or current channel, with `#lantor-dev` surfaced near the top for self-bootstrapping UI feedback from any other channel.
+- In Live UI mode (`⌘⇧P`), clicking the **star** button beside the destination and `@agent` pickers (or configuring **Settings → Pinpoint UI**) saves a persistent per-device default channel/DM and `@agent` in `localStorage` (`lantor:pinpoint-live-defaults:v1`). Saved defaults apply only to Live UI captures; Image Lightbox annotations always default to the current thread or channel where the image lives.
 - **Send** (`⌘↵` or `Enter` in the note field) uploads the composited PNG directly via `sendMessage()` with optimistic UI settlement.
 - **To draft** attaches the composited PNG and formatted note to the destination composer draft without sending.
