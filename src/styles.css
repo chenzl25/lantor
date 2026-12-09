@@ -15587,20 +15587,69 @@ body.resizing-column * {
   background: var(--accent-soft-hover);
 }
 
-/* One bordered list with hairline dividers, as on GitHub. */
+/* One bordered structured table with hairline dividers and responsive container columns. */
 .github-inbox-list {
-  overflow: hidden;
+  --github-inbox-updated-col: 96px;
+  --github-inbox-cols: 26px minmax(0, 1fr) 172px 168px 168px var(--github-inbox-updated-col);
+  container-type: inline-size;
+  container-name: github-inbox-table;
+  overflow: clip;
   border: 1px solid var(--line);
   border-radius: 14px;
   background: color-mix(in srgb, var(--bg-recessed) 45%, var(--bg-panel));
 }
 
+.github-inbox-table-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: grid;
+  grid-template-areas: "type main author review activity updated";
+  grid-template-columns: var(--github-inbox-cols);
+  align-items: center;
+  column-gap: 12px;
+  padding: 7px 14px 7px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-recessed);
+  color: var(--ink-muted);
+  font-size: var(--type-size-caption);
+  font-weight: var(--type-weight-semibold);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  user-select: none;
+}
+
+.github-inbox-th-type {
+  grid-area: type;
+}
+
+.github-inbox-th-main {
+  grid-area: main;
+}
+
+.github-inbox-th-author {
+  grid-area: author;
+}
+
+.github-inbox-th-review {
+  grid-area: review;
+}
+
+.github-inbox-th-activity {
+  grid-area: activity;
+}
+
+.github-inbox-th-updated {
+  grid-area: updated;
+  text-align: right;
+}
+
 .github-inbox-row {
   display: grid;
-  grid-template-areas: "type main reason end";
-  grid-template-columns: 30px minmax(0, 1fr) max-content 88px;
-  align-items: center;
-  column-gap: 14px;
+  grid-template-areas: "type main author review activity updated";
+  grid-template-columns: var(--github-inbox-cols);
+  align-items: start;
+  column-gap: 12px;
   padding: 10px 14px 10px 12px;
   color: inherit;
   cursor: pointer;
@@ -15685,14 +15734,24 @@ body.resizing-column * {
   min-width: 0;
 }
 
-.github-inbox-row-meta {
+.github-inbox-row-sub {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 12px;
+  margin-top: 4px;
+  min-width: 0;
+}
+
+.github-inbox-row-meta {
+  display: inline-flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
+  max-width: 100%;
   color: var(--ink-muted);
   font-size: var(--type-size-meta);
-  line-height: 20px;
+  line-height: 18px;
 }
 
 .github-inbox-row-meta .github-reference,
@@ -15724,12 +15783,12 @@ body.resizing-column * {
 
 .github-inbox-row h3 {
   display: -webkit-box;
-  margin: 1px 0 0;
+  margin: 0;
   overflow: hidden;
   color: var(--ink-secondary);
   font-size: var(--type-size-body);
   font-weight: var(--type-weight-regular);
-  line-height: 21px;
+  line-height: 20px;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
@@ -15739,19 +15798,126 @@ body.resizing-column * {
   font-weight: var(--type-weight-semibold);
 }
 
-.github-inbox-row-reason {
-  grid-area: reason;
-  color: var(--ink-secondary);
+.github-inbox-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+
+.github-inbox-cell-author {
+  grid-area: author;
+}
+
+.github-inbox-cell-review {
+  grid-area: review;
+}
+
+.github-inbox-cell-activity {
+  grid-area: activity;
+  gap: 3px;
+}
+
+.github-inbox-cell-updated {
+  grid-area: updated;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.github-inbox-cell-empty {
+  color: var(--ink-muted);
   font-size: var(--type-size-meta);
+  line-height: 20px;
+  opacity: 0.45;
+  user-select: none;
+}
+
+.github-inbox-cell-skeleton {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 20px;
+  max-width: 100%;
+}
+
+.github-inbox-author.github-inbox-author-stacked {
+  display: flex;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+
+.github-inbox-author-primary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  min-height: 20px;
+}
+
+.github-inbox-author-secondary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+}
+
+.github-inbox-author-stacked .github-inbox-author-login {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.github-inbox-author-stacked .github-inbox-author-org {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.github-inbox-author-stacked .github-inbox-pr-count {
+  flex: 0 0 auto;
+}
+
+.github-inbox-cell-activity .github-inbox-activity,
+.github-inbox-cell-activity .github-inbox-activity-event {
+  max-width: 100%;
+  overflow: hidden;
+  line-height: 20px;
+}
+
+.github-inbox-cell-activity .github-inbox-activity-event {
+  display: block;
+  text-overflow: ellipsis;
+  line-height: 17px;
+}
+
+.github-inbox-activity-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.github-inbox-row-reason {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: var(--type-size-caption);
+  line-height: 17px;
+  text-align: right;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 /* The time, and in its place under the pointer the row's action, as on GitHub. */
 .github-inbox-row-end {
   display: grid;
-  grid-area: end;
   align-items: center;
   justify-items: end;
+  min-height: 20px;
 }
 
 .github-inbox-row-end > * {
@@ -15759,8 +15925,10 @@ body.resizing-column * {
 }
 
 .github-inbox-row-end time {
-  color: var(--ink-muted);
+  color: var(--ink-secondary);
   font-size: var(--type-size-meta);
+  font-weight: var(--type-weight-medium);
+  line-height: 20px;
   white-space: nowrap;
 }
 
@@ -16003,11 +16171,11 @@ body.resizing-column * {
 .github-inbox-links {
   position: relative;
   z-index: 1;
-  display: flex;
+  display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 14px;
-  margin-top: 6px;
+  gap: 4px 12px;
+  margin-top: 0;
 }
 
 .github-inbox-thread,
@@ -16046,12 +16214,14 @@ body.resizing-column * {
 /* Done, the row's one action. Opening a thread already marks it read. */
 .github-inbox-done {
   display: grid;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
+  margin-block: -4px;
+  margin-right: -4px;
   place-items: center;
   padding: 0;
   border: 0;
-  border-radius: 9px;
+  border-radius: 8px;
   background: transparent;
   color: var(--ink-secondary);
   box-shadow: none;
@@ -16079,13 +16249,96 @@ body.resizing-column * {
   }
 }
 
-/* Touch screens always show Done; the reason and time move to the meta line. */
-@media (hover: none), (pointer: coarse) {
+/* Standard desktop width (e.g. 1280px window): tighten fixed columns slightly so all
+   five table columns stay aligned while leaving comfortable width for the thread title. */
+@container github-inbox-table (max-width: 1039px) {
+  .github-inbox-table-head,
   .github-inbox-row {
-    grid-template-areas: "type main end";
-    grid-template-columns: 30px minmax(0, 1fr) auto;
+    grid-template-columns: 24px minmax(0, 1fr) 156px 164px 146px var(--github-inbox-updated-col);
+    column-gap: 10px;
+    padding-left: 10px;
+    padding-right: 12px;
+  }
+}
+
+/* Medium container (e.g., narrow window or split thread): keep 4 aligned table columns
+   and tuck Activity cleanly beneath the thread column so nothing overflows or disappears. */
+@container github-inbox-table (max-width: 859px) {
+  .github-inbox-table-head {
+    grid-template-areas: "type main author review updated";
+    grid-template-columns: 24px minmax(0, 1fr) 152px 164px var(--github-inbox-updated-col);
   }
 
+  .github-inbox-th-activity {
+    display: none;
+  }
+
+  .github-inbox-row {
+    grid-template-areas:
+      "type main author review updated"
+      ". activity activity activity updated";
+    grid-template-columns: 24px minmax(0, 1fr) 152px 164px var(--github-inbox-updated-col);
+    row-gap: 4px;
+  }
+
+  .github-inbox-cell-activity {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+  }
+
+  .github-inbox-cell-activity:has(> .github-inbox-cell-empty:only-child) {
+    display: none;
+  }
+}
+
+/* Compact container (mobile / narrow desktop pane): hide column headers and stack cleanly. */
+@container github-inbox-table (max-width: 719px) {
+  .github-inbox-table-head {
+    display: none;
+  }
+
+  .github-inbox-row {
+    grid-template-areas:
+      "type main updated"
+      ". author updated"
+      ". review review"
+      ". activity activity";
+    grid-template-columns: 26px minmax(0, 1fr) auto;
+    row-gap: 5px;
+  }
+
+  .github-inbox-author.github-inbox-author-stacked {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+  }
+
+  .github-inbox-author-primary {
+    width: auto;
+  }
+
+  .github-inbox-author-secondary {
+    display: contents;
+  }
+
+  .github-inbox-cell-review,
+  .github-inbox-cell-activity {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+  }
+
+  .github-inbox-cell:has(> .github-inbox-cell-empty:only-child) {
+    display: none;
+  }
+}
+
+/* Touch screens always show Done; the reason and time move to the meta line. */
+@media (hover: none), (pointer: coarse) {
   .github-inbox-row-reason,
   .github-inbox-row-end time {
     display: none;
@@ -16266,6 +16519,7 @@ body.resizing-column * {
   .github-inbox-done {
     width: 44px;
     height: 44px;
+    margin: 0;
   }
 
   /* A missed tap lands on the row, which opens GitHub and marks the thread
@@ -18590,14 +18844,14 @@ body.resizing-column * {
    viewport and the user has not forced "Always compact". Moving the mouse or
    dragging the window onto a non-touch external monitor snaps back instantly. */
 @media (min-width: 761px) {
-  :root[data-input-mode="touch"] .github-inbox-row {
-    grid-template-columns: 30px minmax(0, 1fr) max-content max-content;
+  :root[data-input-mode="touch"] .github-inbox-list {
+    --github-inbox-updated-col: 120px;
   }
 
   :root[data-input-mode="touch"] .github-inbox-row-end {
     display: inline-flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
   }
 
   :root[data-input-mode="touch"] .github-inbox-row-end > * {
@@ -18608,6 +18862,7 @@ body.resizing-column * {
     opacity: 0.76;
     width: 36px;
     height: 36px;
+    margin: 0;
   }
 
   :root[data-input-mode="touch"] .github-inbox-row:hover .github-inbox-row-end time,

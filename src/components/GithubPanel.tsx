@@ -82,7 +82,7 @@ import type {
   GithubReviewTaskResult,
   GithubReviewComparisons,
 } from "../types";
-import { GithubInboxRow } from "./GithubInboxRow";
+import { GithubInboxRow, GithubInboxTableHeader } from "./GithubInboxRow";
 import { GithubIssueDrawer } from "./GithubIssueDrawer";
 import { GithubItemDetailStrip } from "./GithubItemDetailStrip";
 import { GithubReviewDialog } from "./GithubReviewDialog";
@@ -1102,6 +1102,7 @@ export function GithubPanel({
                 </div>
               ) : (
                 <div className="github-notification-list github-inbox-list">
+                  <GithubInboxTableHeader />
                   {filteredNotifications.map((item) => {
                     const reviewable = item.subject_type === "PullRequest" && item.number !== null
                       && !item.thread_root_id && agents.length > 0;

@@ -337,6 +337,48 @@ async function run(engine, name, contextOptions) {
     await row105.locator(".github-inbox-author-org", { hasText: "cloud-labs.io" }).waitFor();
     await row105.locator(".github-inbox-pr-count.first-time", { hasText: "1st PR" }).waitFor();
     await row105.locator(".github-inbox-review-badge.changes", { hasText: "Changes requested" }).waitFor();
+    // Desktop renders aligned table columns under a sticky header; phones hide
+    // the header and stack cleanly without horizontal overflow.
+    const tableMetrics = await panel.evaluate(node => {
+      const list = node.querySelector(".github-inbox-list");
+      const head = node.querySelector(".github-inbox-table-head");
+      const listBox = list.getBoundingClientRect();
+      const headVisible = getComputedStyle(head).display !== "none";
+      const rows = [...node.querySelectorAll(".github-inbox-row")];
+      const cols = ["author", "review", "activity", "updated"].map(col => {
+        const thBox = head.querySelector(`.github-inbox-th-${col}`).getBoundingClientRect();
+        const boxes = rows.map(row => row.querySelector(`.github-inbox-cell-${col}`).getBoundingClientRect());
+        return {
+          col,
+          thLeft: thBox.left,
+          maxDeltaFromHeader: Math.max(...boxes.map(box => Math.abs(box.left - thBox.left))),
+          maxRightOverflow: Math.max(...boxes.map(box => box.right - listBox.right)),
+        };
+      });
+      const badgeOverflow = Math.max(
+        0,
+        ...[...node.querySelectorAll(".github-inbox-review-badge")].map(
+          badge => badge.getBoundingClientRect().right - badge.parentElement.getBoundingClientRect().right,
+        ),
+      );
+      return {
+        headVisible,
+        cols,
+        badgeOverflow,
+        pageOverflowX: document.documentElement.scrollWidth - window.innerWidth,
+      };
+    });
+    if (mobile) {
+      assert.equal(tableMetrics.headVisible, false, `${name}: mobile hides table column header`);
+      assert.ok(tableMetrics.pageOverflowX <= 0, `${name}: mobile has no horizontal overflow (${tableMetrics.pageOverflowX})`);
+    } else {
+      assert.equal(tableMetrics.headVisible, true, `${name}: desktop shows table column header`);
+      for (const col of tableMetrics.cols) {
+        assert.ok(col.maxDeltaFromHeader <= 1, `${name}: ${col.col} cells align with header (${col.maxDeltaFromHeader}px)`);
+        assert.ok(col.maxRightOverflow <= 1, `${name}: ${col.col} stays inside table (${col.maxRightOverflow}px)`);
+      }
+      assert.ok(tableMetrics.badgeOverflow <= 1, `${name}: review badges fit inside column (${tableMetrics.badgeOverflow}px)`);
+    }
     // One repository: the rail lists them beside the list; phones use a menu.
     const repositories = panel.getByRole("group", { name: "Repositories" });
     if (mobile) await panel.getByRole("combobox", { name: "Repository" }).selectOption("org/docs");
