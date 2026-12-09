@@ -569,9 +569,20 @@ async function runLinked(engine, name, contextOptions) {
     );
     await page.getByRole("button", { name: "Clear search" }).click();
     assert.equal(await list.locator(".github-inbox-row").count(), 4, `${name}: clearing Notifications search restores list`);
+    // Channel Notifications tab shares the modal's type filter pills.
+    await page.getByRole("group", { name: "Filter notifications by type" }).getByRole("button", { name: "Issues" }).click();
+    assert.deepEqual(
+      await list.locator(".github-inbox-row").evaluateAll(nodes => nodes.map(node => node.dataset.threadId)),
+      ["106"],
+      `${name}: channel Notifications Issues type filter`,
+    );
+    await page.getByRole("group", { name: "Filter notifications by type" }).getByRole("button", { name: "All" }).click();
+    assert.equal(await list.locator(".github-inbox-row").count(), 4, `${name}: All restores channel notifications`);
 
-    // A pull request card shows its unread notification and rich details; opening it reads it on GitHub.
+    // Pull requests tab uses the same unified table, qualifier search, and rich details; opening reads it on GitHub.
     await page.getByRole("tab", { name: /^Pull requests/ }).click();
+    const resourceTabsBox = await page.locator(".github-resource-tabs").boundingBox();
+    assert.ok(resourceTabsBox && resourceTabsBox.height >= 36, `${name}: resource tabs keep full height (${resourceTabsBox?.height}px)`);
     const card = page.locator(".github-pull-card", { hasText: "Assigned pull request" });
     await card.locator("mark.notification", { hasText: "assigned" }).waitFor();
     await card.locator(".github-inbox-author", { hasText: "@frank" }).waitFor();
@@ -579,27 +590,53 @@ async function runLinked(engine, name, contextOptions) {
     await card.locator(".github-inbox-pr-count.first-time", { hasText: "1st PR" }).waitFor();
     await card.locator(".github-inbox-diff-add", { hasText: "+1,136" }).waitFor();
     await card.locator(".github-inbox-diff-del", { hasText: "-96" }).waitFor();
-    await card.locator(".github-inbox-diff-files", { hasText: "14f" }).waitFor();
+    await card.locator(".github-inbox-diff-files", { hasText: "14 files" }).waitFor();
     await card.locator(".github-inbox-review-badge.changes", { hasText: "Changes requested" }).waitFor();
-    // PR search also matches by the author's organization.
+    if (!mobile) {
+      const pullTable = await page.locator(".github-pull-list").evaluate(listNode => {
+        const head = listNode.querySelector(".github-inbox-table-head");
+        const rows = [...listNode.querySelectorAll(".github-inbox-row")];
+        const cols = ["diff", "author", "review", "updated"].map(col => {
+          const thBox = head.querySelector(`.github-inbox-th-${col}`).getBoundingClientRect();
+          const boxes = rows.map(row => row.querySelector(`.github-inbox-cell-${col}`).getBoundingClientRect());
+          return { col, maxDelta: Math.max(...boxes.map(box => Math.abs(box.left - thBox.left))) };
+        });
+        return { headVisible: getComputedStyle(head).display !== "none", cols };
+      });
+      assert.equal(pullTable.headVisible, true, `${name}: PR tab shows unified table header`);
+      assert.ok(pullTable.cols.every(col => col.maxDelta <= 1), `${name}: PR table columns align ${JSON.stringify(pullTable.cols)}`);
+    }
+    // PR search matches by org, qualifiers (review:changes, checks:pass), and highlights matching text.
     const prSearch = page.getByLabel("Search GitHub pull requests");
-    await prSearch.fill("cloud-labs");
-    assert.equal(await page.locator(".github-pull-card").count(), 1, `${name}: search filters PRs by author org`);
+    await prSearch.fill("assigned review:changes checks:pass org:cloud-labs");
+    assert.equal(await page.locator(".github-pull-card").count(), 1, `${name}: PR qualifier + org search`);
+    assert.equal(await card.locator("mark.github-inbox-match").count(), 1, `${name}: PR search highlights title`);
     await prSearch.fill("");
-    assert.equal(await page.locator(".github-pull-card").count(), 2, `${name}: clearing org search restores PR list`);
+    assert.equal(await page.locator(".github-pull-card").count(), 2, `${name}: clearing PR search restores PR list`);
     assert.equal(await page.locator(".github-pull-card.unread").count(), 1, `${name}: only #105 is unread`);
+    if (!mobile) {
+      await page.keyboard.press("/");
+      assert.equal(await prSearch.evaluate(el => document.activeElement === el), true, `${name}: / focuses PR search`);
+      await page.keyboard.press("ArrowDown");
+      await page.locator(".github-pull-list .github-inbox-row.selected").waitFor();
+    }
     await card.locator(".github-pull-title").click();
     await page.locator(".github-pull-card.unread").waitFor({ state: "detached" });
     assert.deepEqual(calls("/api/mark_github_inbox_read"), [{ threadId: "105" }], name);
     assert.deepEqual(await page.evaluate(() => window.__opened), ["https://github.com/org/repo/pull/105"], name);
     await githubTab.locator(".tab-unread-badge", { hasText: "2" }).waitFor();
 
-    // An issue card in the Issues tab also shows its shared rich details.
+    // Issues tab renders with the unified issues table layout (Labels | Author | Activity | Updated).
     await page.getByRole("tab", { name: /^Issues/ }).click();
     const issueCard = page.locator(".github-issue-card", { hasText: "Spill files leak" });
     await issueCard.locator(".github-inbox-author", { hasText: "@grace" }).waitFor();
     await issueCard.locator(".github-inbox-reaction", { hasText: "👍" }).filter({ hasText: "2" }).waitFor();
     await issueCard.locator(".github-inbox-activity", { hasText: "@alice" }).waitFor();
+    if (!mobile) {
+      const issueHeadVisible = await page.locator('.github-issue-list[data-layout="issues"] .github-inbox-table-head')
+        .evaluate(node => getComputedStyle(node).display !== "none");
+      assert.equal(issueHeadVisible, true, `${name}: Issues tab shows unified table header`);
+    }
 
     // Mark all read reads the rest of the repository's threads.
     await notificationsTab.click();

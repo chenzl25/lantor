@@ -1,13 +1,14 @@
 import {
   Bell,
   Bot,
-  Check,
   CircleDot,
   GitCommitHorizontal,
   GitPullRequest,
   Hash,
+  LoaderCircle,
   MessageSquare,
   MessagesSquare,
+  RefreshCw,
   ShieldAlert,
   Tag,
 } from "lucide-react";
@@ -16,7 +17,7 @@ import { useRef } from "react";
 import { githubInboxItemState, githubInboxReasonLabel } from "../github-inbox";
 import { githubDiffStats, githubReviewBadge, useGithubInboxDetailState } from "../github-inbox-details";
 import { type GithubReferenceIndex, githubReferenceStatus } from "../github-references";
-import type { GithubInboxItem } from "../types";
+import type { GithubInboxItem, GithubPullRequest } from "../types";
 import { formatRelativeTime, formatTime } from "../ui-utils";
 import {
   GithubActivityMeta,
@@ -25,26 +26,15 @@ import {
   GithubReviewMeta,
 } from "./GithubItemDetailStrip";
 import { GithubReferenceLink, GithubStatusIcon, useGithubReferenceItem } from "./GithubReferenceLink";
+import {
+  GithubPullChecksChip,
+  GithubResourceRow,
+  GithubTableHeader,
+  pullStaleReviewLabel,
+} from "./GithubResourceTable";
 
-function escapeRegExp(value: string) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function HighlightedTitle({ text, terms }: { text: string; terms?: readonly string[] }) {
-  if (!terms || terms.length === 0) return <span>{text}</span>;
-  const cleaned = terms.filter((term) => term.length > 0).sort((a, b) => b.length - a.length);
-  if (cleaned.length === 0) return <span>{text}</span>;
-  const pattern = new RegExp(`(${cleaned.map(escapeRegExp).join("|")})`, "ig");
-  const lowerSet = new Set(cleaned.map((term) => term.toLocaleLowerCase()));
-  return (
-    <span>
-      {text.split(pattern).map((part, index) =>
-        lowerSet.has(part.toLocaleLowerCase())
-          ? <mark className="github-inbox-match" key={`${index}-${part}`}>{part}</mark>
-          : part,
-      )}
-    </span>
-  );
+function statusLabel(value: string | null) {
+  return value ? value.replace(/_/g, " ") : "";
 }
 
 function SubjectIcon({ type }: { type: string }) {
@@ -68,6 +58,10 @@ type GithubInboxRowProps = {
   highlightTerms?: readonly string[];
   /** The bound channel's name, shown as a link to its GitHub tab. */
   channelName?: string | null;
+  /** Optional channel PR metadata to enrich PR notifications with CI/task/stale signals. */
+  pullContext?: GithubPullRequest | null;
+  rereviewing?: boolean;
+  rereviewBusy?: boolean;
   /** Opens the thread's GitHub page and marks it read. */
   onOpen: (item: GithubInboxItem) => void;
   onDone: (item: GithubInboxItem) => void;
@@ -75,21 +69,12 @@ type GithubInboxRowProps = {
   onOpenChannel?: (item: GithubInboxItem) => void;
   /** Hands the pull request to an agent; absent when it cannot be reviewed here. */
   onReview?: (item: GithubInboxItem, authorLogin?: string | null, authorOrg?: string | null) => void;
+  onRereview?: (pullRequest: GithubPullRequest) => void;
 };
 
 /** Column header bar aligned with `GithubInboxRow` on desktop table widths. */
 export function GithubInboxTableHeader() {
-  return (
-    <div className="github-inbox-table-head" aria-hidden="true">
-      <span className="github-inbox-th-type" />
-      <span className="github-inbox-th-main">Thread</span>
-      <span className="github-inbox-th-diff">Diff</span>
-      <span className="github-inbox-th-author">Author</span>
-      <span className="github-inbox-th-review">Review</span>
-      <span className="github-inbox-th-activity">Activity</span>
-      <span className="github-inbox-th-updated">Updated</span>
-    </div>
-  );
+  return <GithubTableHeader layout="default" />;
 }
 
 /** One GitHub notification thread, in the GitHub inbox and in a channel's GitHub tab. */
@@ -100,11 +85,15 @@ export function GithubInboxRow({
   selected = false,
   highlightTerms,
   channelName,
+  pullContext = null,
+  rereviewing = false,
+  rereviewBusy = false,
   onOpen,
   onDone,
   onOpenThread,
   onOpenChannel,
   onReview,
+  onRereview,
 }: GithubInboxRowProps) {
   const rowRef = useRef<HTMLElement | null>(null);
   const link = item.number !== null && (item.subject_type === "PullRequest" || item.subject_type === "Issue")
@@ -119,6 +108,7 @@ export function GithubInboxRow({
   const canReview = Boolean(onReview && resolvedState !== "merged" && resolvedState !== "closed");
   const threadRootId = item.thread_root_id;
   const showChannel = Boolean(channelName && onOpenChannel);
+  const showRereview = Boolean(pullContext?.review_is_stale && threadRootId && onRereview);
   const reason = githubInboxReasonLabel(item.reason);
   const hasDiffStats = Boolean(detail && githubDiffStats(detail));
   const hasReviewOrReactions = Boolean(detail && (githubReviewBadge(detail) || detail.reactions.length > 0));
@@ -127,111 +117,136 @@ export function GithubInboxRow({
       {formatRelativeTime(item.updated_at)}
     </time>
   );
-  return (
-    <article
-      ref={rowRef}
-      className={[
-        "github-inbox-row",
-        item.unread ? "unread" : "",
-        highlighted ? "highlighted" : "",
-        selected ? "selected" : "",
-      ].filter(Boolean).join(" ")}
-      data-thread-id={item.thread_id}
-      data-state={resolvedState ?? undefined}
-      onClick={() => onOpen(item)}
-    >
-      <span className="github-inbox-type" data-status={status ?? undefined} aria-hidden="true">
-        {item.unread && <span className="github-inbox-unread-dot" />}
-        {iconKind && status
-          ? <GithubStatusIcon kind={iconKind} status={status} size={16} className="github-inbox-type-icon" />
-          : <SubjectIcon type={item.subject_type} />}
-      </span>
-      <div
-        className="github-inbox-row-main"
-        role="button"
-        tabIndex={0}
-        aria-label={`${item.unread ? "Unread: " : ""}Open ${item.title} on GitHub`}
-        onKeyDown={(event) => {
-          if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
-          event.preventDefault();
-          onOpen(item);
-        }}
-      >
-        <h3>
-          <HighlightedTitle text={item.title} terms={highlightTerms} />
-        </h3>
-        <div className="github-inbox-row-sub">
-          <div className="github-inbox-row-meta">
-            {link ? (
-              <GithubReferenceLink
-                href={item.url}
-                link={link}
-                references={references}
-                compactLabel
-                hideStatusIcon
-                onClick={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  onOpen(item);
-                }}
-              />
-            ) : (
-              <span className="github-inbox-row-repository">{item.repository}</span>
-            )}
-            {/* Phones have no reason and time columns; they follow the reference. */}
-            <span className="github-inbox-row-inline">
-              <em>{reason}</em>
-              {updated}
-            </span>
-          </div>
-          {(threadRootId || showChannel || canReview) && (
-            <div className="github-inbox-links">
-              {showChannel && (
-                <button
-                  type="button"
-                  className="github-inbox-channel"
-                  title={`Open the GitHub tab of #${channelName}`}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onOpenChannel!(item);
-                  }}
-                >
-                  <Hash size={12} aria-hidden="true" />
-                  {channelName}
-                </button>
-              )}
-              {threadRootId ? (
-                <button
-                  type="button"
-                  className="github-inbox-thread"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onOpenThread(item, threadRootId);
-                  }}
-                >
-                  <MessageSquare size={13} />
-                  Open Lantor thread
-                </button>
-              ) : canReview ? (
-                <button
-                  type="button"
-                  className="github-inbox-review"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onReview!(item, detail?.author_login ?? null, detail?.author_org || null);
-                  }}
-                >
-                  <Bot size={13} />
-                  Review with agent
-                </button>
-              ) : null}
-            </div>
-          )}
-        </div>
-      </div>
 
-      <div className="github-inbox-cell github-inbox-cell-diff" aria-label="Diff stats">
-        {detail ? (
+  return (
+    <GithubResourceRow
+      layout="default"
+      rowRef={rowRef}
+      dataThreadId={item.thread_id}
+      dataState={resolvedState ?? undefined}
+      unread={item.unread}
+      highlighted={highlighted}
+      selected={selected}
+      typeStatus={status ?? undefined}
+      typeIcon={
+        iconKind && status
+          ? <GithubStatusIcon kind={iconKind} status={status} size={16} className="github-inbox-type-icon" />
+          : <SubjectIcon type={item.subject_type} />
+      }
+      title={item.title}
+      titleHighlightTerms={highlightTerms}
+      openAriaLabel={`${item.unread ? "Unread: " : ""}Open ${item.title} on GitHub`}
+      onOpen={() => onOpen(item)}
+      sublineMeta={
+        <>
+          {link ? (
+            <GithubReferenceLink
+              href={item.url}
+              link={link}
+              references={references}
+              compactLabel
+              hideStatusIcon
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                onOpen(item);
+              }}
+            />
+          ) : (
+            <span className="github-inbox-row-repository">{item.repository}</span>
+          )}
+          {pullContext && <GithubPullChecksChip pullRequest={pullContext} />}
+          {pullContext?.linked_task_number && (
+            <mark
+              className="github-row-pill linked"
+              title={pullContext.linked_assignee_name ?? undefined}
+            >
+              Task #{pullContext.linked_task_number}
+              {pullContext.linked_task_status ? ` · ${statusLabel(pullContext.linked_task_status)}` : ""}
+            </mark>
+          )}
+          {pullContext?.review_is_stale && (
+            <mark
+              className="github-row-pill stale"
+              title={
+                pullContext.review_anchor_sha
+                  ? `Reviewed ${pullContext.review_anchor_sha.slice(0, 7)}; current head ${pullContext.head_sha.slice(0, 7)}`
+                  : undefined
+              }
+            >
+              {pullStaleReviewLabel(pullContext)}
+            </mark>
+          )}
+        </>
+      }
+      inlineEndMeta={
+        <>
+          <em>{reason}</em>
+          {updated}
+        </>
+      }
+      sublineLinks={
+        (threadRootId || showChannel || canReview) ? (
+          <>
+            {showChannel && (
+              <button
+                type="button"
+                className="github-inbox-channel"
+                title={`Open the GitHub tab of #${channelName}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onOpenChannel!(item);
+                }}
+              >
+                <Hash size={12} aria-hidden="true" />
+                {channelName}
+              </button>
+            )}
+            {showRereview && pullContext && (
+              <button
+                type="button"
+                className="github-inbox-rereview"
+                disabled={rereviewBusy}
+                title="Re-review new commits in the existing review thread"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onRereview!(pullContext);
+                }}
+              >
+                {rereviewing ? <LoaderCircle className="spin" size={13} /> : <RefreshCw size={13} />}
+                {rereviewing ? "Starting…" : "Re-review"}
+              </button>
+            )}
+            {threadRootId ? (
+              <button
+                type="button"
+                className="github-inbox-thread"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onOpenThread(item, threadRootId);
+                }}
+              >
+                <MessageSquare size={13} />
+                Open Lantor thread
+              </button>
+            ) : canReview ? (
+              <button
+                type="button"
+                className="github-inbox-review"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onReview!(item, detail?.author_login ?? null, detail?.author_org || null);
+                }}
+              >
+                <Bot size={13} />
+                Review with agent
+              </button>
+            ) : null}
+          </>
+        ) : undefined
+      }
+      diffCell={
+        detail ? (
           hasDiffStats ? (
             <GithubDiffMeta detail={detail} stacked />
           ) : (
@@ -243,11 +258,10 @@ export function GithubInboxRow({
           </div>
         ) : (
           <span className="github-inbox-cell-empty" aria-hidden="true">—</span>
-        )}
-      </div>
-
-      <div className="github-inbox-cell github-inbox-cell-author" aria-label="Author">
-        {detail ? (
+        )
+      }
+      authorCell={
+        detail ? (
           <GithubAuthorMeta detail={detail} stacked />
         ) : detailLoading ? (
           <div className="github-inbox-cell-skeleton" aria-hidden="true">
@@ -256,11 +270,10 @@ export function GithubInboxRow({
           </div>
         ) : (
           <span className="github-inbox-cell-empty" aria-hidden="true">—</span>
-        )}
-      </div>
-
-      <div className="github-inbox-cell github-inbox-cell-review" aria-label="Review status">
-        {detail ? (
+        )
+      }
+      reviewCell={
+        detail ? (
           hasReviewOrReactions ? (
             <GithubReviewMeta detail={detail} includeReactions />
           ) : (
@@ -272,11 +285,10 @@ export function GithubInboxRow({
           </div>
         ) : (
           <span className="github-inbox-cell-empty" aria-hidden="true">—</span>
-        )}
-      </div>
-
-      <div className="github-inbox-cell github-inbox-cell-activity" aria-label="Recent activity">
-        {detail ? (
+        )
+      }
+      activityCell={
+        detail ? (
           <GithubActivityMeta detail={detail} />
         ) : detailLoading ? (
           <div className="github-inbox-cell-skeleton" aria-hidden="true">
@@ -284,28 +296,11 @@ export function GithubInboxRow({
           </div>
         ) : (
           <span className="github-inbox-cell-empty" aria-hidden="true">—</span>
-        )}
-      </div>
-
-      <div className="github-inbox-cell github-inbox-cell-updated">
-        {/* As on GitHub, the row's action takes the time's place under the pointer. */}
-        <div className="github-inbox-row-end">
-          {updated}
-          <button
-            type="button"
-            className="github-inbox-done"
-            title="Done"
-            aria-label="Done"
-            onClick={(event) => {
-              event.stopPropagation();
-              onDone(item);
-            }}
-          >
-            <Check size={16} />
-          </button>
-        </div>
-        <span className="github-inbox-row-reason">{reason}</span>
-      </div>
-    </article>
+        )
+      }
+      updatedTime={updated}
+      updatedSecondary={reason}
+      onDone={() => onDone(item)}
+    />
   );
 }

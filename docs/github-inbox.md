@@ -110,13 +110,19 @@ Once the inbox is on for the account a channel reviews as
   tab no longer clears it; reading a thread on either side does, on GitHub
   too. Until then, and for a channel that reviews as another login, the badge
   counts review requests not seen yet and clears when the tab opens.
-- The tab's **Notifications** view lists those threads with the inbox's row
-  and order, instant search (sharing `matchesGithubInboxSearch`), **Open only**
-  and **Unread only** toggles, and **Mark all read**, which writes each unread
-  one to GitHub in turn (`mark_github_inbox_repository_read`). A thread GitHub
-  took stays read when a later one fails.
-- Pull request and issue cards with an unread thread show its reason; opening
-  one marks the thread read.
+- The tab's **Notifications**, **Pull requests**, and **Issues** views all share
+  the unified table component (`GithubResourceTable`), full qualifier search
+  (including `review:`, `checks:`, `label:`, `assignee:`, `is:draft|stale|linked`),
+  title match highlighting, cross-filter match discovery, and desktop keyboard
+  navigation (`/` search, `j`/`k`/`↑`/`↓` move, `Enter` open, `e` Done when a
+  notification is active).
+- **Notifications** also includes `All / PRs / Issues` type filters, **Open only**
+  and **Unread only** toggles, **Mark all read** (`mark_github_inbox_repository_read`),
+  and inline CI/task/re-review signals for cached channel pull requests.
+- **Pull requests** and **Issues** share the same responsive table columns
+  (`Thread | Diff | Author | Review | Activity | Updated` for PRs; `Issue | Labels |
+  Author | Activity | Updated` for issues), show unread notification reasons with
+  hover **Done** archiving, and mark unread threads read when opened.
 
 A sync reports the repositories whose pull request or issue threads are new or
 updated. Each channel bound to one refreshes that queue in the background

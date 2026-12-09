@@ -1,16 +1,11 @@
 import {
-  Bot,
-  CircleCheck,
+  Bell,
   CircleDot,
-  CircleX,
-  Clock3,
   ExternalLink,
   GitPullRequest,
   Github,
-  Bell,
   LoaderCircle,
   MailOpen,
-  MessageCircle,
   RefreshCw,
   RotateCcw,
   Search,
@@ -24,28 +19,31 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type CSSProperties,
 } from "react";
 
 import { apiInvoke, openExternalUrl } from "../apiClient";
 import {
-  githubInboxReasonLabel,
+  type GithubInboxTypeFilter,
+  githubExternalSearchUrl,
   githubInboxSearchHighlightTerms,
   githubInboxWorkItems,
   githubNotificationKey,
   githubNotificationsByResource,
   isGithubInboxItemClosed,
   matchesGithubInboxSearch,
-  matchesGithubSearchTokens,
+  matchesGithubInboxTypeFilter,
 } from "../github-inbox";
 import {
   getGithubInboxDetail,
   getGithubInboxDetailsVersion,
-  githubAuthorOrgSearchTerms,
   githubInboxDetailKey,
   subscribeGithubInboxDetails,
-  useGithubInboxDetail,
 } from "../github-inbox-details";
+import {
+  githubResourceSearchHighlightTerms,
+  matchesGithubIssueSearch,
+  matchesGithubPullRequestSearch,
+} from "../github-resource-search";
 import {
   OVERVIEW_PREFETCH_FRESH_MS,
   cacheGithubOverview,
@@ -77,14 +75,17 @@ import type {
   GithubIssue,
   GithubIssueDetail,
   GithubIssueTaskResult,
-  GithubLabel,
   GithubPullRequest,
   GithubReviewTaskResult,
   GithubReviewComparisons,
 } from "../types";
-import { GithubInboxRow, GithubInboxTableHeader } from "./GithubInboxRow";
+import { GithubInboxRow } from "./GithubInboxRow";
 import { GithubIssueDrawer } from "./GithubIssueDrawer";
-import { GithubItemDetailStrip } from "./GithubItemDetailStrip";
+import {
+  GithubIssueTableRow,
+  GithubPullTableRow,
+  GithubTableHeader,
+} from "./GithubResourceTable";
 import { GithubReviewDialog } from "./GithubReviewDialog";
 import { Modal } from "./Modal";
 
@@ -127,6 +128,11 @@ type GithubPullRequestFilter = "review_requested" | "authored" | "linked" | "all
 type GithubIssueFilter = "related" | "assigned" | "authored" | "linked" | "open";
 
 const GITHUB_AUTO_REFRESH_INTERVAL_MS = 60_000;
+const NOTIFICATION_TYPE_FILTERS: { id: GithubInboxTypeFilter; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "pull", label: "PRs" },
+  { id: "issue", label: "Issues" },
+];
 const githubRefreshRequests = new Map<string, Promise<GithubChannelOverview>>();
 const githubComparisonRequests = new Map<string, Promise<GithubReviewComparisons>>();
 
@@ -177,19 +183,6 @@ function formattedUpdate(value: string) {
   }).format(date);
 }
 
-function statusLabel(value: string | null) {
-  return value ? value.replace(/_/g, " ") : "";
-}
-
-function issueLabelStyle(label: GithubLabel): CSSProperties | undefined {
-  const color = label.color.trim();
-  if (!/^[0-9a-f]{6}$/i.test(color)) return undefined;
-  return {
-    backgroundColor: `#${color}1f`,
-    borderColor: `#${color}66`,
-  };
-}
-
 function loginMatches(left: string, right: string) {
   return left.localeCompare(right, undefined, { sensitivity: "accent" }) === 0;
 }
@@ -200,117 +193,11 @@ function issueRelation(issue: GithubIssue, login: string) {
   return { authored, assigned, involved: issue.is_related && !authored && !assigned };
 }
 
-function checkSummaryLabel(pullRequest: GithubPullRequest) {
-  const { checks } = pullRequest;
-  if (checks.status === "failure") {
-    const visibleChecks = checks.failing_checks.slice(0, 2);
-    const remaining = checks.failing_checks.length - visibleChecks.length;
-    return ["CI failed", visibleChecks.join(", "), remaining > 0 ? `+${remaining}` : ""]
-      .filter(Boolean)
-      .join(" · ");
-  }
-  if (checks.status === "pending") {
-    return `${checks.pending} ${checks.pending === 1 ? "check" : "checks"} running`;
-  }
-  if (checks.status === "success") {
-    return `${checks.total} ${checks.total === 1 ? "check" : "checks"} passed`;
-  }
-  return "No CI checks";
-}
-
-function staleReviewLabel(pullRequest: GithubPullRequest) {
-  const commits = pullRequest.review_commits_ahead;
-  if (commits && commits > 0) {
-    return `${commits} new ${commits === 1 ? "commit" : "commits"}`;
-  }
-  return "New commits";
-}
-
-function rereviewActionLabel(pullRequest: GithubPullRequest) {
-  const commits = pullRequest.review_commits_ahead;
-  if (commits && commits > 0) {
-    return `Re-review ${commits} ${commits === 1 ? "commit" : "commits"}`;
-  }
-  return "Review again";
-}
-
-function GithubPullCardMeta({
-  repository,
-  pullRequest,
-  unread,
-}: {
-  repository: string;
-  pullRequest: GithubPullRequest;
-  unread: boolean;
-}) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const detail = useGithubInboxDetail({
-    repository,
-    number: pullRequest.number,
-    subject_type: "PullRequest",
-    updated_at: pullRequest.updated_at,
-    unread,
-  }, containerRef);
-  return (
-    <div ref={containerRef} className="github-card-meta-slot">
-      {detail ? (
-        <GithubItemDetailStrip
-          detail={detail}
-          trailingUpdatedAt={pullRequest.updated_at}
-          className="github-card-detail"
-        />
-      ) : (
-        <p>
-          @{pullRequest.author_login}
-          <span aria-hidden="true"> · </span>
-          <span title={formattedUpdate(pullRequest.updated_at)}>
-            Updated {formatRelativeTime(pullRequest.updated_at)}
-          </span>
-        </p>
-      )}
-    </div>
-  );
-}
-
-function GithubIssueCardMeta({
-  repository,
-  issue,
-  unread,
-}: {
-  repository: string;
-  issue: GithubIssue;
-  unread: boolean;
-}) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const detail = useGithubInboxDetail({
-    repository,
-    number: issue.number,
-    subject_type: "Issue",
-    updated_at: issue.updated_at,
-    unread,
-  }, containerRef);
-  return (
-    <div ref={containerRef} className="github-card-meta-slot">
-      {detail ? (
-        <GithubItemDetailStrip
-          detail={detail}
-          trailingUpdatedAt={issue.updated_at}
-          className="github-card-detail"
-        />
-      ) : (
-        <p>
-          @{issue.author_login}
-          <span aria-hidden="true"> · </span>
-          <MessageCircle size={13} />
-          {issue.comments_count}
-          <span aria-hidden="true"> · </span>
-          <span title={formattedUpdate(issue.updated_at)}>
-            Updated {formatRelativeTime(issue.updated_at)}
-          </span>
-        </p>
-      )}
-    </div>
-  );
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
 }
 
 export function GithubPanel({
@@ -355,8 +242,11 @@ export function GithubPanel({
   const [issueFilter, setIssueFilter] = useState<GithubIssueFilter>("related");
   const [issueSearch, setIssueSearch] = useState("");
   const [notificationSearch, setNotificationSearch] = useState("");
+  const [notificationTypeFilter, setNotificationTypeFilter] =
+    useState<GithubInboxTypeFilter>("all");
   const [notificationUnreadOnly, setNotificationUnreadOnly] = useState(false);
   const [notificationOpenOnly, setNotificationOpenOnly] = useState(false);
+  const [selectedRowKey, setSelectedRowKey] = useState<string | null>(null);
   const [selectedIssue, setSelectedIssue] = useState<GithubIssue | null>(null);
   const [issueDetail, setIssueDetail] = useState<GithubIssueDetail | null>(null);
   const [issueDetailLoading, setIssueDetailLoading] = useState(false);
@@ -364,6 +254,7 @@ export function GithubPanel({
   const requestEpochRef = useRef(0);
   const detailRequestEpochRef = useRef(0);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const attentionSnapshotRef = useRef({
     channelId: channel.id,
     count: channel.github_unread_count,
@@ -732,6 +623,13 @@ export function GithubPanel({
     }
   }
 
+  const repoAlias = boundRepository
+    ? references.repositories.get(boundRepository.toLowerCase())?.shortName ?? null
+    : null;
+  const pullByNumber = useMemo(
+    () => new Map((overview?.review_requests ?? []).map((pr) => [pr.number, pr])),
+    [overview?.review_requests],
+  );
   const pullRequestCounts = useMemo(() => {
     const pullRequests = overview?.review_requests ?? [];
     return {
@@ -744,32 +642,40 @@ export function GithubPanel({
     };
   }, [overview]);
 
-  const filteredPullRequests = useMemo(() => {
+  const trimmedPullRequestSearch = pullRequestSearch.trim();
+  const pullHighlightTerms = useMemo(
+    () => githubResourceSearchHighlightTerms(trimmedPullRequestSearch),
+    [trimmedPullRequestSearch],
+  );
+  const allMatchingPullRequests = useMemo(() => {
     void detailSearchVersion;
-    const search = pullRequestSearch.trim();
-    return (overview?.review_requests ?? []).filter((pullRequest) => {
-      const matchesFilter = pullRequestFilter === "review_requested"
+    const pullRequests = overview?.review_requests ?? [];
+    if (!trimmedPullRequestSearch || !boundRepository) return pullRequests;
+    return pullRequests.filter((pullRequest) =>
+      matchesGithubPullRequestSearch(pullRequest, trimmedPullRequestSearch, {
+        repository: boundRepository,
+        repositoryAlias: repoAlias,
+        detail: getGithubInboxDetail(githubInboxDetailKey(boundRepository, pullRequest.number)),
+        notification: notificationByResource.get(githubNotificationKey("PullRequest", pullRequest.number)) ?? null,
+      }),
+    );
+  }, [boundRepository, detailSearchVersion, notificationByResource, overview, repoAlias, trimmedPullRequestSearch]);
+
+  const filteredPullRequests = useMemo(
+    () => allMatchingPullRequests.filter((pullRequest) => (
+      pullRequestFilter === "review_requested"
         ? pullRequest.is_review_requested
         : pullRequestFilter === "authored"
           ? pullRequest.is_authored
           : pullRequestFilter === "linked"
             ? Boolean(pullRequest.linked_thread_root_id)
-            : true;
-      if (!matchesFilter) return false;
-      if (!search) return true;
-      const detail = boundRepository
-        ? getGithubInboxDetail(githubInboxDetailKey(boundRepository, pullRequest.number))
-        : null;
-      return matchesGithubSearchTokens([
-        pullRequest.number.toString(),
-        `#${pullRequest.number}`,
-        pullRequest.title,
-        pullRequest.author_login,
-        `@${pullRequest.author_login}`,
-        ...githubAuthorOrgSearchTerms(detail),
-      ], search);
-    });
-  }, [boundRepository, detailSearchVersion, overview, pullRequestFilter, pullRequestSearch]);
+            : true
+    )),
+    [allMatchingPullRequests, pullRequestFilter],
+  );
+  const extraPullMatchesOutsideFilter = trimmedPullRequestSearch
+    ? Math.max(0, allMatchingPullRequests.length - filteredPullRequests.length)
+    : 0;
 
   const issueCounts = useMemo(() => {
     const login = overview?.binding?.review_login ?? "";
@@ -783,13 +689,32 @@ export function GithubPanel({
     };
   }, [overview]);
 
-  const filteredIssues = useMemo(() => {
+  const trimmedIssueSearch = issueSearch.trim();
+  const issueHighlightTerms = useMemo(
+    () => githubResourceSearchHighlightTerms(trimmedIssueSearch),
+    [trimmedIssueSearch],
+  );
+  const allMatchingIssues = useMemo(() => {
     void detailSearchVersion;
+    const issues = overview?.issues ?? [];
+    if (!trimmedIssueSearch || !boundRepository) return issues;
     const login = overview?.binding?.review_login ?? "";
-    const search = issueSearch.trim();
-    return (overview?.issues ?? []).filter((issue) => {
+    return issues.filter((issue) =>
+      matchesGithubIssueSearch(issue, trimmedIssueSearch, {
+        repository: boundRepository,
+        repositoryAlias: repoAlias,
+        reviewLogin: login,
+        detail: getGithubInboxDetail(githubInboxDetailKey(boundRepository, issue.number)),
+        notification: notificationByResource.get(githubNotificationKey("Issue", issue.number)) ?? null,
+      }),
+    );
+  }, [boundRepository, detailSearchVersion, notificationByResource, overview, repoAlias, trimmedIssueSearch]);
+
+  const filteredIssues = useMemo(() => {
+    const login = overview?.binding?.review_login ?? "";
+    return allMatchingIssues.filter((issue) => {
       const relation = issueRelation(issue, login);
-      const matchesFilter = issueFilter === "related"
+      return issueFilter === "related"
         ? issue.is_related
         : issueFilter === "assigned"
           ? relation.assigned
@@ -798,57 +723,207 @@ export function GithubPanel({
             : issueFilter === "linked"
               ? Boolean(issue.linked_thread_root_id)
               : true;
-      if (!matchesFilter) return false;
-      if (!search) return true;
-      const detail = boundRepository
-        ? getGithubInboxDetail(githubInboxDetailKey(boundRepository, issue.number))
-        : null;
-      return matchesGithubSearchTokens([
-        issue.number.toString(),
-        `#${issue.number}`,
-        issue.title,
-        issue.author_login,
-        `@${issue.author_login}`,
-        ...githubAuthorOrgSearchTerms(detail),
-        ...issue.assignee_logins,
-        ...issue.labels.map((label) => label.name),
-      ], search);
     });
-  }, [boundRepository, detailSearchVersion, issueFilter, issueSearch, overview]);
+  }, [allMatchingIssues, issueFilter, overview?.binding?.review_login]);
+  const extraIssueMatchesOutsideFilter = trimmedIssueSearch
+    ? Math.max(0, allMatchingIssues.length - filteredIssues.length)
+    : 0;
 
   const trimmedNotificationSearch = notificationSearch.trim();
   const notificationHighlightTerms = useMemo(
     () => githubInboxSearchHighlightTerms(trimmedNotificationSearch),
     [trimmedNotificationSearch],
   );
-  const filteredNotifications = useMemo(() => {
+  const allMatchingNotifications = useMemo(() => {
     void detailSearchVersion;
     void lookupSearchVersion;
-    if (!trimmedNotificationSearch && !notificationUnreadOnly && !notificationOpenOnly) return notifications;
-    const repoAlias = boundRepository
-      ? references.repositories.get(boundRepository.toLowerCase())?.shortName ?? null
-      : null;
+    if (!trimmedNotificationSearch) return notifications;
     return notifications.filter((item) => {
-      if (notificationUnreadOnly && !item.unread) return false;
       const hasLink = item.number !== null && (item.subject_type === "PullRequest" || item.subject_type === "Issue");
       const detail = hasLink ? getGithubInboxDetail(githubInboxDetailKey(item.repository, item.number!)) : null;
       const refKey = hasLink ? githubReferenceKey({ nameWithOwner: item.repository, number: item.number! }) : "";
       const reference = refKey ? (references.items.get(refKey) ?? lookedUpGithubReference(refKey)) : null;
-      const context = { detail, reference, channelName: channel.name, repositoryAlias: repoAlias };
-      if (notificationOpenOnly && isGithubInboxItemClosed(item, context)) return false;
-      if (trimmedNotificationSearch && !matchesGithubInboxSearch(item, trimmedNotificationSearch, context)) return false;
+      return matchesGithubInboxSearch(item, trimmedNotificationSearch, {
+        detail,
+        reference,
+        channelName: channel.name,
+        repositoryAlias: repoAlias,
+      });
+    });
+  }, [
+    channel.name,
+    detailSearchVersion,
+    lookupSearchVersion,
+    notifications,
+    references,
+    repoAlias,
+    trimmedNotificationSearch,
+  ]);
+  const filteredNotifications = useMemo(() => {
+    void detailSearchVersion;
+    void lookupSearchVersion;
+    if (notificationTypeFilter === "all" && !notificationUnreadOnly && !notificationOpenOnly) {
+      return allMatchingNotifications;
+    }
+    return allMatchingNotifications.filter((item) => {
+      if (!matchesGithubInboxTypeFilter(item, notificationTypeFilter)) return false;
+      if (notificationUnreadOnly && !item.unread) return false;
+      if (notificationOpenOnly) {
+        const hasLink = item.number !== null && (item.subject_type === "PullRequest" || item.subject_type === "Issue");
+        const detail = hasLink ? getGithubInboxDetail(githubInboxDetailKey(item.repository, item.number!)) : null;
+        const refKey = hasLink ? githubReferenceKey({ nameWithOwner: item.repository, number: item.number! }) : "";
+        const reference = refKey ? (references.items.get(refKey) ?? lookedUpGithubReference(refKey)) : null;
+        if (isGithubInboxItemClosed(item, { detail, reference, channelName: channel.name, repositoryAlias: repoAlias })) {
+          return false;
+        }
+      }
       return true;
     });
   }, [
-    boundRepository,
+    allMatchingNotifications,
     channel.name,
     detailSearchVersion,
     lookupSearchVersion,
     notificationOpenOnly,
+    notificationTypeFilter,
     notificationUnreadOnly,
-    notifications,
     references,
-    trimmedNotificationSearch,
+    repoAlias,
+  ]);
+  const extraNotificationMatchesOutsideFilter = trimmedNotificationSearch
+    ? Math.max(0, allMatchingNotifications.length - filteredNotifications.length)
+    : 0;
+
+  const activeRowKeys = useMemo(() => {
+    if (activeResource === "pulls") return filteredPullRequests.map((pr) => `pull:${pr.number}`);
+    if (activeResource === "issues") return filteredIssues.map((issue) => `issue:${issue.number}`);
+    return filteredNotifications.map((item) => `notif:${item.thread_id}`);
+  }, [activeResource, filteredIssues, filteredNotifications, filteredPullRequests]);
+
+  useEffect(() => {
+    setSelectedRowKey((current) => (current && activeRowKeys.includes(current) ? current : null));
+  }, [activeRowKeys]);
+
+  useEffect(() => {
+    if (!selectedRowKey) return;
+    const panel = panelRef.current;
+    if (!panel) return;
+    const target = panel.querySelector<HTMLElement>(".github-inbox-row.selected");
+    target?.scrollIntoView({ block: "nearest" });
+  }, [selectedRowKey]);
+
+  useEffect(() => {
+    if (!overview?.binding || showBindingModal || selectedIssue || reviewTarget) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (document.querySelector('[role="dialog"]')) return;
+      const inSearch = document.activeElement === searchInputRef.current;
+      const inEditable = isEditableKeyboardTarget(event.target);
+
+      if (event.key === "/" && !inEditable) {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+      if (event.key === "Escape" && inSearch) {
+        const hasQuery = activeResource === "pulls"
+          ? Boolean(pullRequestSearch)
+          : activeResource === "issues"
+            ? Boolean(issueSearch)
+            : Boolean(notificationSearch);
+        if (hasQuery) {
+          event.preventDefault();
+          if (activeResource === "pulls") setPullRequestSearch("");
+          else if (activeResource === "issues") setIssueSearch("");
+          else setNotificationSearch("");
+        } else {
+          searchInputRef.current?.blur();
+        }
+        return;
+      }
+      if (inEditable && !inSearch) return;
+      if (activeRowKeys.length === 0) return;
+
+      const isDown = event.key === "ArrowDown" || (!inSearch && event.key === "j");
+      const isUp = event.key === "ArrowUp" || (!inSearch && event.key === "k");
+      if (isDown || isUp) {
+        event.preventDefault();
+        if (inSearch) searchInputRef.current?.blur();
+        setSelectedRowKey((current) => {
+          const currentIndex = current ? activeRowKeys.indexOf(current) : -1;
+          if (currentIndex === -1) return isDown ? activeRowKeys[0] : activeRowKeys[activeRowKeys.length - 1];
+          const nextIndex = isDown
+            ? Math.min(activeRowKeys.length - 1, currentIndex + 1)
+            : Math.max(0, currentIndex - 1);
+          return activeRowKeys[nextIndex];
+        });
+        return;
+      }
+      if (inSearch || !selectedRowKey) return;
+
+      if (event.key === "Enter") {
+        event.preventDefault();
+        if (activeResource === "pulls") {
+          const pr = filteredPullRequests.find((entry) => `pull:${entry.number}` === selectedRowKey);
+          if (pr) {
+            const notif = notificationFor("PullRequest", pr.number);
+            void openGithubUrl(notif?.unread ? notif.url : pr.url);
+            readNotification(notif);
+          }
+        } else if (activeResource === "issues") {
+          const issue = filteredIssues.find((entry) => `issue:${entry.number}` === selectedRowKey);
+          if (issue) {
+            openIssue(issue);
+            readNotification(notificationFor("Issue", issue.number));
+          }
+        } else {
+          const notif = filteredNotifications.find((entry) => `notif:${entry.thread_id}` === selectedRowKey);
+          if (notif) openNotification(notif);
+        }
+        return;
+      }
+      if (event.key === "e") {
+        if (activeResource === "notifications") {
+          const notif = filteredNotifications.find((entry) => `notif:${entry.thread_id}` === selectedRowKey);
+          if (notif) {
+            event.preventDefault();
+            void markNotification(notif, "done");
+          }
+        } else if (activeResource === "pulls") {
+          const pr = filteredPullRequests.find((entry) => `pull:${entry.number}` === selectedRowKey);
+          const notif = pr ? notificationFor("PullRequest", pr.number) : null;
+          if (notif) {
+            event.preventDefault();
+            void markNotification(notif, "done");
+          }
+        } else {
+          const issue = filteredIssues.find((entry) => `issue:${entry.number}` === selectedRowKey);
+          const notif = issue ? notificationFor("Issue", issue.number) : null;
+          if (notif) {
+            event.preventDefault();
+            void markNotification(notif, "done");
+          }
+        }
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [
+    activeResource,
+    activeRowKeys,
+    filteredIssues,
+    filteredNotifications,
+    filteredPullRequests,
+    issueSearch,
+    markNotification,
+    notificationSearch,
+    overview?.binding,
+    pullRequestSearch,
+    reviewTarget,
+    selectedIssue,
+    selectedRowKey,
+    showBindingModal,
   ]);
 
   const refreshCurrentView = useCallback(() => {
@@ -1013,62 +1088,96 @@ export function GithubPanel({
 
           {activeResource === "notifications" ? (
             <section className="github-queue github-notifications" aria-label="GitHub notifications">
-              <div className="github-issue-controls github-notifications-controls">
-                <label className="github-issue-search github-notifications-search">
-                  <Search size={15} />
+              <div className="github-panel-controls">
+                <label className="github-inbox-search">
+                  <Search size={15} className="github-inbox-search-icon" aria-hidden="true" />
                   <input
+                    ref={searchInputRef}
                     type="search"
                     value={notificationSearch}
                     onChange={(event) => setNotificationSearch(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Escape" && notificationSearch) {
-                        event.preventDefault();
-                        setNotificationSearch("");
-                      }
-                    }}
-                    placeholder="Search title, #number, @author, org…"
+                    placeholder="Search title, #number, @author, org, review:, is:open…"
                     aria-label="Search GitHub notifications"
                     enterKeyHint="search"
                   />
-                  {notificationSearch && (
+                  {notificationSearch ? (
                     <button
                       type="button"
-                      className="github-search-clear"
+                      className="github-inbox-search-clear"
                       aria-label="Clear search"
                       onClick={() => setNotificationSearch("")}
                     >
                       <X size={14} />
                     </button>
+                  ) : (
+                    <kbd className="github-inbox-search-kbd" aria-hidden="true">/</kbd>
                   )}
                 </label>
-                <div className="github-notifications-actions">
-                  <button
-                    type="button"
-                    className="github-inbox-open-toggle"
-                    aria-pressed={notificationOpenOnly}
-                    onClick={() => setNotificationOpenOnly((current) => !current)}
-                  >
-                    <span className="github-inbox-open-toggle-dot" aria-hidden="true" />
-                    Open only
-                  </button>
-                  <button
-                    type="button"
-                    className="github-inbox-unread-toggle"
-                    aria-pressed={notificationUnreadOnly}
-                    onClick={() => setNotificationUnreadOnly((current) => !current)}
-                  >
-                    <span className="github-inbox-unread-toggle-dot" aria-hidden="true" />
-                    Unread only
-                  </button>
-                  <button
-                    type="button"
-                    className="github-notifications-read-all"
-                    disabled={unreadNotificationCount === 0 || markingAllRead}
-                    onClick={() => void markAllNotificationsRead()}
-                  >
-                    {markingAllRead ? <LoaderCircle className="spin" size={15} /> : <MailOpen size={15} />}
-                    Mark all read
-                  </button>
+                <div className="github-panel-toolbar-row">
+                  <div className="github-panel-toolbar-left">
+                    <div className="github-inbox-type-filter" role="group" aria-label="Filter notifications by type">
+                      {NOTIFICATION_TYPE_FILTERS.map(({ id, label }) => (
+                        <button
+                          key={id}
+                          type="button"
+                          className={notificationTypeFilter === id ? "active" : ""}
+                          aria-pressed={notificationTypeFilter === id}
+                          onClick={() => setNotificationTypeFilter(id)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <span className="github-inbox-count">
+                      {filteredNotifications.length === notifications.length
+                        ? `${notifications.length} ${notifications.length === 1 ? "notification" : "notifications"}`
+                        : `${filteredNotifications.length} of ${notifications.length}`}
+                    </span>
+                    {(trimmedNotificationSearch || notificationTypeFilter !== "all" || notificationOpenOnly || notificationUnreadOnly) && (
+                      <button
+                        type="button"
+                        className="github-inbox-reset"
+                        onClick={() => {
+                          setNotificationSearch("");
+                          setNotificationTypeFilter("all");
+                          setNotificationOpenOnly(false);
+                          setNotificationUnreadOnly(false);
+                        }}
+                      >
+                        <RotateCcw size={12} aria-hidden="true" />
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                  <div className="github-notifications-actions">
+                    <button
+                      type="button"
+                      className="github-inbox-open-toggle"
+                      aria-pressed={notificationOpenOnly}
+                      onClick={() => setNotificationOpenOnly((current) => !current)}
+                    >
+                      <span className="github-inbox-open-toggle-dot" aria-hidden="true" />
+                      Open only
+                    </button>
+                    <button
+                      type="button"
+                      className="github-inbox-unread-toggle"
+                      aria-pressed={notificationUnreadOnly}
+                      onClick={() => setNotificationUnreadOnly((current) => !current)}
+                    >
+                      <span className="github-inbox-unread-toggle-dot" aria-hidden="true" />
+                      Unread only
+                    </button>
+                    <button
+                      type="button"
+                      className="github-notifications-read-all"
+                      disabled={unreadNotificationCount === 0 || markingAllRead}
+                      onClick={() => void markAllNotificationsRead()}
+                    >
+                      {markingAllRead ? <LoaderCircle className="spin" size={15} /> : <MailOpen size={15} />}
+                      Mark all read
+                    </button>
+                  </div>
                 </div>
               </div>
               {(notificationError ?? inbox?.error) && (
@@ -1086,102 +1195,177 @@ export function GithubPanel({
                 <div className="empty-state compact github-empty-state">
                   <Bell size={32} />
                   <h2>No matching notifications</h2>
-                  <p>Try another search term or clear the active filters.</p>
-                  <button
-                    type="button"
-                    className="empty-state-action"
-                    onClick={() => {
-                      setNotificationSearch("");
-                      setNotificationUnreadOnly(false);
-                      setNotificationOpenOnly(false);
-                    }}
-                  >
-                    <RotateCcw size={14} />
-                    Reset filters
-                  </button>
+                  <p>
+                    {extraNotificationMatchesOutsideFilter > 0
+                      ? `${allMatchingNotifications.length} matching ${allMatchingNotifications.length === 1 ? "notification" : "notifications"} in other filters.`
+                      : "Try another search term or clear the active filters."}
+                  </p>
+                  <div className="github-inbox-empty-actions">
+                    {extraNotificationMatchesOutsideFilter > 0 ? (
+                      <button
+                        type="button"
+                        className="empty-state-action"
+                        onClick={() => {
+                          setNotificationTypeFilter("all");
+                          setNotificationUnreadOnly(false);
+                          setNotificationOpenOnly(false);
+                        }}
+                      >
+                        Show all {allMatchingNotifications.length} {allMatchingNotifications.length === 1 ? "match" : "matches"}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="empty-state-action"
+                        onClick={() => {
+                          setNotificationSearch("");
+                          setNotificationTypeFilter("all");
+                          setNotificationUnreadOnly(false);
+                          setNotificationOpenOnly(false);
+                        }}
+                      >
+                        <RotateCcw size={14} />
+                        Reset filters
+                      </button>
+                    )}
+                    {trimmedNotificationSearch && (
+                      <button
+                        type="button"
+                        className="github-inbox-empty-secondary"
+                        onClick={() => void openGithubUrl(githubExternalSearchUrl(trimmedNotificationSearch, binding.name_with_owner))}
+                      >
+                        <ExternalLink size={14} />
+                        Search on GitHub
+                      </button>
+                    )}
+                  </div>
                 </div>
               ) : (
-                <div className="github-notification-list github-inbox-list">
-                  <GithubInboxTableHeader />
-                  {filteredNotifications.map((item) => {
-                    const reviewable = item.subject_type === "PullRequest" && item.number !== null
-                      && !item.thread_root_id && agents.length > 0;
-                    return (
-                      <GithubInboxRow
-                        key={item.thread_id}
-                        item={item}
-                        references={references}
-                        highlighted={highlightedThreadId === item.thread_id}
-                        highlightTerms={notificationHighlightTerms}
-                        onOpen={openNotification}
-                        onDone={(target) => void markNotification(target, "done")}
-                        onOpenThread={(target, threadRootId) => {
-                          readNotification(target);
-                          onOpenThread(threadRootId);
+                <>
+                  <div className="github-notification-list github-inbox-list">
+                    <GithubTableHeader layout="default" />
+                    {filteredNotifications.map((item) => {
+                      const reviewable = item.subject_type === "PullRequest" && item.number !== null
+                        && !item.thread_root_id && agents.length > 0;
+                      const pullContext = item.subject_type === "PullRequest" && item.number !== null
+                        ? pullByNumber.get(item.number) ?? null
+                        : null;
+                      return (
+                        <GithubInboxRow
+                          key={item.thread_id}
+                          item={item}
+                          references={references}
+                          highlighted={highlightedThreadId === item.thread_id}
+                          selected={selectedRowKey === `notif:${item.thread_id}`}
+                          highlightTerms={notificationHighlightTerms}
+                          pullContext={pullContext}
+                          rereviewing={Boolean(pullContext && rereviewingPullNumber === pullContext.number)}
+                          rereviewBusy={rereviewingPullNumber !== null}
+                          onOpen={openNotification}
+                          onDone={(target) => void markNotification(target, "done")}
+                          onOpenThread={(target, threadRootId) => {
+                            readNotification(target);
+                            onOpenThread(threadRootId);
+                          }}
+                          onReview={reviewable
+                            ? (target, authorLogin, authorOrg) => setReviewTarget({
+                                number: target.number!,
+                                title: target.title,
+                                authorLogin: authorLogin ?? null,
+                                authorOrg: authorOrg ?? null,
+                              })
+                            : undefined}
+                          onRereview={pullContext ? (pr) => void rereviewPullRequest(pr) : undefined}
+                        />
+                      );
+                    })}
+                  </div>
+                  {extraNotificationMatchesOutsideFilter > 0 && (
+                    <div className="github-inbox-scope-hint">
+                      <span>
+                        {extraNotificationMatchesOutsideFilter} more matching {extraNotificationMatchesOutsideFilter === 1 ? "notification" : "notifications"} in other filters
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNotificationTypeFilter("all");
+                          setNotificationUnreadOnly(false);
+                          setNotificationOpenOnly(false);
                         }}
-                        onReview={reviewable
-                          ? (target, authorLogin, authorOrg) => setReviewTarget({
-                              number: target.number!,
-                              title: target.title,
-                              authorLogin: authorLogin ?? null,
-                              authorOrg: authorOrg ?? null,
-                            })
-                          : undefined}
-                      />
-                    );
-                  })}
-                </div>
+                      >
+                        Show all {allMatchingNotifications.length}
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
             </section>
           ) : activeResource === "pulls" ? (
             <section className="github-queue" aria-label="GitHub pull requests">
-              <div className="github-issue-controls">
-                <div className="github-issue-filters" role="group" aria-label="Filter pull requests">
-                  {([
-                    ["review_requested", "Review requested"],
-                    ["authored", "Authored"],
-                    ["linked", "Linked"],
-                    ["all", "All mine"],
-                  ] as Array<[GithubPullRequestFilter, string]>).map(([filter, label]) => (
-                    <button
-                      type="button"
-                      className={pullRequestFilter === filter ? "active" : ""}
-                      aria-pressed={pullRequestFilter === filter}
-                      onClick={() => setPullRequestFilter(filter)}
-                      key={filter}
-                    >
-                      {label}
-                      <span>{pullRequestCounts[filter]}</span>
-                    </button>
-                  ))}
-                </div>
-                <label className="github-issue-search">
-                  <Search size={15} />
+              <div className="github-panel-controls">
+                <label className="github-inbox-search">
+                  <Search size={15} className="github-inbox-search-icon" aria-hidden="true" />
                   <input
+                    ref={searchInputRef}
                     type="search"
                     value={pullRequestSearch}
                     onChange={(event) => setPullRequestSearch(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Escape" && pullRequestSearch) {
-                        event.preventDefault();
-                        setPullRequestSearch("");
-                      }
-                    }}
-                    placeholder="Search title, author, org, or #"
+                    placeholder="Search title, #number, @author, org, review:, checks:, is:draft…"
                     aria-label="Search GitHub pull requests"
                     enterKeyHint="search"
                   />
-                  {pullRequestSearch && (
+                  {pullRequestSearch ? (
                     <button
                       type="button"
-                      className="github-search-clear"
+                      className="github-inbox-search-clear"
                       aria-label="Clear search"
                       onClick={() => setPullRequestSearch("")}
                     >
                       <X size={14} />
                     </button>
+                  ) : (
+                    <kbd className="github-inbox-search-kbd" aria-hidden="true">/</kbd>
                   )}
                 </label>
+                <div className="github-panel-toolbar-row">
+                  <div className="github-issue-filters" role="group" aria-label="Filter pull requests">
+                    {([
+                      ["review_requested", "Review requested"],
+                      ["authored", "Authored"],
+                      ["linked", "Linked"],
+                      ["all", "All mine"],
+                    ] as Array<[GithubPullRequestFilter, string]>).map(([filter, label]) => (
+                      <button
+                        type="button"
+                        className={pullRequestFilter === filter ? "active" : ""}
+                        aria-pressed={pullRequestFilter === filter}
+                        onClick={() => setPullRequestFilter(filter)}
+                        key={filter}
+                      >
+                        {label}
+                        <span>{pullRequestCounts[filter]}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="github-panel-toolbar-right">
+                    <span className="github-inbox-count">
+                      {filteredPullRequests.length} {filteredPullRequests.length === 1 ? "PR" : "PRs"}
+                    </span>
+                    {(trimmedPullRequestSearch || pullRequestFilter !== "review_requested") && (
+                      <button
+                        type="button"
+                        className="github-inbox-reset"
+                        onClick={() => {
+                          setPullRequestSearch("");
+                          setPullRequestFilter("review_requested");
+                        }}
+                      >
+                        <RotateCcw size={12} aria-hidden="true" />
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
 
               {error && <div className="github-inline-error" role="alert">{error}</div>}
@@ -1205,237 +1389,152 @@ export function GithubPanel({
               ) : filteredPullRequests.length === 0 ? (
                 <div className="empty-state compact github-empty-state">
                   <GitPullRequest size={32} />
-                  <h2>{pullRequestSearch.trim() ? "No matching PRs" : "No open PRs"}</h2>
+                  <h2>{trimmedPullRequestSearch ? "No matching PRs" : "No open PRs"}</h2>
                   <p>
-                    No open pull requests match the {pullRequestFilter.replace(/_/g, " ")} filter
-                    {pullRequestSearch.trim() ? " and current search" : ""}.
+                    {extraPullMatchesOutsideFilter > 0
+                      ? `${allMatchingPullRequests.length} matching ${allMatchingPullRequests.length === 1 ? "PR" : "PRs"} in All mine.`
+                      : `No open pull requests match the ${pullRequestFilter.replace(/_/g, " ")} filter${trimmedPullRequestSearch ? " and current search" : ""}.`}
                   </p>
-                  {(pullRequestSearch.trim() || pullRequestFilter !== "all") && (
-                    <button
-                      type="button"
-                      className="empty-state-action"
-                      onClick={() => {
-                        setPullRequestSearch("");
-                        setPullRequestFilter("all");
-                      }}
-                    >
-                      <RotateCcw size={14} />
-                      Show all PRs
-                    </button>
-                  )}
+                  <div className="github-inbox-empty-actions">
+                    {extraPullMatchesOutsideFilter > 0 ? (
+                      <button
+                        type="button"
+                        className="empty-state-action"
+                        onClick={() => setPullRequestFilter("all")}
+                      >
+                        Show all {allMatchingPullRequests.length} {allMatchingPullRequests.length === 1 ? "match" : "matches"}
+                      </button>
+                    ) : (trimmedPullRequestSearch || pullRequestFilter !== "all") ? (
+                      <button
+                        type="button"
+                        className="empty-state-action"
+                        onClick={() => {
+                          setPullRequestSearch("");
+                          setPullRequestFilter("all");
+                        }}
+                      >
+                        <RotateCcw size={14} />
+                        Show all PRs
+                      </button>
+                    ) : null}
+                    {trimmedPullRequestSearch && (
+                      <button
+                        type="button"
+                        className="github-inbox-empty-secondary"
+                        onClick={() => void openGithubUrl(githubExternalSearchUrl(trimmedPullRequestSearch, binding.name_with_owner))}
+                      >
+                        <ExternalLink size={14} />
+                        Search on GitHub
+                      </button>
+                    )}
+                  </div>
                 </div>
               ) : (
-                <div className="github-pull-list">
-                  {filteredPullRequests.map((pullRequest) => {
-                    const linked = Boolean(pullRequest.linked_thread_root_id);
-                    const rereviewing = rereviewingPullNumber === pullRequest.number;
-                    const checkLabel = checkSummaryLabel(pullRequest);
-                    const notification = notificationFor("PullRequest", pullRequest.number);
-                    const unread = Boolean(notification?.unread);
-                    return (
-                      <article
-                        className={[
-                          "github-pull-card",
-                          linked ? "linked" : "",
-                          pullRequest.review_is_stale ? "stale" : "",
-                          unread ? "unread" : "",
-                        ]
-                          .filter(Boolean)
-                          .join(" ")}
+                <>
+                  <div className="github-pull-list github-inbox-list">
+                    <GithubTableHeader layout="default" />
+                    {filteredPullRequests.map((pullRequest) => (
+                      <GithubPullTableRow
                         key={pullRequest.number}
-                      >
-                        <div className="github-pull-main">
-                          <div className="github-pull-eyebrow">
-                            <GitPullRequest
-                              size={13}
-                              className={pullRequest.is_draft ? "state-draft" : "state-open"}
-                              aria-hidden="true"
-                            />
-                            <span>PR #{pullRequest.number}</span>
-                            {unread && notification && (
-                              <mark className="notification" title="Unread in your GitHub inbox">
-                                {githubInboxReasonLabel(notification.reason)}
-                              </mark>
-                            )}
-                            {pullRequest.is_review_requested &&
-                              pullRequestFilter !== "review_requested" && (
-                                <mark className="attention">Review requested</mark>
-                              )}
-                            {pullRequest.is_authored && pullRequestFilter !== "authored" && (
-                              <mark>Authored</mark>
-                            )}
-                            {pullRequest.is_draft && <mark className="draft">Draft</mark>}
-                            {linked && (
-                              <mark
-                                className="linked"
-                                title={pullRequest.linked_assignee_name ?? undefined}
-                              >
-                                Task #{pullRequest.linked_task_number}
-                                {pullRequest.linked_task_status
-                                  ? ` · ${statusLabel(pullRequest.linked_task_status)}`
-                                  : ""}
-                              </mark>
-                            )}
-                            {pullRequest.review_is_stale && (
-                              <mark
-                                className="stale"
-                                title={
-                                  pullRequest.review_anchor_sha
-                                    ? `Reviewed ${pullRequest.review_anchor_sha.slice(0, 7)}; current head ${pullRequest.head_sha.slice(0, 7)}`
-                                    : undefined
-                                }
-                              >
-                                {staleReviewLabel(pullRequest)}
-                              </mark>
-                            )}
-                          </div>
-                          <button
-                            type="button"
-                            className="github-pull-title"
-                            onClick={() => {
-                              void openGithubUrl(notification?.unread ? notification.url : pullRequest.url);
-                              readNotification(notification);
-                            }}
-                          >
-                            <span className="github-card-title-text">{pullRequest.title}</span>
-                            <ExternalLink size={14} />
-                          </button>
-                          <GithubPullCardMeta
-                            repository={binding.name_with_owner}
-                            pullRequest={pullRequest}
-                            unread={unread}
-                          />
-                          <div
-                            className={`github-check-summary ${pullRequest.checks.status}`}
-                            title={
-                              pullRequest.checks.failing_checks.length > 0
-                                ? pullRequest.checks.failing_checks.join(", ")
-                                : checkLabel
-                            }
-                          >
-                            {pullRequest.checks.status === "failure" ? (
-                              <CircleX size={14} aria-hidden="true" />
-                            ) : pullRequest.checks.status === "pending" ? (
-                              <Clock3 size={14} aria-hidden="true" />
-                            ) : pullRequest.checks.status === "success" ? (
-                              <CircleCheck size={14} aria-hidden="true" />
-                            ) : (
-                              <CircleDot size={14} aria-hidden="true" />
-                            )}
-                            <span>{checkLabel}</span>
-                          </div>
-                        </div>
-                        <div className="github-pull-actions">
-                          {linked ? (
-                            <>
-                              {pullRequest.review_is_stale && (
-                                <button
-                                  type="button"
-                                  className="github-primary-action github-rereview-action"
-                                  disabled={rereviewingPullNumber !== null}
-                                  onClick={() => void rereviewPullRequest(pullRequest)}
-                                  aria-label={rereviewActionLabel(pullRequest)}
-                                  title={`${rereviewActionLabel(
-                                    pullRequest,
-                                  )} in the existing review thread`}
-                                >
-                                  {rereviewing ? (
-                                    <LoaderCircle className="spin" size={16} />
-                                  ) : (
-                                    <RefreshCw size={16} />
-                                  )}
-                                  {rereviewing ? "Starting…" : "Re-review"}
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                className={
-                                  pullRequest.review_is_stale
-                                    ? "github-primary-action github-thread-action"
-                                    : "github-primary-action"
-                                }
-                                onClick={() => {
-                                  if (pullRequest.linked_thread_root_id) {
-                                    onOpenThread(pullRequest.linked_thread_root_id);
-                                  }
-                                }}
-                              >
-                                Open thread
-                              </button>
-                            </>
-                          ) : (
-                            <button
-                              type="button"
-                              className="github-primary-action"
-                              disabled={agents.length === 0}
-                              onClick={() => chooseReviewAgent(pullRequest)}
-                              title={
-                                agents.length === 0
-                                  ? "Add an agent to review this pull request"
-                                  : undefined
-                              }
-                            >
-                              <Bot size={16} />
-                              Review with agent
-                            </button>
-                          )}
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
+                        repository={binding.name_with_owner}
+                        pullRequest={pullRequest}
+                        notification={notificationFor("PullRequest", pullRequest.number)}
+                        selected={selectedRowKey === `pull:${pullRequest.number}`}
+                        highlightTerms={pullHighlightTerms}
+                        canReview={agents.length > 0}
+                        rereviewing={rereviewingPullNumber === pullRequest.number}
+                        rereviewBusy={rereviewingPullNumber !== null}
+                        onOpen={(pr, notification) => {
+                          void openGithubUrl(notification?.unread ? notification.url : pr.url);
+                          readNotification(notification ?? null);
+                        }}
+                        onDone={(target) => void markNotification(target, "done")}
+                        onOpenThread={onOpenThread}
+                        onReview={chooseReviewAgent}
+                        onRereview={(pr) => void rereviewPullRequest(pr)}
+                      />
+                    ))}
+                  </div>
+                  {extraPullMatchesOutsideFilter > 0 && (
+                    <div className="github-inbox-scope-hint">
+                      <span>
+                        {extraPullMatchesOutsideFilter} more matching {extraPullMatchesOutsideFilter === 1 ? "PR" : "PRs"} in All mine
+                      </span>
+                      <button type="button" onClick={() => setPullRequestFilter("all")}>
+                        Show all {allMatchingPullRequests.length}
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
             </section>
           ) : (
             <section className="github-queue github-issue-queue" aria-label="GitHub issues">
-              <div className="github-issue-controls">
-                <div className="github-issue-filters" role="group" aria-label="Filter issues">
-                  {([
-                    ["related", "Related"],
-                    ["assigned", "Assigned"],
-                    ["authored", "Authored"],
-                    ["linked", "Linked"],
-                    ["open", "Open"],
-                  ] as Array<[GithubIssueFilter, string]>).map(([filter, label]) => (
-                    <button
-                      type="button"
-                      className={issueFilter === filter ? "active" : ""}
-                      aria-pressed={issueFilter === filter}
-                      onClick={() => setIssueFilter(filter)}
-                      key={filter}
-                    >
-                      {label}
-                      <span>{issueCounts[filter]}</span>
-                    </button>
-                  ))}
-                </div>
-                <label className="github-issue-search">
-                  <Search size={15} />
+              <div className="github-panel-controls">
+                <label className="github-inbox-search">
+                  <Search size={15} className="github-inbox-search-icon" aria-hidden="true" />
                   <input
+                    ref={searchInputRef}
                     type="search"
                     value={issueSearch}
                     onChange={(event) => setIssueSearch(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Escape" && issueSearch) {
-                        event.preventDefault();
-                        setIssueSearch("");
-                      }
-                    }}
-                    placeholder="Search title, # or label"
+                    placeholder="Search title, #number, @author, org, label:, assignee:, is:linked…"
                     aria-label="Search GitHub issues"
                     enterKeyHint="search"
                   />
-                  {issueSearch && (
+                  {issueSearch ? (
                     <button
                       type="button"
-                      className="github-search-clear"
+                      className="github-inbox-search-clear"
                       aria-label="Clear search"
                       onClick={() => setIssueSearch("")}
                     >
                       <X size={14} />
                     </button>
+                  ) : (
+                    <kbd className="github-inbox-search-kbd" aria-hidden="true">/</kbd>
                   )}
                 </label>
+                <div className="github-panel-toolbar-row">
+                  <div className="github-issue-filters" role="group" aria-label="Filter issues">
+                    {([
+                      ["related", "Related"],
+                      ["assigned", "Assigned"],
+                      ["authored", "Authored"],
+                      ["linked", "Linked"],
+                      ["open", "Open"],
+                    ] as Array<[GithubIssueFilter, string]>).map(([filter, label]) => (
+                      <button
+                        type="button"
+                        className={issueFilter === filter ? "active" : ""}
+                        aria-pressed={issueFilter === filter}
+                        onClick={() => setIssueFilter(filter)}
+                        key={filter}
+                      >
+                        {label}
+                        <span>{issueCounts[filter]}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="github-panel-toolbar-right">
+                    <span className="github-inbox-count">
+                      {filteredIssues.length} {filteredIssues.length === 1 ? "issue" : "issues"}
+                    </span>
+                    {(trimmedIssueSearch || issueFilter !== "related") && (
+                      <button
+                        type="button"
+                        className="github-inbox-reset"
+                        onClick={() => {
+                          setIssueSearch("");
+                          setIssueFilter("related");
+                        }}
+                      >
+                        <RotateCcw size={12} aria-hidden="true" />
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
 
               {error && <div className="github-inline-error" role="alert">{error}</div>}
@@ -1450,146 +1549,86 @@ export function GithubPanel({
               ) : filteredIssues.length === 0 ? (
                 <div className="empty-state compact github-empty-state">
                   <CircleDot size={32} />
-                  <h2>{issueSearch.trim() ? "No matching issues" : "No open issues"}</h2>
+                  <h2>{trimmedIssueSearch ? "No matching issues" : "No open issues"}</h2>
                   <p>
-                    {issueSearch.trim()
-                      ? "Try another word or filter."
-                      : `No open issues match the ${issueFilter} filter for @${binding.review_login}.`}
+                    {extraIssueMatchesOutsideFilter > 0
+                      ? `${allMatchingIssues.length} matching ${allMatchingIssues.length === 1 ? "issue" : "issues"} in Open.`
+                      : trimmedIssueSearch
+                        ? "Try another word, qualifier, or filter."
+                        : `No open issues match the ${issueFilter} filter for @${binding.review_login}.`}
                   </p>
-                  {(issueSearch.trim() || issueFilter !== "open") && (
-                    <button
-                      type="button"
-                      className="empty-state-action"
-                      onClick={() => {
-                        setIssueSearch("");
-                        setIssueFilter("open");
-                      }}
-                    >
-                      <RotateCcw size={14} />
-                      Show all open issues
-                    </button>
-                  )}
+                  <div className="github-inbox-empty-actions">
+                    {extraIssueMatchesOutsideFilter > 0 ? (
+                      <button
+                        type="button"
+                        className="empty-state-action"
+                        onClick={() => setIssueFilter("open")}
+                      >
+                        Show all {allMatchingIssues.length} {allMatchingIssues.length === 1 ? "match" : "matches"}
+                      </button>
+                    ) : (trimmedIssueSearch || issueFilter !== "open") ? (
+                      <button
+                        type="button"
+                        className="empty-state-action"
+                        onClick={() => {
+                          setIssueSearch("");
+                          setIssueFilter("open");
+                        }}
+                      >
+                        <RotateCcw size={14} />
+                        Show all open issues
+                      </button>
+                    ) : null}
+                    {trimmedIssueSearch && (
+                      <button
+                        type="button"
+                        className="github-inbox-empty-secondary"
+                        onClick={() => void openGithubUrl(githubExternalSearchUrl(trimmedIssueSearch, binding.name_with_owner))}
+                      >
+                        <ExternalLink size={14} />
+                        Search on GitHub
+                      </button>
+                    )}
+                  </div>
                 </div>
               ) : (
-                <div className="github-issue-list">
-                  {filteredIssues.map((issue) => {
-                    const linked = Boolean(issue.linked_thread_root_id);
-                    const relation = issueRelation(issue, binding.review_login);
-                    const notification = notificationFor("Issue", issue.number);
-                    const unread = Boolean(notification?.unread);
-                    return (
-                      <article
-                        className={[
-                          "github-issue-card",
-                          linked ? "linked" : "",
-                          unread ? "unread" : "",
-                        ].filter(Boolean).join(" ")}
+                <>
+                  <div className="github-issue-list github-inbox-list" data-layout="issues">
+                    <GithubTableHeader layout="issues" />
+                    {filteredIssues.map((issue) => (
+                      <GithubIssueTableRow
                         key={issue.number}
-                      >
-                        <div className="github-issue-main">
-                          <div className="github-issue-eyebrow">
-                            <CircleDot size={13} className="state-open" aria-hidden="true" />
-                            <span>Issue #{issue.number}</span>
-                            {unread && notification && (
-                              <mark className="notification" title="Unread in your GitHub inbox">
-                                {githubInboxReasonLabel(notification.reason)}
-                              </mark>
-                            )}
-                            {relation.assigned && issueFilter !== "assigned" && (
-                              <mark className="attention">Assigned</mark>
-                            )}
-                            {relation.authored && issueFilter !== "authored" && (
-                              <mark>Authored</mark>
-                            )}
-                            {relation.involved && <mark>Involved</mark>}
-                            {linked && (
-                              <mark
-                                className="linked"
-                                title={issue.linked_assignee_name ?? undefined}
-                              >
-                                Task #{issue.linked_task_number}
-                                {issue.linked_task_status
-                                  ? ` · ${statusLabel(issue.linked_task_status)}`
-                                  : ""}
-                              </mark>
-                            )}
-                          </div>
-                          <div className="github-issue-title-row">
-                            <button
-                              type="button"
-                              className="github-issue-title"
-                              onClick={() => {
-                                openIssue(issue);
-                                readNotification(notification);
-                              }}
-                            >
-                              <span className="github-card-title-text">{issue.title}</span>
-                            </button>
-                            <button
-                              type="button"
-                              className="github-issue-external"
-                              onClick={() => {
-                                void openGithubUrl(notification?.unread ? notification.url : issue.url);
-                                readNotification(notification);
-                              }}
-                              aria-label={`Open issue #${issue.number} on GitHub`}
-                              title="Open on GitHub"
-                            >
-                              <ExternalLink size={14} />
-                            </button>
-                          </div>
-                          {issue.labels.length > 0 && (
-                            <div className="github-issue-labels">
-                              {issue.labels.slice(0, 3).map((label) => (
-                                <span style={issueLabelStyle(label)} key={label.name}>
-                                  {label.name}
-                                </span>
-                              ))}
-                              {issue.labels.length > 3 && (
-                                <span className="overflow">+{issue.labels.length - 3}</span>
-                              )}
-                            </div>
-                          )}
-                          <GithubIssueCardMeta
-                            repository={binding.name_with_owner}
-                            issue={issue}
-                            unread={unread}
-                          />
-                        </div>
-                        <div className="github-pull-actions">
-                          {linked ? (
-                            <button
-                              type="button"
-                              className="github-primary-action"
-                              onClick={() => {
-                                if (issue.linked_thread_root_id) {
-                                  onOpenThread(issue.linked_thread_root_id);
-                                }
-                              }}
-                            >
-                              Open thread
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              className="github-primary-action"
-                              disabled={agents.length === 0}
-                              onClick={() => openIssue(issue)}
-                              title={
-                                agents.length === 0
-                                  ? "Add an agent to investigate this issue"
-                                  : undefined
-                              }
-                            >
-                              <Bot size={16} />
-                              Investigate
-                            </button>
-                          )}
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
+                        repository={binding.name_with_owner}
+                        issue={issue}
+                        relation={issueRelation(issue, binding.review_login)}
+                        notification={notificationFor("Issue", issue.number)}
+                        selected={selectedRowKey === `issue:${issue.number}`}
+                        highlightTerms={issueHighlightTerms}
+                        canInvestigate={agents.length > 0}
+                        onOpenDrawer={(target, notification) => {
+                          openIssue(target);
+                          readNotification(notification ?? null);
+                        }}
+                        onOpenGithub={(target, notification) => {
+                          void openGithubUrl(notification?.unread ? notification.url : target.url);
+                          readNotification(notification ?? null);
+                        }}
+                        onDone={(target) => void markNotification(target, "done")}
+                        onOpenThread={onOpenThread}
+                      />
+                    ))}
+                  </div>
+                  {extraIssueMatchesOutsideFilter > 0 && (
+                    <div className="github-inbox-scope-hint">
+                      <span>
+                        {extraIssueMatchesOutsideFilter} more matching {extraIssueMatchesOutsideFilter === 1 ? "issue" : "issues"} in Open
+                      </span>
+                      <button type="button" onClick={() => setIssueFilter("open")}>
+                        Show all {allMatchingIssues.length}
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
             </section>
           )}
