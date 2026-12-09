@@ -25,6 +25,7 @@ import {
   githubAuthorOrgBadge,
   githubAuthorOrgSearchTerms,
   githubAuthorPrBadge,
+  githubDiffStats,
   githubDiscussionSummary,
   githubInboxDetailKey,
   githubReactionEmoji,
@@ -267,6 +268,28 @@ test("author organization badge formats source tooltip, public orgs, and search 
   );
 });
 
+test("diff stats format PR additions, deletions, and changed files while omitting issues", () => {
+  const normal = githubDiffStats(detailFixture({ additions: 412, deletions: 38, changed_files: 9 }));
+  assert.equal(normal?.additionsLabel, "+412");
+  assert.equal(normal?.deletionsLabel, "-38");
+  assert.equal(normal?.filesLabel, "9 files");
+  assert.equal(normal?.compactFilesLabel, "9f");
+  assert.equal(normal?.title, "+412 / -38 lines across 9 files");
+
+  const large = githubDiffStats(detailFixture({ additions: 12480, deletions: 1500, changed_files: 1 }));
+  assert.equal(large?.additionsLabel, "+12.5k");
+  assert.equal(large?.deletionsLabel, "-1,500");
+  assert.equal(large?.filesLabel, "1 file");
+  assert.equal(large?.title, "+12,480 / -1,500 lines across 1 file");
+
+  const zeroDiff = githubDiffStats(detailFixture({ additions: 0, deletions: 0, changed_files: 0 }));
+  assert.equal(zeroDiff?.additionsLabel, "+0");
+  assert.equal(zeroDiff?.deletionsLabel, "-0");
+
+  assert.equal(githubDiffStats(detailFixture({ additions: null, deletions: null })), null);
+  assert.equal(githubDiffStats(detailFixture({ kind: "issue", additions: 10, deletions: 2 })), null);
+});
+
 test("review badge distinguishes changes requested, approvals, and open PRs awaiting review", () => {
   const approved = githubReviewBadge(detailFixture({
     review_decision: "APPROVED",
@@ -340,17 +363,23 @@ test("seeded details hydrate synchronously, snapshot cleanly, and resist stale r
   seedGithubInboxDetails([olderResume], { fromResumeCopy: true, now: 3_000 });
   assert.equal(getGithubInboxDetail(key)?.review_decision, "APPROVED");
 
-  // Updating author organization during revalidation updates the cached detail object.
+  // Updating author organization or PR diff stats during revalidation updates the cached detail object.
   const withOrg = detailFixture({
     author_login: "alice",
     review_decision: "APPROVED",
     author_org: "Acme Corp",
     author_org_source: "company",
     author_orgs: ["acme-hq"],
+    additions: 128,
+    deletions: 19,
+    changed_files: 4,
   });
   seedGithubInboxDetails([withOrg], { fromResumeCopy: false, now: 4_000 });
   assert.equal(getGithubInboxDetail(key)?.author_org, "Acme Corp");
   assert.deepEqual(getGithubInboxDetail(key)?.author_orgs, ["acme-hq"]);
+  assert.equal(getGithubInboxDetail(key)?.additions, 128);
+  assert.equal(getGithubInboxDetail(key)?.deletions, 19);
+  assert.equal(getGithubInboxDetail(key)?.changed_files, 4);
 
   const snap = snapshotGithubInboxDetails();
   assert.equal(snap.length, 1);

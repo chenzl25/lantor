@@ -104,7 +104,9 @@ const detailFixtures = () => ({
     name_with_owner: "org/repo", number: 101, kind: "pull", state: "open", is_draft: false,
     author_login: "alice", author_avatar_url: avatarDataUrl("A"), author_association: "CONTRIBUTOR",
     author_org: "Acme Corp", author_org_source: "company", author_orgs: ["org", "acme-hq"],
-    author_pr_count: 14, author_merged_pr_count: 11, review_decision: "APPROVED",
+    author_pr_count: 14, author_merged_pr_count: 11,
+    additions: 412, deletions: 38, changed_files: 9,
+    review_decision: "APPROVED",
     approvers: [
       { login: "bob", avatar_url: avatarDataUrl("B") },
       { login: "carol", avatar_url: avatarDataUrl("C") },
@@ -132,7 +134,9 @@ const detailFixtures = () => ({
     name_with_owner: "org/repo", number: 103, kind: "pull", state: "merged", is_draft: false,
     author_login: "henry", author_avatar_url: avatarDataUrl("H"), author_association: "MEMBER",
     author_org: "Core Labs", author_org_source: "company", author_orgs: ["core-labs"],
-    author_pr_count: 25, author_merged_pr_count: 24, review_decision: "APPROVED",
+    author_pr_count: 25, author_merged_pr_count: 24,
+    additions: 64, deletions: 12, changed_files: 3,
+    review_decision: "APPROVED",
     approvers: [{ login: "alice", avatar_url: avatarDataUrl("A") }], changes_requested_by: [],
     reactions: [], comments_count: 1, reviews_count: 1,
     last_comment_at: minutesAgo(90), last_comment_author: "alice",
@@ -143,7 +147,9 @@ const detailFixtures = () => ({
     name_with_owner: "org/repo", number: 105, kind: "pull", state: "open", is_draft: false,
     author_login: "frank", author_avatar_url: avatarDataUrl("F"), author_association: "FIRST_TIME_CONTRIBUTOR",
     author_org: "cloud-labs.io", author_org_source: "commit_email", author_orgs: ["cloud-labs"],
-    author_pr_count: 1, author_merged_pr_count: 0, review_decision: "CHANGES_REQUESTED",
+    author_pr_count: 1, author_merged_pr_count: 0,
+    additions: 1136, deletions: 96, changed_files: 14,
+    review_decision: "CHANGES_REQUESTED",
     approvers: [], changes_requested_by: [{ login: "bob", avatar_url: avatarDataUrl("B") }],
     reactions: [],
     comments_count: 0, reviews_count: 1,
@@ -325,6 +331,9 @@ async function run(engine, name, contextOptions) {
     await row101Org.waitFor();
     assert.ok((await row101Org.getAttribute("title"))?.includes("GitHub profile company"), name);
     await row101.locator(".github-inbox-pr-count", { hasText: "14 PRs" }).waitFor();
+    await row101.locator(".github-inbox-diff-add", { hasText: "+412" }).waitFor();
+    await row101.locator(".github-inbox-diff-del", { hasText: "-38" }).waitFor();
+    await row101.locator(".github-inbox-diff-files", { hasText: "9 files" }).waitFor();
     await row101.locator(".github-inbox-review-badge.approved", { hasText: "2 approved" }).waitFor();
     await row101.locator(".github-inbox-reaction", { hasText: "👍" }).filter({ hasText: "3" }).waitFor();
     await row101.locator(".github-inbox-activity", { hasText: "@carol" }).waitFor();
@@ -333,9 +342,12 @@ async function run(engine, name, contextOptions) {
     const row102 = panel.locator('.github-inbox-row[data-thread-id="102"]');
     await row102.locator(".github-inbox-author", { hasText: "@eve" }).waitFor();
     assert.equal(await row102.locator(".github-inbox-author-org").count(), 0, `${name}: omits empty org badge`);
+    assert.equal(await row102.locator(".github-inbox-diff").count(), 0, `${name}: omits PR diff stats on issues`);
     const row105 = panel.locator('.github-inbox-row[data-thread-id="105"]');
     await row105.locator(".github-inbox-author-org", { hasText: "cloud-labs.io" }).waitFor();
     await row105.locator(".github-inbox-pr-count.first-time", { hasText: "1st PR" }).waitFor();
+    await row105.locator(".github-inbox-diff-add", { hasText: "+1,136" }).waitFor();
+    await row105.locator(".github-inbox-diff-del", { hasText: "-96" }).waitFor();
     await row105.locator(".github-inbox-review-badge.changes", { hasText: "Changes requested" }).waitFor();
     // Desktop renders aligned table columns under a sticky header; phones hide
     // the header and stack cleanly without horizontal overflow.
@@ -345,16 +357,20 @@ async function run(engine, name, contextOptions) {
       const listBox = list.getBoundingClientRect();
       const headVisible = getComputedStyle(head).display !== "none";
       const rows = [...node.querySelectorAll(".github-inbox-row")];
-      const cols = ["author", "review", "activity", "updated"].map(col => {
-        const thBox = head.querySelector(`.github-inbox-th-${col}`).getBoundingClientRect();
-        const boxes = rows.map(row => row.querySelector(`.github-inbox-cell-${col}`).getBoundingClientRect());
-        return {
-          col,
-          thLeft: thBox.left,
-          maxDeltaFromHeader: Math.max(...boxes.map(box => Math.abs(box.left - thBox.left))),
-          maxRightOverflow: Math.max(...boxes.map(box => box.right - listBox.right)),
-        };
-      });
+      const cols = ["diff", "author", "review", "activity", "updated"]
+        .map(col => {
+          const th = head.querySelector(`.github-inbox-th-${col}`);
+          if (!th || getComputedStyle(th).display === "none") return null;
+          const thBox = th.getBoundingClientRect();
+          const boxes = rows.map(row => row.querySelector(`.github-inbox-cell-${col}`).getBoundingClientRect());
+          return {
+            col,
+            thLeft: thBox.left,
+            maxDeltaFromHeader: Math.max(...boxes.map(box => Math.abs(box.left - thBox.left))),
+            maxRightOverflow: Math.max(...boxes.map(box => box.right - listBox.right)),
+          };
+        })
+        .filter(Boolean);
       const badgeOverflow = Math.max(
         0,
         ...[...node.querySelectorAll(".github-inbox-review-badge")].map(
@@ -373,6 +389,7 @@ async function run(engine, name, contextOptions) {
       assert.ok(tableMetrics.pageOverflowX <= 0, `${name}: mobile has no horizontal overflow (${tableMetrics.pageOverflowX})`);
     } else {
       assert.equal(tableMetrics.headVisible, true, `${name}: desktop shows table column header`);
+      assert.deepEqual(tableMetrics.cols.map(col => col.col), ["diff", "author", "review", "updated"], `${name}: standard desktop columns`);
       for (const col of tableMetrics.cols) {
         assert.ok(col.maxDeltaFromHeader <= 1, `${name}: ${col.col} cells align with header (${col.maxDeltaFromHeader}px)`);
         assert.ok(col.maxRightOverflow <= 1, `${name}: ${col.col} stays inside table (${col.maxRightOverflow}px)`);
@@ -560,6 +577,9 @@ async function runLinked(engine, name, contextOptions) {
     await card.locator(".github-inbox-author", { hasText: "@frank" }).waitFor();
     await card.locator(".github-inbox-author-org", { hasText: "cloud-labs.io" }).waitFor();
     await card.locator(".github-inbox-pr-count.first-time", { hasText: "1st PR" }).waitFor();
+    await card.locator(".github-inbox-diff-add", { hasText: "+1,136" }).waitFor();
+    await card.locator(".github-inbox-diff-del", { hasText: "-96" }).waitFor();
+    await card.locator(".github-inbox-diff-files", { hasText: "14f" }).waitFor();
     await card.locator(".github-inbox-review-badge.changes", { hasText: "Changes requested" }).waitFor();
     // PR search also matches by the author's organization.
     const prSearch = page.getByLabel("Search GitHub pull requests");
@@ -655,6 +675,22 @@ async function runLongNames(engine, name) {
     assert.ok(fit.panelWidth > 1400, `${name}: the panel is ${fit.panelWidth}px wide`);
     assert.equal(fit.buttons.length, 3, name);
     assert.ok(fit.buttons.every(button => button.inside && button.counted), `${name}: ${JSON.stringify(fit.buttons)}`);
+    // Wide desktop shows all 6 columns including Diff and Activity aligned under the header.
+    const wideCols = await panel.evaluate(node => {
+      const head = node.querySelector(".github-inbox-table-head");
+      const rows = [...node.querySelectorAll(".github-inbox-row")];
+      return ["diff", "author", "review", "activity", "updated"].map(col => {
+        const th = head.querySelector(`.github-inbox-th-${col}`);
+        const thBox = th.getBoundingClientRect();
+        const boxes = rows.map(row => row.querySelector(`.github-inbox-cell-${col}`).getBoundingClientRect());
+        return {
+          col,
+          visible: getComputedStyle(th).display !== "none",
+          maxDelta: Math.max(...boxes.map(box => Math.abs(box.left - thBox.left))),
+        };
+      });
+    });
+    assert.ok(wideCols.every(col => col.visible && col.maxDelta <= 1), `${name}: wide 6-col alignment ${JSON.stringify(wideCols)}`);
     console.log(`ok - ${name}: long names`);
   } finally {
     await browser.close();

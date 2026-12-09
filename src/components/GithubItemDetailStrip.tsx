@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import {
   githubAuthorOrgBadge,
   githubAuthorPrBadge,
+  githubDiffStats,
   githubDiscussionSummary,
   githubReactionEmoji,
   githubReviewBadge,
@@ -166,6 +167,35 @@ export function GithubAuthorMeta({
   );
 }
 
+/** Pull request line additions, deletions, and changed file count. */
+export function GithubDiffMeta({
+  detail,
+  stacked = false,
+}: {
+  detail: GithubInboxDetail;
+  stacked?: boolean;
+}) {
+  const diff = githubDiffStats(detail);
+  if (!diff) return null;
+
+  return (
+    <span
+      className={`github-inbox-diff${stacked ? " github-inbox-diff-stacked" : ""}`}
+      title={diff.title}
+    >
+      <span className="github-inbox-diff-counts">
+        <span className="github-inbox-diff-add">{diff.additionsLabel}</span>
+        <span className="github-inbox-diff-del">{diff.deletionsLabel}</span>
+      </span>
+      {diff.filesLabel && (
+        <span className="github-inbox-diff-files">
+          {stacked ? diff.filesLabel : diff.compactFilesLabel}
+        </span>
+      )}
+    </span>
+  );
+}
+
 /** Review decision badge (approved / changes requested / needs review) and optional reactions. */
 export function GithubReviewMeta({
   detail,
@@ -286,6 +316,7 @@ export function GithubItemDetailStrip({
       aria-label="GitHub thread details"
     >
       <GithubAuthorMeta detail={detail} />
+      <GithubDiffMeta detail={detail} />
       <GithubReviewMeta detail={detail} includeReactions />
       <GithubActivityMeta detail={detail} trailingUpdatedAt={trailingUpdatedAt} />
     </div>

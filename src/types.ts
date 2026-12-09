@@ -517,6 +517,9 @@ export type GithubInboxDetail = {
   author_orgs?: string[];
   author_pr_count: number | null;
   author_merged_pr_count: number | null;
+  additions?: number | null;
+  deletions?: number | null;
+  changed_files?: number | null;
   review_decision: string;
   approvers: GithubActorSummary[];
   changes_requested_by: GithubActorSummary[];

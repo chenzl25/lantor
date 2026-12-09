@@ -14,13 +14,14 @@ import {
 
 import { useRef } from "react";
 import { githubInboxItemState, githubInboxReasonLabel } from "../github-inbox";
-import { githubReviewBadge, useGithubInboxDetailState } from "../github-inbox-details";
+import { githubDiffStats, githubReviewBadge, useGithubInboxDetailState } from "../github-inbox-details";
 import { type GithubReferenceIndex, githubReferenceStatus } from "../github-references";
 import type { GithubInboxItem } from "../types";
 import { formatRelativeTime, formatTime } from "../ui-utils";
 import {
   GithubActivityMeta,
   GithubAuthorMeta,
+  GithubDiffMeta,
   GithubReviewMeta,
 } from "./GithubItemDetailStrip";
 import { GithubReferenceLink, GithubStatusIcon, useGithubReferenceItem } from "./GithubReferenceLink";
@@ -82,6 +83,7 @@ export function GithubInboxTableHeader() {
     <div className="github-inbox-table-head" aria-hidden="true">
       <span className="github-inbox-th-type" />
       <span className="github-inbox-th-main">Thread</span>
+      <span className="github-inbox-th-diff">Diff</span>
       <span className="github-inbox-th-author">Author</span>
       <span className="github-inbox-th-review">Review</span>
       <span className="github-inbox-th-activity">Activity</span>
@@ -118,6 +120,7 @@ export function GithubInboxRow({
   const threadRootId = item.thread_root_id;
   const showChannel = Boolean(channelName && onOpenChannel);
   const reason = githubInboxReasonLabel(item.reason);
+  const hasDiffStats = Boolean(detail && githubDiffStats(detail));
   const hasReviewOrReactions = Boolean(detail && (githubReviewBadge(detail) || detail.reactions.length > 0));
   const updated = (
     <time dateTime={item.updated_at} title={formatTime(item.updated_at)}>
@@ -225,6 +228,22 @@ export function GithubInboxRow({
             </div>
           )}
         </div>
+      </div>
+
+      <div className="github-inbox-cell github-inbox-cell-diff" aria-label="Diff stats">
+        {detail ? (
+          hasDiffStats ? (
+            <GithubDiffMeta detail={detail} stacked />
+          ) : (
+            <span className="github-inbox-cell-empty" aria-hidden="true">—</span>
+          )
+        ) : detailLoading && item.subject_type === "PullRequest" ? (
+          <div className="github-inbox-cell-skeleton" aria-hidden="true">
+            <span className="github-inbox-placeholder-pill short" />
+          </div>
+        ) : (
+          <span className="github-inbox-cell-empty" aria-hidden="true">—</span>
+        )}
       </div>
 
       <div className="github-inbox-cell github-inbox-cell-author" aria-label="Author">
