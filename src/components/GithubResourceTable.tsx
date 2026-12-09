@@ -63,6 +63,7 @@ export function GithubTableHeader({ layout = "default" }: { layout?: GithubTable
         <span className="github-inbox-th-labels">Labels</span>
         <span className="github-inbox-th-author">Author</span>
         <span className="github-inbox-th-activity">Activity</span>
+        <span className="github-inbox-th-lantor">Lantor</span>
         <span className="github-inbox-th-updated">Updated</span>
       </div>
     );
@@ -75,6 +76,7 @@ export function GithubTableHeader({ layout = "default" }: { layout?: GithubTable
       <span className="github-inbox-th-author">Author</span>
       <span className="github-inbox-th-review">Review</span>
       <span className="github-inbox-th-activity">Activity</span>
+      <span className="github-inbox-th-lantor">Lantor</span>
       <span className="github-inbox-th-updated">Updated</span>
     </div>
   );
@@ -105,6 +107,7 @@ export type GithubResourceRowProps = {
   authorCell: ReactNode;
   reviewCell?: ReactNode;
   activityCell: ReactNode;
+  lantorCell?: ReactNode;
   updatedTime: ReactNode;
   updatedSecondary?: ReactNode;
   onDone?: () => void;
@@ -136,6 +139,7 @@ export function GithubResourceRow({
   authorCell,
   reviewCell,
   activityCell,
+  lantorCell,
   updatedTime,
   updatedSecondary,
   onDone,
@@ -216,6 +220,14 @@ export function GithubResourceRow({
         {activityCell}
       </div>
 
+      <div
+        className="github-inbox-cell github-inbox-cell-lantor"
+        aria-label="Lantor actions"
+        onClick={(event) => event.stopPropagation()}
+      >
+        {lantorCell ?? <span className="github-inbox-cell-empty" aria-hidden="true">—</span>}
+      </div>
+
       <div className="github-inbox-cell github-inbox-cell-updated">
         <div className="github-inbox-row-end">
           {updatedTime}
@@ -286,6 +298,125 @@ export function GithubPullChecksChip({ pullRequest }: { pullRequest: GithubPullR
 
 function statusLabel(value: string | null) {
   return value ? value.replace(/_/g, " ") : "";
+}
+
+function compactStaleBadge(label: string) {
+  if (label === "New commits") return "New";
+  const match = /^(\+\d+)\s+commits?$/i.exec(label.trim());
+  return match ? match[1] : label;
+}
+
+export type GithubLantorActionsProps = {
+  threadRootId?: string | null;
+  linkedTaskNumber?: number | null;
+  linkedTaskStatus?: string | null;
+  linkedAssigneeName?: string | null;
+  showRereview?: boolean;
+  staleLabel?: string;
+  staleTitle?: string;
+  rereviewing?: boolean;
+  rereviewBusy?: boolean;
+  onRereview?: () => void;
+  onOpenThread?: () => void;
+  primaryActionLabel?: string;
+  primaryActionDisabled?: boolean;
+  primaryActionTitle?: string;
+  onPrimaryAction?: () => void;
+};
+
+/**
+ * Dedicated Lantor action stack rendered inside the aligned `Lantor` column:
+ * solid 28px buttons for Re-review, linked Task thread jump, and Agent dispatch.
+ */
+export function GithubLantorActions({
+  threadRootId = null,
+  linkedTaskNumber = null,
+  linkedTaskStatus = null,
+  linkedAssigneeName = null,
+  showRereview = false,
+  staleLabel = "New commits",
+  staleTitle,
+  rereviewing = false,
+  rereviewBusy = false,
+  onRereview,
+  onOpenThread,
+  primaryActionLabel,
+  primaryActionDisabled = false,
+  primaryActionTitle,
+  onPrimaryAction,
+}: GithubLantorActionsProps) {
+  const hasThread = Boolean(threadRootId && onOpenThread);
+  const hasRereview = Boolean(showRereview && hasThread && onRereview);
+  const hasPrimary = Boolean(!hasThread && primaryActionLabel && onPrimaryAction);
+  if (!hasThread && !hasPrimary) return null;
+
+  const taskText = linkedTaskNumber
+    ? `Task #${linkedTaskNumber}${linkedTaskStatus ? ` · ${statusLabel(linkedTaskStatus)}` : ""}`
+    : null;
+  const threadAriaLabel = taskText ? `Open Lantor thread · ${taskText}` : "Open Lantor thread";
+  const threadTitle = linkedAssigneeName
+    ? `Open Lantor thread · ${linkedAssigneeName}`
+    : "Open Lantor thread";
+  const rereviewTitle = staleTitle
+    ? `Re-review ${staleLabel.toLowerCase()} (${staleTitle})`
+    : "Re-review new commits in the existing review thread";
+
+  return (
+    <>
+      {hasRereview && (
+        <button
+          type="button"
+          className="github-lantor-btn github-inbox-rereview"
+          disabled={rereviewBusy}
+          title={rereviewTitle}
+          onClick={(event) => {
+            event.stopPropagation();
+            onRereview!();
+          }}
+        >
+          {rereviewing ? <LoaderCircle className="spin" size={13} /> : <RefreshCw size={13} />}
+          <span className="github-lantor-btn-label">{rereviewing ? "Starting…" : "Re-review"}</span>
+          {!rereviewing && (
+            <span className="github-lantor-btn-badge">{compactStaleBadge(staleLabel)}</span>
+          )}
+        </button>
+      )}
+      {hasThread && (
+        <button
+          type="button"
+          className={[
+            "github-lantor-btn",
+            "github-inbox-thread",
+            taskText ? (hasRereview ? "is-secondary" : "is-task") : "",
+          ].filter(Boolean).join(" ")}
+          title={threadTitle}
+          aria-label={threadAriaLabel}
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpenThread!();
+          }}
+        >
+          <MessageSquare size={13} aria-hidden="true" />
+          <span className="github-lantor-btn-label">{taskText ?? "Open Lantor thread"}</span>
+        </button>
+      )}
+      {hasPrimary && (
+        <button
+          type="button"
+          className="github-lantor-btn github-inbox-review"
+          disabled={primaryActionDisabled}
+          title={primaryActionTitle}
+          onClick={(event) => {
+            event.stopPropagation();
+            onPrimaryAction!();
+          }}
+        >
+          <Bot size={13} aria-hidden="true" />
+          <span className="github-lantor-btn-label">{primaryActionLabel}</span>
+        </button>
+      )}
+    </>
+  );
 }
 
 function issueLabelStyle(label: GithubLabel): CSSProperties {
@@ -389,27 +520,6 @@ export function GithubPullTableRow({
             </mark>
           )}
           {pullRequest.is_draft && <mark className="github-row-pill draft">Draft</mark>}
-          {linked && pullRequest.linked_task_number && (
-            <mark
-              className="github-row-pill linked"
-              title={pullRequest.linked_assignee_name ?? undefined}
-            >
-              Task #{pullRequest.linked_task_number}
-              {pullRequest.linked_task_status ? ` · ${statusLabel(pullRequest.linked_task_status)}` : ""}
-            </mark>
-          )}
-          {pullRequest.review_is_stale && (
-            <mark
-              className="github-row-pill stale"
-              title={
-                pullRequest.review_anchor_sha
-                  ? `Reviewed ${pullRequest.review_anchor_sha.slice(0, 7)}; current head ${pullRequest.head_sha.slice(0, 7)}`
-                  : undefined
-              }
-            >
-              {pullStaleReviewLabel(pullRequest)}
-            </mark>
-          )}
         </>
       }
       inlineEndMeta={
@@ -418,51 +528,30 @@ export function GithubPullTableRow({
           {updatedTime}
         </>
       }
-      sublineLinks={
-        linked ? (
-          <>
-            {pullRequest.review_is_stale && (
-              <button
-                type="button"
-                className="github-inbox-rereview"
-                disabled={rereviewBusy}
-                title="Re-review new commits in the existing review thread"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onRereview(pullRequest);
-                }}
-              >
-                {rereviewing ? <LoaderCircle className="spin" size={13} /> : <RefreshCw size={13} />}
-                {rereviewing ? "Starting…" : "Re-review"}
-              </button>
-            )}
-            <button
-              type="button"
-              className="github-inbox-thread"
-              onClick={(event) => {
-                event.stopPropagation();
-                if (pullRequest.linked_thread_root_id) onOpenThread(pullRequest.linked_thread_root_id);
-              }}
-            >
-              <MessageSquare size={13} />
-              Open thread
-            </button>
-          </>
-        ) : (
-          <button
-            type="button"
-            className="github-inbox-review"
-            disabled={!canReview}
-            title={!canReview ? "Add an agent to review this pull request" : undefined}
-            onClick={(event) => {
-              event.stopPropagation();
-              onReview(pullRequest);
-            }}
-          >
-            <Bot size={13} />
-            Review with agent
-          </button>
-        )
+      lantorCell={
+        <GithubLantorActions
+          threadRootId={pullRequest.linked_thread_root_id}
+          linkedTaskNumber={pullRequest.linked_task_number}
+          linkedTaskStatus={pullRequest.linked_task_status}
+          linkedAssigneeName={pullRequest.linked_assignee_name}
+          showRereview={pullRequest.review_is_stale}
+          staleLabel={pullStaleReviewLabel(pullRequest)}
+          staleTitle={
+            pullRequest.review_anchor_sha
+              ? `Reviewed ${pullRequest.review_anchor_sha.slice(0, 7)}; current head ${pullRequest.head_sha.slice(0, 7)}`
+              : undefined
+          }
+          rereviewing={rereviewing}
+          rereviewBusy={rereviewBusy}
+          onRereview={() => onRereview(pullRequest)}
+          onOpenThread={() => {
+            if (pullRequest.linked_thread_root_id) onOpenThread(pullRequest.linked_thread_root_id);
+          }}
+          primaryActionLabel="Review with agent"
+          primaryActionDisabled={!canReview}
+          primaryActionTitle={!canReview ? "Add an agent to review this pull request" : undefined}
+          onPrimaryAction={() => onReview(pullRequest)}
+        />
       }
       diffCell={
         detail ? (
@@ -616,15 +705,6 @@ export function GithubIssueTableRow({
               {reasonLabel}
             </mark>
           )}
-          {linked && issue.linked_task_number && (
-            <mark
-              className="github-row-pill linked"
-              title={issue.linked_assignee_name ?? undefined}
-            >
-              Task #{issue.linked_task_number}
-              {issue.linked_task_status ? ` · ${statusLabel(issue.linked_task_status)}` : ""}
-            </mark>
-          )}
         </>
       }
       inlineEndMeta={
@@ -633,34 +713,20 @@ export function GithubIssueTableRow({
           {updatedTime}
         </>
       }
-      sublineLinks={
-        linked ? (
-          <button
-            type="button"
-            className="github-inbox-thread"
-            onClick={(event) => {
-              event.stopPropagation();
-              if (issue.linked_thread_root_id) onOpenThread(issue.linked_thread_root_id);
-            }}
-          >
-            <MessageSquare size={13} />
-            Open thread
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="github-inbox-review"
-            disabled={!canInvestigate}
-            title={!canInvestigate ? "Add an agent to investigate this issue" : undefined}
-            onClick={(event) => {
-              event.stopPropagation();
-              onOpenDrawer(issue, notification);
-            }}
-          >
-            <Bot size={13} />
-            Investigate
-          </button>
-        )
+      lantorCell={
+        <GithubLantorActions
+          threadRootId={issue.linked_thread_root_id}
+          linkedTaskNumber={issue.linked_task_number}
+          linkedTaskStatus={issue.linked_task_status}
+          linkedAssigneeName={issue.linked_assignee_name}
+          onOpenThread={() => {
+            if (issue.linked_thread_root_id) onOpenThread(issue.linked_thread_root_id);
+          }}
+          primaryActionLabel="Investigate"
+          primaryActionDisabled={!canInvestigate}
+          primaryActionTitle={!canInvestigate ? "Add an agent to investigate this issue" : undefined}
+          onPrimaryAction={() => onOpenDrawer(issue, notification)}
+        />
       }
       labelsCell={
         issue.labels.length > 0 ? (

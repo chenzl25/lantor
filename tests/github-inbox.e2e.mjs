@@ -384,7 +384,7 @@ async function run(engine, name, contextOptions) {
       const listBox = list.getBoundingClientRect();
       const headVisible = getComputedStyle(head).display !== "none";
       const rows = [...node.querySelectorAll(".github-inbox-row")];
-      const cols = ["diff", "author", "review", "activity", "updated"]
+      const cols = ["diff", "author", "review", "activity", "lantor", "updated"]
         .map(col => {
           const th = head.querySelector(`.github-inbox-th-${col}`);
           if (!th || getComputedStyle(th).display === "none") return null;
@@ -416,7 +416,7 @@ async function run(engine, name, contextOptions) {
       assert.ok(tableMetrics.pageOverflowX <= 0, `${name}: mobile has no horizontal overflow (${tableMetrics.pageOverflowX})`);
     } else {
       assert.equal(tableMetrics.headVisible, true, `${name}: desktop shows table column header`);
-      assert.deepEqual(tableMetrics.cols.map(col => col.col), ["diff", "author", "review", "updated"], `${name}: standard desktop columns`);
+      assert.deepEqual(tableMetrics.cols.map(col => col.col), ["author", "review", "lantor", "updated"], `${name}: standard 1280px desktop columns prioritize Lantor`);
       for (const col of tableMetrics.cols) {
         assert.ok(col.maxDeltaFromHeader <= 1, `${name}: ${col.col} cells align with header (${col.maxDeltaFromHeader}px)`);
         assert.ok(col.maxRightOverflow <= 1, `${name}: ${col.col} stays inside table (${col.maxRightOverflow}px)`);
@@ -561,13 +561,19 @@ async function runLinked(engine, name, contextOptions) {
     assert.equal(await inboxRow("102").locator(".github-inbox-channel").count(), 0, `${name}: org/docs has no channel`);
     assert.equal(await inboxRow("104").locator(".github-inbox-channel").count(), 0, `${name}: the tab lists no advisories`);
     assert.equal(await inboxRow("101").getByRole("button", { name: "Review with agent" }).count(), 0, `${name}: reviewed already`);
-    await inboxRow("101").locator(".github-row-pill.linked", { hasText: "Task #7 · in review" }).waitFor();
-    await inboxRow("101").locator(".github-row-pill.stale", { hasText: "New commits" }).waitFor();
-    await inboxRow("101").getByRole("button", { name: "Re-review" }).waitFor();
+    await inboxRow("101").locator(".github-inbox-cell-lantor .github-inbox-thread", { hasText: "Task #7 · in review" }).waitFor();
+    await inboxRow("101").locator(".github-inbox-cell-lantor .github-inbox-rereview", { hasText: "Re-review" }).filter({ hasText: "New" }).waitFor();
     await inboxRow("103").locator(".github-inbox-author", { hasText: "@henry" }).waitFor();
     assert.equal(await inboxRow("103").getByRole("button", { name: "Review with agent" }).count(), 0, `${name}: merged PR hides Review with agent`);
     assert.equal(await inboxRow("103").getByRole("button", { name: "Re-review" }).count(), 0, `${name}: merged PR hides Re-review`);
-    await inboxRow("105").getByRole("button", { name: "Review with agent" }).waitFor();
+    await inboxRow("105").locator(".github-inbox-cell-lantor").getByRole("button", { name: "Review with agent" }).waitFor();
+    if (!mobile) {
+      // Clicking empty space inside the dedicated Lantor action column must not open GitHub or mark read.
+      await inboxRow("103").locator(".github-inbox-cell-lantor").click({ position: { x: 8, y: 8 } });
+      assert.deepEqual(await page.evaluate(() => window.__opened), [], `${name}: Lantor column click does not open GitHub`);
+      const lantorBtnBox = await inboxRow("105").locator(".github-inbox-cell-lantor .github-inbox-review").boundingBox();
+      assert.ok(lantorBtnBox && lantorBtnBox.height >= 28, `${name}: desktop Lantor button is at least 28px tall (${lantorBtnBox?.height}px)`);
+    }
     if (mobile) {
       // A tap just above or below a link still hits it, not the row that
       // would open GitHub and mark the thread read.
@@ -593,9 +599,8 @@ async function runLinked(engine, name, contextOptions) {
     // Rich details and stale review actions also render in the channel's Notifications tab, even when a PR is not in review_requests.
     const channelRow101 = list.locator('.github-inbox-row[data-thread-id="101"]');
     await channelRow101.locator(".github-inbox-review-badge.approved", { hasText: "2 approved" }).waitFor();
-    await channelRow101.locator(".github-row-pill.linked", { hasText: "Task #7 · in review" }).waitFor();
-    await channelRow101.locator(".github-row-pill.stale", { hasText: "New commits" }).waitFor();
-    await channelRow101.getByRole("button", { name: "Re-review" }).waitFor();
+    await channelRow101.locator(".github-inbox-cell-lantor .github-inbox-thread", { hasText: "Task #7 · in review" }).waitFor();
+    await channelRow101.locator(".github-inbox-cell-lantor .github-inbox-rereview", { hasText: "Re-review" }).filter({ hasText: "New" }).waitFor();
     const notifSearch = page.getByRole("searchbox", { name: "Search GitHub notifications" });
     await notifSearch.fill("Acme Corp");
     assert.deepEqual(
@@ -632,14 +637,19 @@ async function runLinked(engine, name, contextOptions) {
       const pullTable = await page.locator(".github-pull-list").evaluate(listNode => {
         const head = listNode.querySelector(".github-inbox-table-head");
         const rows = [...listNode.querySelectorAll(".github-inbox-row")];
-        const cols = ["diff", "author", "review", "updated"].map(col => {
-          const thBox = head.querySelector(`.github-inbox-th-${col}`).getBoundingClientRect();
-          const boxes = rows.map(row => row.querySelector(`.github-inbox-cell-${col}`).getBoundingClientRect());
-          return { col, maxDelta: Math.max(...boxes.map(box => Math.abs(box.left - thBox.left))) };
-        });
+        const cols = ["diff", "author", "review", "lantor", "updated"]
+          .map(col => {
+            const th = head.querySelector(`.github-inbox-th-${col}`);
+            if (!th || getComputedStyle(th).display === "none") return null;
+            const thBox = th.getBoundingClientRect();
+            const boxes = rows.map(row => row.querySelector(`.github-inbox-cell-${col}`).getBoundingClientRect());
+            return { col, maxDelta: Math.max(...boxes.map(box => Math.abs(box.left - thBox.left))) };
+          })
+          .filter(Boolean);
         return { headVisible: getComputedStyle(head).display !== "none", cols };
       });
       assert.equal(pullTable.headVisible, true, `${name}: PR tab shows unified table header`);
+      assert.ok(pullTable.cols.some(col => col.col === "lantor"), `${name}: PR tab includes aligned Lantor column`);
       assert.ok(pullTable.cols.every(col => col.maxDelta <= 1), `${name}: PR table columns align ${JSON.stringify(pullTable.cols)}`);
     }
     // PR search matches by org, qualifiers (review:changes, checks:pass), and highlights matching text.
@@ -723,8 +733,7 @@ async function runLinked(engine, name, contextOptions) {
     assert.deepEqual(calls("/api/rereview_github_pull_request"), [{ channelId, pullNumber: 101 }], name);
     await page.locator(`.thread [data-message-id="${reply.id}"]`).waitFor();
     panel = await openInbox(page, mobile);
-    await inboxRow("101").locator(".github-row-pill.linked", { hasText: "Task #7 · in progress" }).waitFor();
-    assert.equal(await inboxRow("101").locator(".github-row-pill.stale").count(), 0, `${name}: stale pill clears after Re-review`);
+    await inboxRow("101").locator(".github-inbox-cell-lantor .github-inbox-thread.is-task", { hasText: "Task #7 · in progress" }).waitFor();
     assert.equal(await inboxRow("101").getByRole("button", { name: "Re-review" }).count(), 0, `${name}: Re-review button clears after re-anchor`);
     assert.deepEqual(errors, []);
     console.log(`ok - ${name}: channel link`);
@@ -759,11 +768,11 @@ async function runLongNames(engine, name) {
     assert.ok(fit.panelWidth > 1400, `${name}: the panel is ${fit.panelWidth}px wide`);
     assert.equal(fit.buttons.length, 3, name);
     assert.ok(fit.buttons.every(button => button.inside && button.counted), `${name}: ${JSON.stringify(fit.buttons)}`);
-    // Wide desktop shows all 6 columns including Diff and Activity aligned under the header.
+    // Wide desktop shows all 7 columns including Diff, Activity, and Lantor aligned under the header.
     const wideCols = await panel.evaluate(node => {
       const head = node.querySelector(".github-inbox-table-head");
       const rows = [...node.querySelectorAll(".github-inbox-row")];
-      return ["diff", "author", "review", "activity", "updated"].map(col => {
+      return ["diff", "author", "review", "activity", "lantor", "updated"].map(col => {
         const th = head.querySelector(`.github-inbox-th-${col}`);
         const thBox = th.getBoundingClientRect();
         const boxes = rows.map(row => row.querySelector(`.github-inbox-cell-${col}`).getBoundingClientRect());
@@ -774,7 +783,7 @@ async function runLongNames(engine, name) {
         };
       });
     });
-    assert.ok(wideCols.every(col => col.visible && col.maxDelta <= 1), `${name}: wide 6-col alignment ${JSON.stringify(wideCols)}`);
+    assert.ok(wideCols.every(col => col.visible && col.maxDelta <= 1), `${name}: wide 7-col alignment ${JSON.stringify(wideCols)}`);
     console.log(`ok - ${name}: long names`);
   } finally {
     await browser.close();
@@ -797,8 +806,7 @@ async function runCacheAndSwr(engine, name, contextOptions) {
     const row101 = panel.locator('.github-inbox-row[data-thread-id="101"]');
     await row101.locator(".github-inbox-author", { hasText: "@alice" }).waitFor();
     await row101.locator(".github-inbox-review-badge.approved", { hasText: "2 approved" }).waitFor();
-    await row101.locator(".github-row-pill.stale", { hasText: "New commits" }).waitFor();
-    await row101.getByRole("button", { name: "Re-review" }).waitFor();
+    await row101.locator(".github-inbox-cell-lantor .github-inbox-rereview", { hasText: "Re-review" }).filter({ hasText: "New" }).waitFor();
     await page.waitForTimeout(120);
     const requested101 = calls("/api/lookup_github_inbox_details")
       .flatMap(args => args.items ?? [])

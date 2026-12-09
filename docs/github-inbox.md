@@ -63,15 +63,20 @@ quick filters:
   row, and `e` marks it Done.
 
 The list renders as a structured multi-column table (`Thread`, `Diff`, `Author`,
-`Review`, `Activity`, `Updated`) with a sticky header on desktop and
-container-responsive collapse on narrower panes and phones. Each row shows the
-thread's state icon (in GitHub's colors once the pull request or issue state is
-known from cached detail or `useGithubReferenceItem`), its title, reference, and
-Lantor actions in the first column, followed by aligned columns for pull request
-line additions/deletions and changed file count, author/organization/PR count,
-review decision and reactions, latest comments/pushes, and relative update time
-with reason. Unread rows are brighter, with a blue dot and a bold title; read
-merged/closed rows are visually quieter.
+`Review`, `Activity`, `Lantor`, `Updated`) with a sticky header on desktop, a
+single subtle vertical hairline isolating the interactive `Lantor` action column
+from read-only GitHub metadata, and container-responsive collapse on narrower
+panes and phones. Each row shows the thread's state icon (in GitHub's colors
+once the pull request or issue state is known from cached detail or
+`useGithubReferenceItem`), its title, reference, and channel link in the first
+column, aligned metadata columns for pull request line additions/deletions and
+changed file count, author/organization/PR count, review decision and reactions,
+and latest comments/pushes, followed by 28px solid/outlined Lantor action
+buttons (`Re-review`, clickable `Task #N · status` thread link, `Review with
+agent`, or `Investigate`) and relative update time with reason. Clicking inside
+the `Lantor` column never triggers the row's external GitHub navigation. Unread
+rows are brighter, with a blue dot and a bold title; read merged/closed rows are
+visually quieter.
 
 ## Read and done
 
