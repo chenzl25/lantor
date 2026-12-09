@@ -164,6 +164,9 @@ function detailsEqual(left: GithubInboxDetail | null, right: GithubInboxDetail |
     || !stringArraysEqual(left.author_orgs, right.author_orgs)
     || left.author_pr_count !== right.author_pr_count
     || left.author_merged_pr_count !== right.author_merged_pr_count
+    || (left.additions ?? null) !== (right.additions ?? null)
+    || (left.deletions ?? null) !== (right.deletions ?? null)
+    || (left.changed_files ?? null) !== (right.changed_files ?? null)
     || left.review_decision !== right.review_decision
     || left.comments_count !== right.comments_count
     || left.reviews_count !== right.reviews_count
@@ -947,6 +950,53 @@ export function githubAuthorPrBadge(detail: GithubInboxDetail): GithubAuthorPrBa
     label,
     title: parts.join(" · "),
     highlight: isFirstPr,
+  };
+}
+
+export type GithubDiffStats = {
+  additions: number;
+  deletions: number;
+  changedFiles: number | null;
+  additionsLabel: string;
+  deletionsLabel: string;
+  filesLabel: string | null;
+  compactFilesLabel: string | null;
+  title: string;
+};
+
+function formatDiffLineCount(count: number): string {
+  const safe = Math.max(0, Math.round(count));
+  if (safe >= 100_000) return `${Math.round(safe / 1000)}k`;
+  if (safe >= 10_000) return `${(safe / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  return safe.toLocaleString("en-US");
+}
+
+export function githubDiffStats(detail: GithubInboxDetail): GithubDiffStats | null {
+  if (detail.kind !== "pull") return null;
+  if (typeof detail.additions !== "number" || typeof detail.deletions !== "number") return null;
+  const additions = Math.max(0, Math.round(detail.additions));
+  const deletions = Math.max(0, Math.round(detail.deletions));
+  const changedFiles = typeof detail.changed_files === "number"
+    ? Math.max(0, Math.round(detail.changed_files))
+    : null;
+  const filesLabel = changedFiles === null
+    ? null
+    : `${changedFiles.toLocaleString("en-US")} ${changedFiles === 1 ? "file" : "files"}`;
+  const compactFilesLabel = changedFiles === null ? null : `${changedFiles}f`;
+  const exactAdditions = additions.toLocaleString("en-US");
+  const exactDeletions = deletions.toLocaleString("en-US");
+  const title = filesLabel
+    ? `+${exactAdditions} / -${exactDeletions} lines across ${filesLabel}`
+    : `+${exactAdditions} / -${exactDeletions} lines`;
+  return {
+    additions,
+    deletions,
+    changedFiles,
+    additionsLabel: `+${formatDiffLineCount(additions)}`,
+    deletionsLabel: `-${formatDiffLineCount(deletions)}`,
+    filesLabel,
+    compactFilesLabel,
+    title,
   };
 }
 

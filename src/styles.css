@@ -15589,8 +15589,8 @@ body.resizing-column * {
 
 /* One bordered structured table with hairline dividers and responsive container columns. */
 .github-inbox-list {
-  --github-inbox-updated-col: 96px;
-  --github-inbox-cols: 26px minmax(0, 1fr) 172px 168px 168px var(--github-inbox-updated-col);
+  --github-inbox-updated-col: 92px;
+  --github-inbox-cols: 26px minmax(0, 1fr) 104px 164px 168px 156px var(--github-inbox-updated-col);
   container-type: inline-size;
   container-name: github-inbox-table;
   overflow: clip;
@@ -15604,7 +15604,7 @@ body.resizing-column * {
   top: 0;
   z-index: 2;
   display: grid;
-  grid-template-areas: "type main author review activity updated";
+  grid-template-areas: "type main diff author review activity updated";
   grid-template-columns: var(--github-inbox-cols);
   align-items: center;
   column-gap: 12px;
@@ -15627,6 +15627,10 @@ body.resizing-column * {
   grid-area: main;
 }
 
+.github-inbox-th-diff {
+  grid-area: diff;
+}
+
 .github-inbox-th-author {
   grid-area: author;
 }
@@ -15646,7 +15650,7 @@ body.resizing-column * {
 
 .github-inbox-row {
   display: grid;
-  grid-template-areas: "type main author review activity updated";
+  grid-template-areas: "type main diff author review activity updated";
   grid-template-columns: var(--github-inbox-cols);
   align-items: start;
   column-gap: 12px;
@@ -15804,6 +15808,10 @@ body.resizing-column * {
   align-items: flex-start;
   gap: 4px;
   min-width: 0;
+}
+
+.github-inbox-cell-diff {
+  grid-area: diff;
 }
 
 .github-inbox-cell-author {
@@ -16075,6 +16083,56 @@ body.resizing-column * {
   color: var(--accent);
 }
 
+.github-inbox-diff {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  max-width: 100%;
+  font-size: var(--type-size-caption);
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.github-inbox-diff.github-inbox-diff-stacked {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  width: 100%;
+}
+
+.github-inbox-diff-counts {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  max-width: 100%;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--type-size-caption);
+  font-weight: var(--type-weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: 20px;
+}
+
+.github-inbox-diff:not(.github-inbox-diff-stacked) .github-inbox-diff-counts {
+  line-height: 18px;
+}
+
+.github-inbox-diff-add {
+  color: var(--status-success);
+}
+
+.github-inbox-diff-del {
+  color: var(--status-danger);
+}
+
+.github-inbox-diff-files {
+  color: var(--ink-muted);
+  font-size: var(--type-size-caption);
+  font-weight: var(--type-weight-regular);
+  line-height: 17px;
+}
+
 .github-inbox-review-badge {
   display: inline-flex;
   align-items: center;
@@ -16249,24 +16307,15 @@ body.resizing-column * {
   }
 }
 
-/* Standard desktop width (e.g. 1280px window): tighten fixed columns slightly so all
-   five table columns stay aligned while leaving comfortable width for the thread title. */
-@container github-inbox-table (max-width: 1039px) {
-  .github-inbox-table-head,
-  .github-inbox-row {
-    grid-template-columns: 24px minmax(0, 1fr) 156px 164px 146px var(--github-inbox-updated-col);
+/* Standard desktop width (e.g. 1280px window & channel GitHub tab): keep 5 aligned
+   columns including Diff, and tuck Activity cleanly beneath the thread column. */
+@container github-inbox-table (max-width: 1079px) {
+  .github-inbox-table-head {
+    grid-template-areas: "type main diff author review updated";
+    grid-template-columns: 24px minmax(0, 1fr) 98px 154px 164px var(--github-inbox-updated-col);
     column-gap: 10px;
     padding-left: 10px;
     padding-right: 12px;
-  }
-}
-
-/* Medium container (e.g., narrow window or split thread): keep 4 aligned table columns
-   and tuck Activity cleanly beneath the thread column so nothing overflows or disappears. */
-@container github-inbox-table (max-width: 859px) {
-  .github-inbox-table-head {
-    grid-template-areas: "type main author review updated";
-    grid-template-columns: 24px minmax(0, 1fr) 152px 164px var(--github-inbox-updated-col);
   }
 
   .github-inbox-th-activity {
@@ -16275,10 +16324,13 @@ body.resizing-column * {
 
   .github-inbox-row {
     grid-template-areas:
-      "type main author review updated"
-      ". activity activity activity updated";
-    grid-template-columns: 24px minmax(0, 1fr) 152px 164px var(--github-inbox-updated-col);
+      "type main diff author review updated"
+      ". activity activity activity activity updated";
+    grid-template-columns: 24px minmax(0, 1fr) 98px 154px 164px var(--github-inbox-updated-col);
+    column-gap: 10px;
     row-gap: 4px;
+    padding-left: 10px;
+    padding-right: 12px;
   }
 
   .github-inbox-cell-activity {
@@ -16293,6 +16345,43 @@ body.resizing-column * {
   }
 }
 
+/* Medium container (e.g., narrow window or split thread): keep 4 aligned table columns
+   and place Diff + Activity cleanly on the second row. */
+@container github-inbox-table (max-width: 879px) {
+  .github-inbox-table-head {
+    grid-template-areas: "type main author review updated";
+    grid-template-columns: 24px minmax(0, 1fr) 152px 164px var(--github-inbox-updated-col);
+  }
+
+  .github-inbox-th-diff,
+  .github-inbox-th-activity {
+    display: none;
+  }
+
+  .github-inbox-row {
+    grid-template-areas:
+      "type main author review updated"
+      ". diff activity activity updated";
+    grid-template-columns: 24px minmax(0, 1fr) 152px 164px var(--github-inbox-updated-col);
+    row-gap: 4px;
+  }
+
+  .github-inbox-diff.github-inbox-diff-stacked {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 6px;
+    width: auto;
+  }
+
+  .github-inbox-cell-diff:has(> .github-inbox-cell-empty:only-child) {
+    display: none;
+  }
+
+  .github-inbox-row:has(> .github-inbox-cell-diff > .github-inbox-cell-empty:only-child) .github-inbox-cell-activity {
+    grid-column: 2 / 5;
+  }
+}
+
 /* Compact container (mobile / narrow desktop pane): hide column headers and stack cleanly. */
 @container github-inbox-table (max-width: 719px) {
   .github-inbox-table-head {
@@ -16303,10 +16392,22 @@ body.resizing-column * {
     grid-template-areas:
       "type main updated"
       ". author updated"
+      ". diff diff"
       ". review review"
       ". activity activity";
     grid-template-columns: 26px minmax(0, 1fr) auto;
     row-gap: 5px;
+  }
+
+  .github-inbox-row:has(> .github-inbox-cell-diff > .github-inbox-cell-empty:only-child) .github-inbox-cell-activity {
+    grid-column: auto;
+  }
+
+  .github-inbox-diff.github-inbox-diff-stacked {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 6px;
+    width: auto;
   }
 
   .github-inbox-author.github-inbox-author-stacked {

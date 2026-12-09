@@ -62,14 +62,15 @@ quick filters:
   the panel, `↑`/`↓` (`j`/`k`) steps through rows, `Enter` opens the selected
   row, and `e` marks it Done.
 
-The list renders as a structured multi-column table (`Thread`, `Author`, `Review`,
-`Activity`, `Updated`) with a sticky header on desktop and container-responsive
-collapse on narrower panes and phones. Each row shows the thread's state icon (in
-GitHub's colors once the pull request or issue state is known from cached detail
-or `useGithubReferenceItem`), its title, reference, and Lantor actions in the
-first column, followed by aligned columns for author/organization/PR count, review
-decision and reactions, latest comments/pushes, and relative update time with
-reason. Unread rows are brighter, with a blue dot and a bold title; read
+The list renders as a structured multi-column table (`Thread`, `Diff`, `Author`,
+`Review`, `Activity`, `Updated`) with a sticky header on desktop and
+container-responsive collapse on narrower panes and phones. Each row shows the
+thread's state icon (in GitHub's colors once the pull request or issue state is
+known from cached detail or `useGithubReferenceItem`), its title, reference, and
+Lantor actions in the first column, followed by aligned columns for pull request
+line additions/deletions and changed file count, author/organization/PR count,
+review decision and reactions, latest comments/pushes, and relative update time
+with reason. Unread rows are brighter, with a blue dot and a bold title; read
 merged/closed rows are visually quieter.
 
 ## Read and done
@@ -133,10 +134,10 @@ count it; `github_repository_bound` does the same, and a new review or issue
 task also reloads the inbox for its thread link. The panel's actions return the
 stored inbox, so the panel updates without waiting for the event.
 
-Rich PR and issue details (author avatar, organization, and repo PR count,
-review decision and approvers, reactions, and recent comment/activity) are
-cached locally in SQLite (`github_inbox_detail_cache` and
-`github_author_repo_pr_cache`):
+Rich PR and issue details (PR additions/deletions/changed files, author avatar,
+organization, and repo PR count, review decision and approvers, reactions, and
+recent comment/activity) are cached locally in SQLite (`github_inbox_detail_cache`
+and `github_author_repo_pr_cache`):
 
 - Author organization is resolved in priority order from the same GraphQL batch
   at zero extra query cost: GitHub profile `company`, corporate commit email

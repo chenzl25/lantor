@@ -624,6 +624,9 @@ pub(crate) async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             author_org_avatar_url text not null default '',
             author_orgs_json text not null default '[]',
             detail_schema_version integer not null default 1,
+            additions integer,
+            deletions integer,
+            changed_files integer,
             review_decision text not null,
             approvers_json text not null,
             changes_requested_by_json text not null,
@@ -1231,6 +1234,15 @@ pub(crate) async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         "github_inbox_detail_cache",
         "detail_schema_version",
         "integer not null default 1",
+    )
+    .await?;
+    ensure_integer_column(pool, "github_inbox_detail_cache", "additions", "integer").await?;
+    ensure_integer_column(pool, "github_inbox_detail_cache", "deletions", "integer").await?;
+    ensure_integer_column(
+        pool,
+        "github_inbox_detail_cache",
+        "changed_files",
+        "integer",
     )
     .await?;
     backfill_reminder_recurrence_anchors(pool).await?;

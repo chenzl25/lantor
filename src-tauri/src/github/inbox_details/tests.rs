@@ -16,6 +16,9 @@ const DETAIL_BATCH_FIXTURE: &str = r#"{
             "updatedAt": "2026-12-04T10:00:00Z",
             "authorAssociation": "CONTRIBUTOR",
             "reviewDecision": "APPROVED",
+            "additions": 412,
+            "deletions": 38,
+            "changedFiles": 9,
             "author": {
                 "login": "alice",
                 "avatarUrl": "https://avatars.githubusercontent.com/u/1?s=64",
@@ -128,6 +131,9 @@ async fn lookup_fetches_details_and_author_pr_counts_with_caching() {
     assert_eq!(pr.author_orgs, vec!["org", "acme-hq"]);
     assert_eq!(pr.author_pr_count, Some(14));
     assert_eq!(pr.author_merged_pr_count, Some(11));
+    assert_eq!(pr.additions, Some(412));
+    assert_eq!(pr.deletions, Some(38));
+    assert_eq!(pr.changed_files, Some(9));
     assert_eq!(pr.review_decision, "APPROVED");
     assert_eq!(pr.approvers.len(), 2);
     assert_eq!(pr.approvers[0].login, "bob");
@@ -145,6 +151,9 @@ async fn lookup_fetches_details_and_author_pr_counts_with_caching() {
     assert_eq!(issue.kind, "issue");
     assert_eq!(issue.author_login, "eve");
     assert_eq!(issue.author_pr_count, None);
+    assert_eq!(issue.additions, None);
+    assert_eq!(issue.deletions, None);
+    assert_eq!(issue.changed_files, None);
     assert_eq!(issue.reactions.len(), 1);
     assert_eq!(issue.last_comment_author, "alice");
     assert_eq!(issue.last_activity_kind, "commented");
@@ -171,6 +180,9 @@ async fn lookup_fetches_details_and_author_pr_counts_with_caching() {
     assert_eq!(cached.items[0].author_org, "Acme Corp");
     assert_eq!(cached.items[0].author_org_source, "company");
     assert_eq!(cached.items[0].author_orgs, vec!["org", "acme-hq"]);
+    assert_eq!(cached.items[0].additions, Some(412));
+    assert_eq!(cached.items[0].deletions, Some(38));
+    assert_eq!(cached.items[0].changed_files, Some(9));
 
     // Newer notification updated_at invalidates the PR even within 10 minutes,
     // while author PR counts stay cached for 24 hours (only 1 detail query).
@@ -678,6 +690,9 @@ async fn legacy_v1_cached_merged_pr_revalidates_once_to_backfill_author_org() {
     .await
     .unwrap();
     assert_eq!(refreshed.items[0].author_org, "Acme Corp");
+    assert_eq!(refreshed.items[0].additions, Some(412));
+    assert_eq!(refreshed.items[0].deletions, Some(38));
+    assert_eq!(refreshed.items[0].changed_files, Some(9));
 
     let (no_calls, no_run) = runner(Vec::new());
     let after = lookup_with(
