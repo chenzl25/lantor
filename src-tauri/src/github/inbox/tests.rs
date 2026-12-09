@@ -886,7 +886,11 @@ async fn linked_pr_review_task_exposes_anchor_sha_and_task_metadata() {
     sync_with(&pool, at(NOW), github.runner()).await.unwrap();
     let inbox = load_github_inbox(&pool).await.unwrap();
 
-    let pr7 = inbox.items.iter().find(|item| item.thread_id == "7").unwrap();
+    let pr7 = inbox
+        .items
+        .iter()
+        .find(|item| item.thread_id == "7")
+        .unwrap();
     assert_eq!(pr7.review_channel_id, Some(channel_id));
     assert_eq!(pr7.review_anchor_sha.as_deref(), Some("aaa1111"));
     assert_eq!(pr7.linked_task_number, Some(42));
@@ -895,7 +899,11 @@ async fn linked_pr_review_task_exposes_anchor_sha_and_task_metadata() {
 
     // Unassigned review task keeps task metadata, but omits review_anchor_sha/review_channel_id
     // because rereview_github_pull_request requires a live assignee.
-    let pr8 = inbox.items.iter().find(|item| item.thread_id == "8").unwrap();
+    let pr8 = inbox
+        .items
+        .iter()
+        .find(|item| item.thread_id == "8")
+        .unwrap();
     assert_eq!(pr8.review_channel_id, None);
     assert_eq!(pr8.review_anchor_sha, None);
     assert_eq!(pr8.linked_task_number, Some(43));
