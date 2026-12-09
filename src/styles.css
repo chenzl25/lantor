@@ -15424,8 +15424,8 @@ body.resizing-column * {
 
 /* One bordered structured table with hairline dividers and responsive container columns. */
 .github-inbox-list {
-  --github-inbox-updated-col: 92px;
-  --github-inbox-cols: 26px minmax(0, 1fr) 104px 164px 168px 156px var(--github-inbox-updated-col);
+  --github-inbox-updated-col: 94px;
+  --github-inbox-cols: 26px minmax(0, 1fr) 86px 144px 162px 136px 190px var(--github-inbox-updated-col);
   container-type: inline-size;
   container-name: github-inbox-table;
   overflow: clip;
@@ -15439,7 +15439,7 @@ body.resizing-column * {
   top: 0;
   z-index: 2;
   display: grid;
-  grid-template-areas: "type main diff author review activity updated";
+  grid-template-areas: "type main diff author review activity lantor updated";
   grid-template-columns: var(--github-inbox-cols);
   align-items: center;
   column-gap: 12px;
@@ -15482,6 +15482,14 @@ body.resizing-column * {
   grid-area: activity;
 }
 
+.github-inbox-th-lantor {
+  grid-area: lantor;
+  margin-block: -7px;
+  padding-block: 7px;
+  padding-left: 12px;
+  border-left: 1px solid color-mix(in srgb, var(--line) 78%, transparent);
+}
+
 .github-inbox-th-updated {
   grid-area: updated;
   text-align: right;
@@ -15489,7 +15497,7 @@ body.resizing-column * {
 
 .github-inbox-row {
   display: grid;
-  grid-template-areas: "type main diff author review activity updated";
+  grid-template-areas: "type main diff author review activity lantor updated";
   grid-template-columns: var(--github-inbox-cols);
   align-items: start;
   column-gap: 12px;
@@ -15651,14 +15659,14 @@ body.resizing-column * {
 }
 
 /* Issues table layout: swap PR-only Diff/Review columns for Labels while keeping
-   identical sticky header, spacing, author/activity/updated rhythm, and breakpoints. */
+   identical sticky header, spacing, author/activity/lantor/updated rhythm, and breakpoints. */
 .github-inbox-list[data-layout="issues"] {
-  --github-inbox-issues-cols: 26px minmax(0, 1fr) 156px 164px 168px var(--github-inbox-updated-col);
+  --github-inbox-issues-cols: 26px minmax(0, 1fr) 144px 150px 148px 190px var(--github-inbox-updated-col);
 }
 
 .github-inbox-list[data-layout="issues"] .github-inbox-table-head,
 .github-inbox-list[data-layout="issues"] .github-inbox-row {
-  grid-template-areas: "type main labels author activity updated";
+  grid-template-areas: "type main labels author activity lantor updated";
   grid-template-columns: var(--github-inbox-issues-cols);
 }
 
@@ -15681,6 +15689,18 @@ body.resizing-column * {
 .github-inbox-cell-activity {
   grid-area: activity;
   gap: 3px;
+}
+
+.github-inbox-cell-lantor {
+  grid-area: lantor;
+  align-self: stretch;
+  justify-content: flex-start;
+  gap: 6px;
+  margin-block: -10px;
+  padding-block: 10px;
+  padding-left: 12px;
+  border-left: 1px solid color-mix(in srgb, var(--line) 78%, transparent);
+  cursor: default;
 }
 
 .github-inbox-cell-updated {
@@ -16088,46 +16108,118 @@ body.resizing-column * {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 12px;
+  gap: 4px 10px;
   margin-top: 0;
 }
 
-.github-inbox-thread,
-.github-inbox-channel,
-.github-inbox-review,
-.github-inbox-rereview {
+.github-inbox-channel {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 3px;
   padding: 0;
   border: 0;
   background: none;
-  color: var(--ink-secondary);
+  color: var(--ink-muted);
   font-size: var(--type-size-meta);
-  font-weight: var(--type-weight-semibold);
+  font-weight: var(--type-weight-medium);
+  cursor: pointer;
 }
 
-.github-inbox-review {
+.github-inbox-channel:hover:not(:disabled) {
+  color: var(--ink-primary);
+  text-decoration: underline;
+}
+
+/* Solid/outlined 28px action buttons inside the dedicated Lantor column. */
+.github-lantor-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  max-width: 100%;
+  padding: 0 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--surface-control);
+  color: var(--ink-secondary);
+  font-size: var(--type-size-caption);
+  font-weight: var(--type-weight-semibold);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out;
+}
+
+.github-lantor-btn svg {
+  flex: 0 0 auto;
+}
+
+.github-lantor-btn-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.github-lantor-btn:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--surface-control-hover);
+  color: var(--ink-primary);
+}
+
+.github-lantor-btn.github-inbox-review {
+  border-color: var(--accent-soft-border);
+  background: var(--accent-soft);
   color: var(--accent);
 }
 
-.github-inbox-rereview {
+.github-lantor-btn.github-inbox-review:hover:not(:disabled) {
+  border-color: var(--accent-soft-hover-border);
+  background: var(--accent-soft-hover);
+  color: var(--accent-soft-hover-ink);
+}
+
+.github-lantor-btn.github-inbox-rereview {
+  border-color: var(--status-warning-border);
+  background: var(--status-warning-soft);
   color: var(--status-warning);
 }
 
-.github-inbox-thread:disabled,
-.github-inbox-review:disabled,
-.github-inbox-rereview:disabled {
-  color: var(--ink-disabled);
-  cursor: default;
+.github-lantor-btn.github-inbox-rereview:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--status-warning) 48%, transparent);
+  background: color-mix(in srgb, var(--status-warning) 18%, var(--bg-panel));
+  color: var(--status-warning);
 }
 
-.github-inbox-thread:hover:not(:disabled),
-.github-inbox-channel:hover:not(:disabled),
-.github-inbox-review:hover:not(:disabled),
-.github-inbox-rereview:hover:not(:disabled) {
-  color: var(--ink-primary);
-  text-decoration: underline;
+.github-lantor-btn-badge {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--status-warning) 18%, transparent);
+  color: inherit;
+  font-size: 10px;
+  font-weight: var(--type-weight-bold);
+  line-height: 14px;
+}
+
+.github-lantor-btn.github-inbox-thread.is-task {
+  border-color: var(--status-success-border);
+  background: var(--status-success-soft);
+  color: var(--status-success);
+}
+
+.github-lantor-btn.github-inbox-thread.is-task:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--status-success) 48%, transparent);
+  background: color-mix(in srgb, var(--status-success) 20%, var(--bg-panel));
+  color: var(--status-success);
+}
+
+.github-lantor-btn:disabled {
+  opacity: 0.55;
+  color: var(--ink-disabled);
+  cursor: default;
 }
 
 /* A thread opened from the GitHub inbox, in its channel's GitHub tab. */
@@ -16176,12 +16268,13 @@ body.resizing-column * {
   }
 }
 
-/* Standard desktop width (e.g. 1280px window & channel GitHub tab): keep 5 aligned
-   columns including Diff, and tuck Activity cleanly beneath the thread column. */
-@container github-inbox-table (max-width: 1079px) {
+/* Standard desktop width (e.g. 1512px MacBook & channel GitHub tab): prioritize
+   the aligned Lantor action column alongside Diff/Author/Review/Updated, and tuck
+   read-only Activity cleanly beneath the thread column on the left of the hairline. */
+@container github-inbox-table (max-width: 1199px) {
   .github-inbox-table-head {
-    grid-template-areas: "type main diff author review updated";
-    grid-template-columns: 24px minmax(0, 1fr) 98px 154px 164px var(--github-inbox-updated-col);
+    grid-template-areas: "type main diff author review lantor updated";
+    grid-template-columns: 24px minmax(0, 1fr) 86px 144px 162px 190px var(--github-inbox-updated-col);
     column-gap: 10px;
     padding-left: 10px;
     padding-right: 12px;
@@ -16193,9 +16286,9 @@ body.resizing-column * {
 
   .github-inbox-row {
     grid-template-areas:
-      "type main diff author review updated"
-      ". activity activity activity activity updated";
-    grid-template-columns: 24px minmax(0, 1fr) 98px 154px 164px var(--github-inbox-updated-col);
+      "type main diff author review lantor updated"
+      ". activity activity activity activity lantor updated";
+    grid-template-columns: 24px minmax(0, 1fr) 86px 144px 162px 190px var(--github-inbox-updated-col);
     column-gap: 10px;
     row-gap: 4px;
     padding-left: 10px;
@@ -16213,15 +16306,15 @@ body.resizing-column * {
     display: none;
   }
 
-  /* Issues only have 5 columns total, so all 5 stay visible at 880px–1079px. */
+  /* Issues have 6 columns total, so all 6 stay visible down to 1120px. */
   .github-inbox-list[data-layout="issues"] .github-inbox-th-activity {
     display: block;
   }
 
   .github-inbox-list[data-layout="issues"] .github-inbox-table-head,
   .github-inbox-list[data-layout="issues"] .github-inbox-row {
-    grid-template-areas: "type main labels author activity updated";
-    grid-template-columns: 24px minmax(0, 1fr) 144px 152px 152px var(--github-inbox-updated-col);
+    grid-template-areas: "type main labels author activity lantor updated";
+    grid-template-columns: 24px minmax(0, 1fr) 132px 144px 140px 188px var(--github-inbox-updated-col);
     row-gap: 0;
   }
 
@@ -16232,12 +16325,38 @@ body.resizing-column * {
   }
 }
 
-/* Medium container (e.g., narrow window or split thread): keep 4 aligned table columns
-   and place Diff + Activity cleanly on the second row. */
-@container github-inbox-table (max-width: 879px) {
+@container github-inbox-table (max-width: 1119px) {
+  .github-inbox-list[data-layout="issues"] .github-inbox-th-activity {
+    display: none;
+  }
+
+  .github-inbox-list[data-layout="issues"] .github-inbox-table-head {
+    grid-template-areas: "type main labels author lantor updated";
+    grid-template-columns: 24px minmax(0, 1fr) 136px 148px 172px var(--github-inbox-updated-col);
+  }
+
+  .github-inbox-list[data-layout="issues"] .github-inbox-row {
+    grid-template-areas:
+      "type main labels author lantor updated"
+      ". activity activity activity lantor updated";
+    grid-template-columns: 24px minmax(0, 1fr) 136px 148px 172px var(--github-inbox-updated-col);
+    row-gap: 4px;
+  }
+
+  .github-inbox-list[data-layout="issues"] .github-inbox-cell-activity {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+  }
+}
+
+/* Medium container (e.g., narrow window or split thread): keep 5 aligned columns
+   including Lantor, and place Diff + Activity cleanly on the second row. */
+@container github-inbox-table (max-width: 959px) {
   .github-inbox-table-head {
-    grid-template-areas: "type main author review updated";
-    grid-template-columns: 24px minmax(0, 1fr) 152px 164px var(--github-inbox-updated-col);
+    grid-template-areas: "type main author review lantor updated";
+    grid-template-columns: 24px minmax(0, 1fr) 142px 162px 168px var(--github-inbox-updated-col);
   }
 
   .github-inbox-th-diff,
@@ -16247,9 +16366,9 @@ body.resizing-column * {
 
   .github-inbox-row {
     grid-template-areas:
-      "type main author review updated"
-      ". diff activity activity updated";
-    grid-template-columns: 24px minmax(0, 1fr) 152px 164px var(--github-inbox-updated-col);
+      "type main author review lantor updated"
+      ". diff activity activity lantor updated";
+    grid-template-columns: 24px minmax(0, 1fr) 142px 162px 168px var(--github-inbox-updated-col);
     row-gap: 4px;
   }
 
@@ -16259,15 +16378,15 @@ body.resizing-column * {
   }
 
   .github-inbox-list[data-layout="issues"] .github-inbox-table-head {
-    grid-template-areas: "type main author updated";
-    grid-template-columns: 24px minmax(0, 1fr) 160px var(--github-inbox-updated-col);
+    grid-template-areas: "type main author lantor updated";
+    grid-template-columns: 24px minmax(0, 1fr) 150px 168px var(--github-inbox-updated-col);
   }
 
   .github-inbox-list[data-layout="issues"] .github-inbox-row {
     grid-template-areas:
-      "type main author updated"
-      ". labels activity updated";
-    grid-template-columns: 24px minmax(0, 1fr) 160px var(--github-inbox-updated-col);
+      "type main author lantor updated"
+      ". labels activity lantor updated";
+    grid-template-columns: 24px minmax(0, 1fr) 150px 168px var(--github-inbox-updated-col);
     row-gap: 4px;
   }
 
@@ -16311,7 +16430,8 @@ body.resizing-column * {
   .github-inbox-row {
     grid-template-areas:
       "type main updated"
-      ". author updated"
+      ". lantor lantor"
+      ". author author"
       ". diff diff"
       ". review review"
       ". activity activity";
@@ -16322,11 +16442,22 @@ body.resizing-column * {
   .github-inbox-list[data-layout="issues"] .github-inbox-row {
     grid-template-areas:
       "type main updated"
-      ". author updated"
+      ". lantor lantor"
+      ". author author"
       ". labels labels"
       ". activity activity";
     grid-template-columns: 26px minmax(0, 1fr) auto;
     row-gap: 5px;
+  }
+
+  .github-inbox-cell-lantor {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-block: 0;
+    padding: 3px 0 1px;
+    border-left: 0;
   }
 
   .github-inbox-row:has(> .github-inbox-cell-diff > .github-inbox-cell-empty:only-child) .github-inbox-cell-activity,
@@ -16555,20 +16686,24 @@ body.resizing-column * {
   }
 
   /* A missed tap lands on the row, which opens GitHub and marks the thread
-     read, so the links under the title take a 44px tall tap area without
-     moving: putting the negative block margin on the container keeps single-row
-     height unchanged while preventing wrapped lines from overlapping hitboxes. */
+     read, so the channel link under the title keeps a 44px tap area without
+     expanding row height, while Lantor buttons in their own bar are full 44px
+     pills with clean gaps. */
   .github-inbox-links {
     row-gap: 0;
     margin-block: -13px;
   }
 
-  .github-inbox-thread,
-  .github-inbox-channel,
-  .github-inbox-review,
-  .github-inbox-rereview {
+  .github-inbox-channel {
     min-height: 44px;
     margin-block: 0;
+  }
+
+  .github-lantor-btn {
+    min-height: 44px;
+    padding: 0 12px;
+    border-radius: 10px;
+    font-size: var(--type-size-meta);
   }
 
   .github-notifications-read-all,

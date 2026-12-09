@@ -1,14 +1,10 @@
 import {
   Bell,
-  Bot,
   CircleDot,
   GitCommitHorizontal,
   GitPullRequest,
   Hash,
-  LoaderCircle,
-  MessageSquare,
   MessagesSquare,
-  RefreshCw,
   ShieldAlert,
   Tag,
 } from "lucide-react";
@@ -32,14 +28,11 @@ import {
 } from "./GithubItemDetailStrip";
 import { GithubReferenceLink, GithubStatusIcon, useGithubReferenceItem } from "./GithubReferenceLink";
 import {
+  GithubLantorActions,
   GithubPullChecksChip,
   GithubResourceRow,
   GithubTableHeader,
 } from "./GithubResourceTable";
-
-function statusLabel(value: string | null) {
-  return value ? value.replace(/_/g, " ") : "";
-}
 
 function SubjectIcon({ type }: { type: string }) {
   const props = { size: 16, "aria-hidden": true } as const;
@@ -123,6 +116,7 @@ export function GithubInboxRow({
   const reason = githubInboxReasonLabel(item.reason);
   const hasDiffStats = Boolean(detail && githubDiffStats(detail));
   const hasReviewOrReactions = Boolean(detail && (githubReviewBadge(detail) || detail.reactions.length > 0));
+  const hasLantorAction = Boolean(threadRootId || canReview);
   const updated = (
     <time dateTime={item.updated_at} title={formatTime(item.updated_at)}>
       {formatRelativeTime(item.updated_at)}
@@ -167,20 +161,6 @@ export function GithubInboxRow({
             <span className="github-inbox-row-repository">{item.repository}</span>
           )}
           {pullContext && <GithubPullChecksChip pullRequest={pullContext} />}
-          {threadRootId && linkedTaskNumber && (
-            <mark
-              className="github-row-pill linked"
-              title={linkedAssigneeName ?? undefined}
-            >
-              Task #{linkedTaskNumber}
-              {linkedTaskStatus ? ` · ${statusLabel(linkedTaskStatus)}` : ""}
-            </mark>
-          )}
-          {staleness.isStale && (
-            <mark className="github-row-pill stale" title={staleness.title}>
-              {staleness.label}
-            </mark>
-          )}
         </>
       }
       inlineEndMeta={
@@ -190,63 +170,42 @@ export function GithubInboxRow({
         </>
       }
       sublineLinks={
-        (threadRootId || showChannel || canReview) ? (
-          <>
-            {showChannel && (
-              <button
-                type="button"
-                className="github-inbox-channel"
-                title={`Open the GitHub tab of #${channelName}`}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onOpenChannel!(item);
-                }}
-              >
-                <Hash size={12} aria-hidden="true" />
-                {channelName}
-              </button>
-            )}
-            {showRereview && (
-              <button
-                type="button"
-                className="github-inbox-rereview"
-                disabled={rereviewBusy}
-                title="Re-review new commits in the existing review thread"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onRereview!(item, staleness.channelId);
-                }}
-              >
-                {rereviewing ? <LoaderCircle className="spin" size={13} /> : <RefreshCw size={13} />}
-                {rereviewing ? "Starting…" : "Re-review"}
-              </button>
-            )}
-            {threadRootId ? (
-              <button
-                type="button"
-                className="github-inbox-thread"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onOpenThread(item, threadRootId);
-                }}
-              >
-                <MessageSquare size={13} />
-                Open Lantor thread
-              </button>
-            ) : canReview ? (
-              <button
-                type="button"
-                className="github-inbox-review"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onReview!(item, detail?.author_login ?? null, detail?.author_org || null);
-                }}
-              >
-                <Bot size={13} />
-                Review with agent
-              </button>
-            ) : null}
-          </>
+        showChannel ? (
+          <button
+            type="button"
+            className="github-inbox-channel"
+            title={`Open the GitHub tab of #${channelName}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenChannel!(item);
+            }}
+          >
+            <Hash size={12} aria-hidden="true" />
+            {channelName}
+          </button>
+        ) : undefined
+      }
+      lantorCell={
+        hasLantorAction ? (
+          <GithubLantorActions
+            threadRootId={threadRootId}
+            linkedTaskNumber={linkedTaskNumber}
+            linkedTaskStatus={linkedTaskStatus}
+            linkedAssigneeName={linkedAssigneeName}
+            showRereview={showRereview}
+            staleLabel={staleness.label}
+            staleTitle={staleness.title}
+            rereviewing={rereviewing}
+            rereviewBusy={rereviewBusy}
+            onRereview={onRereview ? () => onRereview(item, staleness.channelId) : undefined}
+            onOpenThread={threadRootId ? () => onOpenThread(item, threadRootId) : undefined}
+            primaryActionLabel={canReview ? "Review with agent" : undefined}
+            onPrimaryAction={
+              canReview
+                ? () => onReview!(item, detail?.author_login ?? null, detail?.author_org || null)
+                : undefined
+            }
+          />
         ) : undefined
       }
       diffCell={
