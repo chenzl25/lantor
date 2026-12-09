@@ -19,6 +19,7 @@ import type {
   GithubChannelOverview,
   GithubInbox,
   GithubInboxDetailLookup,
+  GithubInboxRepositoryPreferences,
   GithubReferenceLookup,
   GithubReferences,
   GithubReviewComparisons,
@@ -249,6 +250,10 @@ export type ApiContract = {
   };
   mark_github_inbox_repository_read: {
     args: { repository: string };
+    result: GithubInbox;
+  };
+  update_github_inbox_preferences: {
+    args: GithubInboxRepositoryPreferences;
     result: GithubInbox;
   };
   load_github_references: {
@@ -501,6 +506,7 @@ const API_COMMAND_NAMES = {
   mark_github_inbox_read: true,
   mark_github_inbox_done: true,
   mark_github_inbox_repository_read: true,
+  update_github_inbox_preferences: true,
   load_github_references: true,
   lookup_github_references: true,
   lookup_github_inbox_details: true,

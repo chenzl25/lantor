@@ -196,6 +196,7 @@ import {
   SavedMessage,
   GithubInbox,
   GithubInboxItem,
+  GithubInboxRepositoryPreferences,
   SearchResult,
   SearchScope,
   SearchTimeRange,
@@ -4660,6 +4661,10 @@ function App() {
     applyGithubInbox(await apiInvoke("mark_github_inbox_repository_read", { repository }));
   }
 
+  async function updateGithubInboxPreferences(preferences: GithubInboxRepositoryPreferences) {
+    applyGithubInbox(await apiInvoke("update_github_inbox_preferences", preferences));
+  }
+
   /** Agents that can take a task in a channel: its members, else everyone. */
   function channelTaskAgents(channelId: string) {
     if (!data) return [];
@@ -6282,6 +6287,7 @@ function App() {
             onMarkRead={markGithubInboxRead}
             onMarkDone={markGithubInboxDone}
             onMarkRepositoryRead={markGithubInboxRepositoryRead}
+            onUpdatePreferences={updateGithubInboxPreferences}
             onOpenUrl={openGithubUrl}
             onOpenThread={openGithubInboxThread}
             onOpenChannel={openGithubInboxChannel}

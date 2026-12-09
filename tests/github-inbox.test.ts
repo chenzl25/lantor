@@ -4,20 +4,30 @@ import test from "node:test";
 import {
   githubExternalSearchUrl,
   githubInboxCounts,
+  githubInboxHasRepositoryFilter,
   githubInboxItemState,
   githubInboxItemsWithPending,
+  githubInboxManagedRepositories,
   githubInboxReasonLabel,
   githubInboxRepositories,
+  githubInboxRepositoryPreferences,
   githubInboxSearchHighlightTerms,
   githubInboxUnreadCount,
+  githubInboxVisibleItems,
   githubInboxWorkItems,
   githubNotificationKey,
   githubNotificationsByResource,
   isGithubInboxItemClosed,
+  isGithubInboxRepositoryVisible,
+  isValidGithubRepositoryName,
   matchesGithubInboxFilter,
   matchesGithubInboxSearch,
   matchesGithubInboxTypeFilter,
   matchesGithubSearchTokens,
+  resetGithubInboxRepositoryPreferences,
+  setGithubInboxRepositoryFilterMode,
+  toggleGithubInboxRepositoryVisibility,
+  watchBoundGithubRepositories,
 } from "../src/github-inbox";
 import {
   clearGithubInboxDetails,
@@ -553,4 +563,120 @@ test("notification stale-review detection tracks anchor vs head SHA and supports
   });
   assert.equal(withCount.isStale, true);
   assert.equal(withCount.label, "+3 commits");
+});
+
+test("repository watch/hide preferences filter visible items and sidebar unread badge", () => {
+  const inbox: GithubInbox = {
+    enabled: true,
+    account_login: "octo",
+    synced_at: null,
+    error: null,
+    items,
+    repository_filter_mode: "all",
+    hidden_repositories: ["ORG/DOCS"],
+    watched_repositories: [],
+    bound_repositories: ["org/repo"],
+  };
+  const hiddenPrefs = githubInboxRepositoryPreferences(inbox);
+  assert.equal(githubInboxHasRepositoryFilter(hiddenPrefs), true);
+  assert.equal(isGithubInboxRepositoryVisible("org/repo", hiddenPrefs), true);
+  assert.equal(isGithubInboxRepositoryVisible("org/docs", hiddenPrefs), false);
+  assert.deepEqual(
+    githubInboxVisibleItems(items, hiddenPrefs).map((entry) => entry.thread_id),
+    ["1", "2", "4", "5"],
+  );
+  // Thread 3 in org/docs is excluded from the global GitHub unread badge.
+  assert.equal(githubInboxUnreadCount(inbox), 3);
+
+  const watchedInbox: GithubInbox = {
+    ...inbox,
+    repository_filter_mode: "watched",
+    hidden_repositories: [],
+    watched_repositories: ["org/docs"],
+  };
+  const watchedPrefs = githubInboxRepositoryPreferences(watchedInbox);
+  assert.deepEqual(
+    githubInboxVisibleItems(items, watchedPrefs).map((entry) => entry.thread_id),
+    ["3", "6"],
+  );
+  assert.equal(githubInboxUnreadCount(watchedInbox), 1);
+
+  const emptyWatchedInbox: GithubInbox = {
+    ...watchedInbox,
+    watched_repositories: [],
+  };
+  assert.equal(githubInboxUnreadCount(emptyWatchedInbox), 0);
+});
+
+test("repository preference helpers validate names, keep stable manager order, and transition modes", () => {
+  assert.equal(isValidGithubRepositoryName("vllm-project/vllm"), true);
+  assert.equal(isValidGithubRepositoryName("risingwavelabs/risingwave.rs"), true);
+  assert.equal(isValidGithubRepositoryName("just-a-repo"), false);
+  assert.equal(isValidGithubRepositoryName("a/b/c"), false);
+  assert.equal(isValidGithubRepositoryName("../evil"), false);
+  assert.equal(isValidGithubRepositoryName("owner/repo with space"), false);
+
+  const base = githubInboxRepositoryPreferences(undefined);
+  assert.equal(githubInboxHasRepositoryFilter(base), false);
+
+  // Hiding and unhiding in "all" mode is case-insensitive.
+  const hidden = toggleGithubInboxRepositoryVisibility(base, "org/docs");
+  assert.deepEqual(hidden.hiddenRepositories, ["org/docs"]);
+  const unhidden = toggleGithubInboxRepositoryVisibility(hidden, "ORG/DOCS");
+  assert.deepEqual(unhidden.hiddenRepositories, []);
+
+  // Switching to "watched" when empty seeds the watched list from visible/bound fallback repos.
+  const watched = setGithubInboxRepositoryFilterMode(hidden, "watched", ["org/repo", "ORG/REPO"]);
+  assert.equal(watched.repositoryFilterMode, "watched");
+  assert.deepEqual(watched.watchedRepositories, ["org/repo"]);
+
+  // Switching back to "all" and returning to "watched" keeps the saved watch list.
+  const backToAll = setGithubInboxRepositoryFilterMode(watched, "all", []);
+  const backToWatched = setGithubInboxRepositoryFilterMode(backToAll, "watched", ["org/docs"]);
+  assert.deepEqual(backToWatched.watchedRepositories, ["org/repo"]);
+
+  // Toggling in "watched" mode adds/removes watched repos.
+  const added = toggleGithubInboxRepositoryVisibility(backToWatched, "vllm-project/vllm");
+  assert.deepEqual(added.watchedRepositories, ["org/repo", "vllm-project/vllm"]);
+  const removed = toggleGithubInboxRepositoryVisibility(added, "ORG/REPO");
+  assert.deepEqual(removed.watchedRepositories, ["vllm-project/vllm"]);
+
+  // Preset for bound channels and reset to show all.
+  const boundOnly = watchBoundGithubRepositories(base, ["org/repo", "vllm-project/vllm", "ORG/REPO"]);
+  assert.equal(boundOnly.repositoryFilterMode, "watched");
+  assert.deepEqual(boundOnly.watchedRepositories, ["org/repo", "vllm-project/vllm"]);
+  const reset = resetGithubInboxRepositoryPreferences(hidden);
+  assert.equal(reset.repositoryFilterMode, "all");
+  assert.deepEqual(reset.hiddenRepositories, []);
+
+  // Managed repository list keeps bound repos first, then unread/total/name, and does not jump on toggle.
+  const itemsWithChannel = items.map((entry) => (
+    entry.repository === "org/repo" ? { ...entry, channel_id: "ch-1" } : entry
+  ));
+  const channels = new Map([["ch-1", "repo-dev"]]);
+  const managedBefore = githubInboxManagedRepositories(
+    itemsWithChannel,
+    base,
+    ["org/repo", "org/quiet-bound"],
+    channels,
+  );
+  assert.deepEqual(
+    managedBefore.map((entry) => ({ repo: entry.repository, bound: entry.bound, ch: entry.channelName, visible: entry.visible })),
+    [
+      { repo: "org/repo", bound: true, ch: "repo-dev", visible: true },
+      { repo: "org/quiet-bound", bound: true, ch: null, visible: true },
+      { repo: "org/docs", bound: false, ch: null, visible: true },
+    ],
+  );
+  const managedAfterHide = githubInboxManagedRepositories(
+    itemsWithChannel,
+    hidden,
+    ["org/repo", "org/quiet-bound"],
+    channels,
+  );
+  assert.deepEqual(
+    managedAfterHide.map((entry) => entry.repository),
+    managedBefore.map((entry) => entry.repository),
+  );
+  assert.equal(managedAfterHide[2].visible, false);
 });
