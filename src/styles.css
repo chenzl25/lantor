@@ -16555,13 +16555,19 @@ body.resizing-column * {
 
   /* A missed tap lands on the row, which opens GitHub and marks the thread
      read, so the links under the title take a 44px tall tap area without
-     moving: the negative margins keep the row's height. */
+     moving: putting the negative block margin on the container keeps single-row
+     height unchanged while preventing wrapped lines from overlapping hitboxes. */
+  .github-inbox-links {
+    row-gap: 0;
+    margin-block: -13px;
+  }
+
   .github-inbox-thread,
   .github-inbox-channel,
   .github-inbox-review,
   .github-inbox-rereview {
     min-height: 44px;
-    margin-block: -13px;
+    margin-block: 0;
   }
 
   .github-notifications-read-all,

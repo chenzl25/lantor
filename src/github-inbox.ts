@@ -2,7 +2,11 @@
 // repositories, synced by the backend (`github/inbox.rs`). The filters and
 // their counts match github.com/notifications: each count is the number of
 // unread threads for that reason.
-import { githubAuthorOrgSearchTerms, githubReviewBadge } from "./github-inbox-details";
+import {
+  githubAuthorOrgSearchTerms,
+  githubInboxReviewStaleness,
+  githubReviewBadge,
+} from "./github-inbox-details";
 import type { GithubInbox, GithubInboxDetail, GithubInboxItem, GithubReferenceItem } from "./types";
 
 export type GithubInboxFilter = "participating" | "review_requested" | "assign" | "mention" | "team_mention";
@@ -278,6 +282,9 @@ function matchesQualifier(
       case "issue": return item.subject_type === "Issue";
       case "linked":
       case "thread": return Boolean(item.thread_root_id);
+      case "stale":
+      case "rereview":
+        return githubInboxReviewStaleness(item, { detail, resolvedState: state }).isStale;
       default: return false;
     }
   }

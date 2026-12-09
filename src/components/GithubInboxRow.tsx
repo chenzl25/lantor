@@ -15,7 +15,12 @@ import {
 
 import { useRef } from "react";
 import { githubInboxItemState, githubInboxReasonLabel } from "../github-inbox";
-import { githubDiffStats, githubReviewBadge, useGithubInboxDetailState } from "../github-inbox-details";
+import {
+  githubDiffStats,
+  githubInboxReviewStaleness,
+  githubReviewBadge,
+  useGithubInboxDetailState,
+} from "../github-inbox-details";
 import { type GithubReferenceIndex, githubReferenceStatus } from "../github-references";
 import type { GithubInboxItem, GithubPullRequest } from "../types";
 import { formatRelativeTime, formatTime } from "../ui-utils";
@@ -30,7 +35,6 @@ import {
   GithubPullChecksChip,
   GithubResourceRow,
   GithubTableHeader,
-  pullStaleReviewLabel,
 } from "./GithubResourceTable";
 
 function statusLabel(value: string | null) {
@@ -69,7 +73,8 @@ type GithubInboxRowProps = {
   onOpenChannel?: (item: GithubInboxItem) => void;
   /** Hands the pull request to an agent; absent when it cannot be reviewed here. */
   onReview?: (item: GithubInboxItem, authorLogin?: string | null, authorOrg?: string | null) => void;
-  onRereview?: (pullRequest: GithubPullRequest) => void;
+  /** Re-reviews new commits in the existing linked Lantor review thread. */
+  onRereview?: (item: GithubInboxItem, channelId: string | null) => void;
 };
 
 /** Column header bar aligned with `GithubInboxRow` on desktop table widths. */
@@ -108,7 +113,13 @@ export function GithubInboxRow({
   const canReview = Boolean(onReview && resolvedState !== "merged" && resolvedState !== "closed");
   const threadRootId = item.thread_root_id;
   const showChannel = Boolean(channelName && onOpenChannel);
-  const showRereview = Boolean(pullContext?.review_is_stale && threadRootId && onRereview);
+  const linkedTaskNumber = pullContext?.linked_task_number ?? item.linked_task_number ?? null;
+  const linkedTaskStatus = pullContext?.linked_task_status ?? item.linked_task_status ?? null;
+  const linkedAssigneeName = pullContext?.linked_assignee_name ?? item.linked_assignee_name ?? null;
+  const staleness = githubInboxReviewStaleness(item, { detail, resolvedState, pullContext });
+  const showRereview = Boolean(
+    staleness.isStale && threadRootId && item.number !== null && onRereview && (staleness.channelId || pullContext),
+  );
   const reason = githubInboxReasonLabel(item.reason);
   const hasDiffStats = Boolean(detail && githubDiffStats(detail));
   const hasReviewOrReactions = Boolean(detail && (githubReviewBadge(detail) || detail.reactions.length > 0));
@@ -156,25 +167,18 @@ export function GithubInboxRow({
             <span className="github-inbox-row-repository">{item.repository}</span>
           )}
           {pullContext && <GithubPullChecksChip pullRequest={pullContext} />}
-          {pullContext?.linked_task_number && (
+          {threadRootId && linkedTaskNumber && (
             <mark
               className="github-row-pill linked"
-              title={pullContext.linked_assignee_name ?? undefined}
+              title={linkedAssigneeName ?? undefined}
             >
-              Task #{pullContext.linked_task_number}
-              {pullContext.linked_task_status ? ` · ${statusLabel(pullContext.linked_task_status)}` : ""}
+              Task #{linkedTaskNumber}
+              {linkedTaskStatus ? ` · ${statusLabel(linkedTaskStatus)}` : ""}
             </mark>
           )}
-          {pullContext?.review_is_stale && (
-            <mark
-              className="github-row-pill stale"
-              title={
-                pullContext.review_anchor_sha
-                  ? `Reviewed ${pullContext.review_anchor_sha.slice(0, 7)}; current head ${pullContext.head_sha.slice(0, 7)}`
-                  : undefined
-              }
-            >
-              {pullStaleReviewLabel(pullContext)}
+          {staleness.isStale && (
+            <mark className="github-row-pill stale" title={staleness.title}>
+              {staleness.label}
             </mark>
           )}
         </>
@@ -202,7 +206,7 @@ export function GithubInboxRow({
                 {channelName}
               </button>
             )}
-            {showRereview && pullContext && (
+            {showRereview && (
               <button
                 type="button"
                 className="github-inbox-rereview"
@@ -210,7 +214,7 @@ export function GithubInboxRow({
                 title="Re-review new commits in the existing review thread"
                 onClick={(event) => {
                   event.stopPropagation();
-                  onRereview!(pullContext);
+                  onRereview!(item, staleness.channelId);
                 }}
               >
                 {rereviewing ? <LoaderCircle className="spin" size={13} /> : <RefreshCw size={13} />}

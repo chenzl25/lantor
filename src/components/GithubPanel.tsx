@@ -38,6 +38,7 @@ import {
   getGithubInboxDetailsVersion,
   githubInboxDetailKey,
   subscribeGithubInboxDetails,
+  updateGithubInboxDetailHeadSha,
 } from "../github-inbox-details";
 import {
   githubResourceSearchHighlightTerms,
@@ -545,40 +546,62 @@ export function GithubPanel({
     }
   }
 
-  async function rereviewPullRequest(pullRequest: GithubPullRequest) {
-    if (rereviewingPullNumber !== null || !pullRequest.review_is_stale) return;
-    setRereviewingPullNumber(pullRequest.number);
+  async function rereviewPullByNumber(
+    pullNumber: number,
+    targetChannelId: string,
+    notificationItem?: GithubInboxItem | null,
+  ) {
+    if (rereviewingPullNumber !== null) return;
+    setRereviewingPullNumber(pullNumber);
     setError(null);
+    setNotificationError(null);
     try {
       const result = await apiInvoke("rereview_github_pull_request", {
-        channelId: channel.id,
-        pullNumber: pullRequest.number,
+        channelId: targetChannelId,
+        pullNumber,
       });
-      setOverview((current) => {
-        if (!current) return current;
-        const next = {
-          ...current,
-          review_requests: current.review_requests.map((item) =>
-            item.number === pullRequest.number
-              ? {
-                  ...item,
-                  review_anchor_sha: result.head_sha,
-                  review_is_stale: false,
-                  review_commits_ahead: null,
-                  linked_task_status: "in_progress",
-                }
-              : item
-          ),
-        };
-        cacheGithubOverview(channel.id, next);
-        return next;
-      });
+      const repository = notificationItem?.repository ?? boundRepository;
+      if (repository) {
+        updateGithubInboxDetailHeadSha(repository, pullNumber, result.head_sha);
+      }
+      if (targetChannelId === channel.id) {
+        setOverview((current) => {
+          if (!current) return current;
+          const next = {
+            ...current,
+            review_requests: current.review_requests.map((item) =>
+              item.number === pullNumber
+                ? {
+                    ...item,
+                    head_sha: result.head_sha,
+                    review_anchor_sha: result.head_sha,
+                    review_is_stale: false,
+                    review_commits_ahead: null,
+                    linked_task_status: "in_progress",
+                  }
+                : item
+            ),
+          };
+          cacheGithubOverview(channel.id, next);
+          return next;
+        });
+      } else {
+        invalidateCachedGithubOverview(targetChannelId);
+      }
+      readNotification(notificationItem ?? notificationFor("PullRequest", pullNumber));
       onOpenThread(result.thread_root_id);
     } catch (rereviewError) {
-      setError(errorMessage(rereviewError, "Couldn’t start the re-review"));
+      const message = errorMessage(rereviewError, "Couldn’t start the re-review");
+      if (notificationItem) setNotificationError(message);
+      else setError(message);
     } finally {
       setRereviewingPullNumber(null);
     }
+  }
+
+  async function rereviewPullRequest(pullRequest: GithubPullRequest) {
+    if (!pullRequest.review_is_stale) return;
+    await rereviewPullByNumber(pullRequest.number, channel.id);
   }
 
   async function loadIssueDetail(issue: GithubIssue) {
@@ -1259,7 +1282,11 @@ export function GithubPanel({
                           selected={selectedRowKey === `notif:${item.thread_id}`}
                           highlightTerms={notificationHighlightTerms}
                           pullContext={pullContext}
-                          rereviewing={Boolean(pullContext && rereviewingPullNumber === pullContext.number)}
+                          rereviewing={
+                            item.subject_type === "PullRequest"
+                            && item.number !== null
+                            && rereviewingPullNumber === item.number
+                          }
                           rereviewBusy={rereviewingPullNumber !== null}
                           onOpen={openNotification}
                           onDone={(target) => void markNotification(target, "done")}
@@ -1275,7 +1302,14 @@ export function GithubPanel({
                                 authorOrg: authorOrg ?? null,
                               })
                             : undefined}
-                          onRereview={pullContext ? (pr) => void rereviewPullRequest(pr) : undefined}
+                          onRereview={(target, targetChannelId) => {
+                            if (target.number === null) return;
+                            void rereviewPullByNumber(
+                              target.number,
+                              targetChannelId ?? channel.id,
+                              target,
+                            );
+                          }}
                         />
                       );
                     })}

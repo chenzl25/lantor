@@ -2409,6 +2409,23 @@ pub(crate) async fn rereview_github_review_task_record(
     .execute(&mut *transaction)
     .await
     .map_err(to_string)?;
+    if !pull_request.head_ref_oid.is_empty() {
+        sqlx::query(
+            r#"
+            update github_inbox_detail_cache
+            set head_sha = $3
+            where repository_key = lower($1)
+              and number = $2
+              and kind = 'pull'
+            "#,
+        )
+        .bind(&binding.name_with_owner)
+        .bind(pull_request.number)
+        .bind(&pull_request.head_ref_oid)
+        .execute(&mut *transaction)
+        .await
+        .map_err(to_string)?;
+    }
     sqlx::query(
         r#"
         update tasks
@@ -2561,6 +2578,23 @@ pub(crate) async fn create_github_review_task_record(
     .execute(&mut *transaction)
     .await
     .map_err(to_string)?;
+    if !pull_request.head_ref_oid.is_empty() {
+        sqlx::query(
+            r#"
+            update github_inbox_detail_cache
+            set head_sha = $3
+            where repository_key = lower($1)
+              and number = $2
+              and kind = 'pull'
+            "#,
+        )
+        .bind(&binding.name_with_owner)
+        .bind(pull_request.number)
+        .bind(&pull_request.head_ref_oid)
+        .execute(&mut *transaction)
+        .await
+        .map_err(to_string)?;
+    }
     let message =
         crate::message_store::load_message_patch_in_tx(&mut transaction, thread_root_id).await?;
     enqueue_ui_event_in_tx(

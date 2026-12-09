@@ -76,6 +76,14 @@ function resetState({ linked = false, holdRefresh = false, inlineDetails = false
     items.push(notification("106", "mention", true, { subject_type: "Issue", title: "Spill files leak",
       url: "https://github.com/org/repo/issues/106" }));
     for (const entry of items) if (entry.repository === "org/repo") entry.channel_id = channelId;
+    const pr101 = items.find(entry => entry.thread_id === "101");
+    if (pr101) {
+      pr101.review_channel_id = channelId;
+      pr101.review_anchor_sha = "old11112222";
+      pr101.linked_task_number = 7;
+      pr101.linked_task_status = "in_review";
+      pr101.linked_assignee_name = "Speed";
+    }
   }
   const fixtures = detailFixtures();
   const seededDetails = inlineDetails ? Object.values(fixtures) : [];
@@ -105,7 +113,7 @@ const detailFixtures = () => ({
     author_login: "alice", author_avatar_url: avatarDataUrl("A"), author_association: "CONTRIBUTOR",
     author_org: "Acme Corp", author_org_source: "company", author_orgs: ["org", "acme-hq"],
     author_pr_count: 14, author_merged_pr_count: 11,
-    additions: 412, deletions: 38, changed_files: 9,
+    additions: 412, deletions: 38, changed_files: 9, head_sha: "new22223333",
     review_decision: "APPROVED",
     approvers: [
       { login: "bob", avatar_url: avatarDataUrl("B") },
@@ -135,7 +143,7 @@ const detailFixtures = () => ({
     author_login: "henry", author_avatar_url: avatarDataUrl("H"), author_association: "MEMBER",
     author_org: "Core Labs", author_org_source: "company", author_orgs: ["core-labs"],
     author_pr_count: 25, author_merged_pr_count: 24,
-    additions: 64, deletions: 12, changed_files: 3,
+    additions: 64, deletions: 12, changed_files: 3, head_sha: "merged9999",
     review_decision: "APPROVED",
     approvers: [{ login: "alice", avatar_url: avatarDataUrl("A") }], changes_requested_by: [],
     reactions: [], comments_count: 1, reviews_count: 1,
@@ -148,7 +156,7 @@ const detailFixtures = () => ({
     author_login: "frank", author_avatar_url: avatarDataUrl("F"), author_association: "FIRST_TIME_CONTRIBUTOR",
     author_org: "cloud-labs.io", author_org_source: "commit_email", author_orgs: ["cloud-labs"],
     author_pr_count: 1, author_merged_pr_count: 0,
-    additions: 1136, deletions: 96, changed_files: 14,
+    additions: 1136, deletions: 96, changed_files: 14, head_sha: "sha105",
     review_decision: "CHANGES_REQUESTED",
     approvers: [], changes_requested_by: [{ login: "bob", avatar_url: avatarDataUrl("B") }],
     reactions: [],
@@ -212,6 +220,25 @@ const api = createServer(async (req, res) => {
     case "/api/create_github_review_task":
       result = { thread_root_id: root.id, task_id: id(900), task_number: 7, head_sha: `sha${args.pullNumber}`, created: true };
       break;
+    case "/api/rereview_github_pull_request": {
+      const target = state.github_inbox.items.find(entry => entry.repository === "org/repo" && entry.number === args.pullNumber);
+      const previousHeadSha = target?.review_anchor_sha ?? "old11112222";
+      const nextHeadSha = "new22223333";
+      if (target) {
+        target.review_anchor_sha = nextHeadSha;
+        target.linked_task_status = "in_progress";
+      }
+      publish({ type: "refresh", reason: "github_review_task_reanchored" });
+      result = {
+        thread_root_id: root.id,
+        task_id: id(900),
+        task_number: 7,
+        previous_head_sha: previousHeadSha,
+        head_sha: nextHeadSha,
+        commits_ahead: 2,
+      };
+      break;
+    }
     case "/api/load_github_references": result = { repositories: [], items: [] }; break;
     case "/api/lookup_github_references":
       result = { error: null, items: args.references.filter(ref => ref.number === 101).map(ref => ({ name_with_owner: ref.nameWithOwner,
@@ -534,13 +561,18 @@ async function runLinked(engine, name, contextOptions) {
     assert.equal(await inboxRow("102").locator(".github-inbox-channel").count(), 0, `${name}: org/docs has no channel`);
     assert.equal(await inboxRow("104").locator(".github-inbox-channel").count(), 0, `${name}: the tab lists no advisories`);
     assert.equal(await inboxRow("101").getByRole("button", { name: "Review with agent" }).count(), 0, `${name}: reviewed already`);
+    await inboxRow("101").locator(".github-row-pill.linked", { hasText: "Task #7 · in review" }).waitFor();
+    await inboxRow("101").locator(".github-row-pill.stale", { hasText: "New commits" }).waitFor();
+    await inboxRow("101").getByRole("button", { name: "Re-review" }).waitFor();
     await inboxRow("103").locator(".github-inbox-author", { hasText: "@henry" }).waitFor();
     assert.equal(await inboxRow("103").getByRole("button", { name: "Review with agent" }).count(), 0, `${name}: merged PR hides Review with agent`);
+    assert.equal(await inboxRow("103").getByRole("button", { name: "Re-review" }).count(), 0, `${name}: merged PR hides Re-review`);
     await inboxRow("105").getByRole("button", { name: "Review with agent" }).waitFor();
     if (mobile) {
       // A tap just above or below a link still hits it, not the row that
       // would open GitHub and mark the thread read.
       for (const link of [inboxRow("105").getByRole("button", { name: "Review with agent" }),
+        inboxRow("101").getByRole("button", { name: "Re-review" }),
         inboxRow("101").getByRole("button", { name: "Open Lantor thread" }), inboxRow("106").getByRole("button", { name: "repo" })]) {
         assert.ok((await tapArea(link)).every(Boolean), `${name}: a 44px tall tap area`);
       }
@@ -558,8 +590,12 @@ async function runLinked(engine, name, contextOptions) {
     // Pull requests and issues of org/repo; not its advisory, not org/docs.
     assert.deepEqual(await list.locator(".github-inbox-row").evaluateAll(nodes => nodes.map(node => node.dataset.threadId)),
       ["101", "103", "105", "106"], `${name}: newest first`);
-    // Rich details also render in the channel's Notifications tab, and notifications can be searched.
-    await list.locator('.github-inbox-row[data-thread-id="101"] .github-inbox-review-badge.approved', { hasText: "2 approved" }).waitFor();
+    // Rich details and stale review actions also render in the channel's Notifications tab, even when a PR is not in review_requests.
+    const channelRow101 = list.locator('.github-inbox-row[data-thread-id="101"]');
+    await channelRow101.locator(".github-inbox-review-badge.approved", { hasText: "2 approved" }).waitFor();
+    await channelRow101.locator(".github-row-pill.linked", { hasText: "Task #7 · in review" }).waitFor();
+    await channelRow101.locator(".github-row-pill.stale", { hasText: "New commits" }).waitFor();
+    await channelRow101.getByRole("button", { name: "Re-review" }).waitFor();
     const notifSearch = page.getByRole("searchbox", { name: "Search GitHub notifications" });
     await notifSearch.fill("Acme Corp");
     assert.deepEqual(
@@ -679,6 +715,17 @@ async function runLinked(engine, name, contextOptions) {
       { channelId, pullNumber: 105, agentId: agent.id },
       { channelId, pullNumber: 105, agentId: agent.id, focus: "Check locking and skip fixtures" },
     ], name);
+
+    // Re-review from the global GitHub inbox re-anchors the existing review task, opens the thread, and clears staleness.
+    panel = await openInbox(page, mobile);
+    await inboxRow("101").getByRole("button", { name: "Re-review" }).click();
+    await panel.waitFor({ state: "detached" });
+    assert.deepEqual(calls("/api/rereview_github_pull_request"), [{ channelId, pullNumber: 101 }], name);
+    await page.locator(`.thread [data-message-id="${reply.id}"]`).waitFor();
+    panel = await openInbox(page, mobile);
+    await inboxRow("101").locator(".github-row-pill.linked", { hasText: "Task #7 · in progress" }).waitFor();
+    assert.equal(await inboxRow("101").locator(".github-row-pill.stale").count(), 0, `${name}: stale pill clears after Re-review`);
+    assert.equal(await inboxRow("101").getByRole("button", { name: "Re-review" }).count(), 0, `${name}: Re-review button clears after re-anchor`);
     assert.deepEqual(errors, []);
     console.log(`ok - ${name}: channel link`);
   } finally {
@@ -750,6 +797,8 @@ async function runCacheAndSwr(engine, name, contextOptions) {
     const row101 = panel.locator('.github-inbox-row[data-thread-id="101"]');
     await row101.locator(".github-inbox-author", { hasText: "@alice" }).waitFor();
     await row101.locator(".github-inbox-review-badge.approved", { hasText: "2 approved" }).waitFor();
+    await row101.locator(".github-row-pill.stale", { hasText: "New commits" }).waitFor();
+    await row101.getByRole("button", { name: "Re-review" }).waitFor();
     await page.waitForTimeout(120);
     const requested101 = calls("/api/lookup_github_inbox_details")
       .flatMap(args => args.items ?? [])
