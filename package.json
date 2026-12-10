@@ -45,7 +45,6 @@
     "test:resume-cache": "node tests/resume-cache.e2e.mjs",
     "test:idle-animations": "node tests/idle-animations.e2e.mjs",
     "test:triage-deck": "node tests/triage-deck.e2e.mjs",
-    "test:code-annotations": "node tests/code-annotations.e2e.mjs",
     "test:context-xray": "node tests/context-xray.e2e.mjs",
     "test:thread-focus": "node tests/thread-focus.e2e.mjs",
     "dev": "vite --host 127.0.0.1",

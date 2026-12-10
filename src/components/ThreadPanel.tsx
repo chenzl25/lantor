@@ -26,8 +26,6 @@ import { renderThreadPanelSvg } from "../thread-svg-export";
 import { Agent, AgentActivity, AgentRun, AgentWorkItem, AntigravitySlashCommand, Artifact, Channel, DraftAttachment, Message, OwnerProfile, TASK_STATUSES, Task, type ThreadFindHit } from "../types";
 import { formatClockTime, formatTime, isSameCalendarDay, visibleAgentDescription, visibleChannelDescription } from "../ui-utils";
 import { ActivityProgressDock, activeProgressByAgent, indexProgress } from "./ActivityProgressDock";
-import { CodeAnnotationSurfaceContext } from "../code-annotations";
-import { CodeAnnotationDock } from "./CodeAnnotationDock";
 import { AgentAvatar } from "./AgentAvatar";
 import { ComposerReferenceTextarea } from "./ComposerReferenceTextarea";
 import { DraftAttachmentsPreview } from "./DraftAttachmentsPreview";
@@ -935,17 +933,6 @@ export function ThreadPanel({
   const latestFinishedTaskWorkItem = taskWorkItems.find((item) => ["done", "failed", "cancelled", "silent"].includes(item.status));
   const showTaskReviewActions = Boolean(activeTask && activeTask.status === "in_review" && latestFinishedTaskWorkItem?.status === "done");
 
-  const threadAnnotationSurfaceKey = activeRoot ? `thread:${activeRoot.channel_id}:${activeRoot.id}` : null;
-  const threadAnnotationSurface = useMemo(
-    () => (threadAnnotationSurfaceKey
-      ? {
-        surfaceKey: threadAnnotationSurfaceKey,
-        sendImmediate: (body: string) => sendReply(body, []),
-      }
-      : null),
-    [threadAnnotationSurfaceKey, sendReply],
-  );
-
   const surfaceBackLabel = isDm ? "Back to direct message" : "Back to channel";
   const surfacePillText = channel ? (isDm ? `@${dmAgent?.handle || "agent"}` : channel.name) : "channel";
   const surfacePillTooltip = channel
@@ -1130,7 +1117,6 @@ export function ThreadPanel({
       </header>
 
       <section className="thread-focus">
-        <CodeAnnotationSurfaceContext.Provider value={threadAnnotationSurface}>
         <div className={threadFind.open ? "thread-scroll-shell finding" : "thread-scroll-shell"}>
           <div
             className={`thread-top-overlay${threadFind.open && activeRoot ? " finding" : ""}${progress.length > 0 ? " has-progress" : ""}`}
@@ -1319,7 +1305,6 @@ export function ThreadPanel({
             </button>
           )}
         </div>
-        </CodeAnnotationSurfaceContext.Provider>
 
         <ThreadReplyComposer
           activeRoot={activeRoot}
@@ -1629,20 +1614,6 @@ function ThreadReplyComposer({
           event.target.value = "";
         }}
       />
-      {activeRoot && (
-        <CodeAnnotationDock
-          surfaceKey={`thread:${activeRoot.channel_id}:${activeRoot.id}`}
-          agents={isDm ? (dmAgent ? [dmAgent] : []) : mentionAgents}
-          fallbackAgentHandle={isDm ? dmAgent?.handle ?? null : null}
-          onSendBatch={(body) => sendReply(body, [])}
-          onInsertIntoDraft={(body) => {
-            const nextText = text.trim() ? `${text.trimEnd()}\n\n${body}` : body;
-            updateText(nextText);
-            commitText(nextText);
-            focusComposer();
-          }}
-        />
-      )}
       <MessageReferencePreview
         items={referencePreviewItems}
         variant="composer"
