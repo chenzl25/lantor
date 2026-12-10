@@ -72,8 +72,7 @@ once the pull request or issue state is known from cached detail or
 column, aligned metadata columns for pull request line additions/deletions and
 changed file count, author/organization/PR count, review decision and reactions,
 and latest comments/pushes, followed by 28px solid/outlined Lantor action
-buttons (`Re-review`, clickable `Task #N · status` thread link, `Review with
-agent`, or `Investigate`) and relative update time with reason. Clicking inside
+buttons (`Re-review`, `Open thread`, `Review with agent`, or `Investigate`) and relative update time with reason. Clicking inside
 the `Lantor` column never triggers the row's external GitHub navigation. Unread
 rows are brighter, with a blue dot and a bold title; read merged/closed rows are
 visually quieter.
@@ -96,8 +95,11 @@ again, as on GitHub.
 ## Lantor threads
 
 A pull request or issue with a review or issue task in a channel bound to its
-repository (`github_resource_threads`) shows its task badge (`Task #N · status`)
-and **Open Lantor thread**. For open pull requests with a live review assignee,
+repository (`github_resource_threads`) shows **Open thread**. A finished task
+only means the agent's run ended, not that the pull request or issue is
+settled, so the button does not show the task status; the task number, status
+and assignee are in its tooltip. While the task is in progress the button reads
+**Reviewing…** (pull requests) or **Investigating…** (issues). For open pull requests with a live review assignee,
 Lantor compares the task's anchored commit SHA (`review_anchor_sha`) against
 the PR's cached head commit (`head_sha`, fetched alongside PR details in
 `github_inbox_detail_cache`) and automatically shows **New commits** (or

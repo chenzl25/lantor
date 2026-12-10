@@ -507,7 +507,7 @@ async function run(engine, name, contextOptions) {
     await unreadOnly.click();
 
     // A pull request with a Lantor review thread opens it.
-    await panel.locator('.github-inbox-row[data-thread-id="101"]').getByRole("button", { name: "Open Lantor thread" }).click();
+    await panel.locator('.github-inbox-row[data-thread-id="101"]').getByRole("button", { name: "Open thread" }).click();
     await panel.waitFor({ state: "detached" });
     await page.locator(`.thread [data-message-id="${reply.id}"]`).waitFor();
     assert.deepEqual(errors, []);
@@ -561,7 +561,12 @@ async function runLinked(engine, name, contextOptions) {
     assert.equal(await inboxRow("102").locator(".github-inbox-channel").count(), 0, `${name}: org/docs has no channel`);
     assert.equal(await inboxRow("104").locator(".github-inbox-channel").count(), 0, `${name}: the tab lists no advisories`);
     assert.equal(await inboxRow("101").getByRole("button", { name: "Review with agent" }).count(), 0, `${name}: reviewed already`);
-    await inboxRow("101").locator(".github-inbox-cell-lantor .github-inbox-thread", { hasText: "Task #7 · in review" }).waitFor();
+    // A finished review task does not mean the pull request is settled, so the
+    // button only opens the thread; the task stays in its tooltip.
+    const thread101 = inboxRow("101").locator(".github-inbox-cell-lantor .github-inbox-thread");
+    await thread101.filter({ hasText: "Open thread" }).waitFor();
+    assert.equal(await thread101.getAttribute("title"), "Open Lantor thread · Task #7 · in review · Speed", `${name}: task in the tooltip`);
+    assert.equal(await thread101.filter({ hasText: "Task #7" }).count(), 0, `${name}: task status is not the label`);
     await inboxRow("101").locator(".github-inbox-cell-lantor .github-inbox-rereview", { hasText: "Re-review" }).filter({ hasText: "New" }).waitFor();
     await inboxRow("103").locator(".github-inbox-author", { hasText: "@henry" }).waitFor();
     assert.equal(await inboxRow("103").getByRole("button", { name: "Review with agent" }).count(), 0, `${name}: merged PR hides Review with agent`);
@@ -579,7 +584,7 @@ async function runLinked(engine, name, contextOptions) {
       // would open GitHub and mark the thread read.
       for (const link of [inboxRow("105").getByRole("button", { name: "Review with agent" }),
         inboxRow("101").getByRole("button", { name: "Re-review" }),
-        inboxRow("101").getByRole("button", { name: "Open Lantor thread" }), inboxRow("106").getByRole("button", { name: "repo" })]) {
+        inboxRow("101").getByRole("button", { name: "Open thread" }), inboxRow("106").getByRole("button", { name: "repo" })]) {
         assert.ok((await tapArea(link)).every(Boolean), `${name}: a 44px tall tap area`);
       }
       // Mobile cards anchor compact ~30px Lantor actions on one footer row below metadata,
@@ -614,7 +619,7 @@ async function runLinked(engine, name, contextOptions) {
     // Rich details and stale review actions also render in the channel's Notifications tab, even when a PR is not in review_requests.
     const channelRow101 = list.locator('.github-inbox-row[data-thread-id="101"]');
     await channelRow101.locator(".github-inbox-review-badge.approved", { hasText: "2 approved" }).waitFor();
-    await channelRow101.locator(".github-inbox-cell-lantor .github-inbox-thread", { hasText: "Task #7 · in review" }).waitFor();
+    await channelRow101.locator(".github-inbox-cell-lantor .github-inbox-thread", { hasText: "Open thread" }).waitFor();
     await channelRow101.locator(".github-inbox-cell-lantor .github-inbox-rereview", { hasText: "Re-review" }).filter({ hasText: "New" }).waitFor();
     const notifSearch = page.getByRole("searchbox", { name: "Search GitHub notifications" });
     await notifSearch.fill("Acme Corp");
@@ -748,7 +753,8 @@ async function runLinked(engine, name, contextOptions) {
     assert.deepEqual(calls("/api/rereview_github_pull_request"), [{ channelId, pullNumber: 101 }], name);
     await page.locator(`.thread [data-message-id="${reply.id}"]`).waitFor();
     panel = await openInbox(page, mobile);
-    await inboxRow("101").locator(".github-inbox-cell-lantor .github-inbox-thread.is-task", { hasText: "Task #7 · in progress" }).waitFor();
+    // While the agent works, the button says so.
+    await inboxRow("101").locator(".github-inbox-cell-lantor .github-inbox-thread.is-running", { hasText: "Reviewing…" }).waitFor();
     assert.equal(await inboxRow("101").getByRole("button", { name: "Re-review" }).count(), 0, `${name}: Re-review button clears after re-anchor`);
     assert.deepEqual(errors, []);
     console.log(`ok - ${name}: channel link`);
