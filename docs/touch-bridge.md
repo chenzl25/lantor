@@ -53,9 +53,8 @@ finger detection in the desktop app and fall back cleanly in browsers.
   in the macOS desktop app.
 - Desktop adaptive rules (`@media (min-width: 761px)` +
   `:root[data-input-mode="touch"]`) reveal hover-only controls (`.github-inbox-done`
-  side-by-side with timestamps, `.code-line-annotate-btn`, tapped message
-  actions) and expand high-frequency targets without altering pointer-mode
-  density.
+  side-by-side with timestamps and tapped message actions) and expand
+  high-frequency targets without altering pointer-mode density.
 - `NeedsYouModal` consults `isRecentDirectTouch()` for 0 ms swipe promotion on
   macOS 27 Tauri while keeping the delayed-`mousedown` probe for web browsers.
 - `useTouchPullToRefresh` adds touch-only elastic pull-to-refresh inside inner

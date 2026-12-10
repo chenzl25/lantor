@@ -91,11 +91,7 @@ lines collapse to 20; streaming blocks stay plain and expanded. A block is
 tokenized after the frame that first shows it, newest first, about 8ms at a
 time, so opening a thread full of code is not held up by highlighting blocks
 above the screen; tokens are cached, so a block met again is highlighted at
-once. Inside a channel or thread, hovering or tapping any code or diff line
-reveals a `+` affordance (`src/code-annotations.ts`,
-`src/components/CodeBlock.tsx`) to annotate a single line or Shift-click a
-range; notes can be sent immediately or batched in the composer's
-`CodeAnnotationDock` with exact `path#L..` references and quoted snippets.
+once.
 
 Message text links GitHub references: `#123` resolves to the repository bound to
 the message's channel, `short-name#123` to the binding with that short name

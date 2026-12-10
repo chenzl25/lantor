@@ -131,21 +131,21 @@ async function runDesktopAdaptive(engine, name) {
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(origin);
-    await page.locator(".code-line-annotate-btn").first().waitFor();
+    await page.locator(".message-card").first().waitFor();
 
-    // 1. Desktop starts in compact pointer mode; hover-only controls stay hidden.
+    // 1. Desktop starts in compact pointer mode; hover-only actions stay hidden.
     assert.equal(await page.evaluate(() => document.documentElement.dataset.inputMode), "pointer", `${name}: default pointer mode`);
-    const annotateOpacityPointer = await page.locator(".code-line-annotate-btn").first().evaluate(el => Number(getComputedStyle(el).opacity));
-    assert.equal(annotateOpacityPointer, 0, `${name}: code annotate button hidden in pointer mode`);
+    const hoverActionsOpacityPointer = await page.locator(".message-card .message-hover-actions").first().evaluate(el => Number(getComputedStyle(el).opacity));
+    assert.equal(hoverActionsOpacityPointer, 0, `${name}: message hover actions hidden in pointer mode`);
 
-    // 2. Direct touch flips to touch mode and reveals hover-only controls.
+    // 2. Direct touch flips to touch mode and expands touch target sizing.
     await page.evaluate(() => {
       window.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch", pointerId: 11, clientX: 400, clientY: 300 }));
     });
     assert.equal(await page.evaluate(() => document.documentElement.dataset.inputMode), "touch", `${name}: touch switches inputMode`);
     await page.waitForFunction(() => {
-      const el = document.querySelector(".code-line-annotate-btn");
-      return el && Number(getComputedStyle(el).opacity) > 0.4;
+      const btn = document.querySelector(".message-card .message-hover-actions button");
+      return btn && parseFloat(getComputedStyle(btn).width) >= 36;
     });
 
     // 3. GitHub inbox reveals Done beside timestamp without overlapping, and supports touch pull-to-refresh.
