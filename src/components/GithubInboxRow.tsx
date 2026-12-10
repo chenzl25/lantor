@@ -192,6 +192,7 @@ export function GithubInboxRow({
             linkedTaskNumber={linkedTaskNumber}
             linkedTaskStatus={linkedTaskStatus}
             linkedAssigneeName={linkedAssigneeName}
+            runningLabel={item.subject_type === "Issue" ? "Investigating…" : "Reviewing…"}
             showRereview={showRereview}
             staleLabel={staleness.label}
             staleTitle={staleness.title}

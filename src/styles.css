@@ -16204,18 +16204,6 @@ body.resizing-column * {
   line-height: 14px;
 }
 
-.github-lantor-btn.github-inbox-thread.is-task {
-  border-color: var(--status-success-border);
-  background: var(--status-success-soft);
-  color: var(--status-success);
-}
-
-.github-lantor-btn.github-inbox-thread.is-task:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--status-success) 48%, transparent);
-  background: color-mix(in srgb, var(--status-success) 20%, var(--bg-panel));
-  color: var(--status-success);
-}
-
 .github-lantor-btn:disabled {
   opacity: 0.55;
   color: var(--ink-disabled);

@@ -311,6 +311,8 @@ export type GithubLantorActionsProps = {
   linkedTaskNumber?: number | null;
   linkedTaskStatus?: string | null;
   linkedAssigneeName?: string | null;
+  /** Label shown while the linked task is in progress, e.g. "Reviewing…". */
+  runningLabel?: string;
   showRereview?: boolean;
   staleLabel?: string;
   staleTitle?: string;
@@ -326,13 +328,19 @@ export type GithubLantorActionsProps = {
 
 /**
  * Dedicated Lantor action stack rendered inside the aligned `Lantor` column:
- * solid 28px buttons for Re-review, linked Task thread jump, and Agent dispatch.
+ * solid 28px buttons for Re-review, linked thread jump, and Agent dispatch.
+ *
+ * The thread button reads "Open thread" whatever the linked task's status: a
+ * done task only means the agent's run ended, not that the pull request or
+ * issue is settled. Only a task in progress shows that the agent is still
+ * working; the task number, status and assignee stay in the tooltip.
  */
 export function GithubLantorActions({
   threadRootId = null,
   linkedTaskNumber = null,
   linkedTaskStatus = null,
   linkedAssigneeName = null,
+  runningLabel = "Reviewing…",
   showRereview = false,
   staleLabel = "New commits",
   staleTitle,
@@ -353,10 +361,10 @@ export function GithubLantorActions({
   const taskText = linkedTaskNumber
     ? `Task #${linkedTaskNumber}${linkedTaskStatus ? ` · ${statusLabel(linkedTaskStatus)}` : ""}`
     : null;
-  const threadAriaLabel = taskText ? `Open Lantor thread · ${taskText}` : "Open Lantor thread";
-  const threadTitle = linkedAssigneeName
-    ? `Open Lantor thread · ${linkedAssigneeName}`
-    : "Open Lantor thread";
+  const running = Boolean(linkedTaskNumber && linkedTaskStatus === "in_progress");
+  const threadLabel = running ? runningLabel : "Open thread";
+  const threadDetail = [taskText, linkedAssigneeName].filter(Boolean).join(" · ");
+  const threadTitle = threadDetail ? `Open Lantor thread · ${threadDetail}` : "Open Lantor thread";
   const rereviewTitle = staleTitle
     ? `Re-review ${staleLabel.toLowerCase()} (${staleTitle})`
     : "Re-review new commits in the existing review thread";
@@ -384,20 +392,20 @@ export function GithubLantorActions({
       {hasThread && (
         <button
           type="button"
-          className={[
-            "github-lantor-btn",
-            "github-inbox-thread",
-            taskText ? (hasRereview ? "is-secondary" : "is-task") : "",
-          ].filter(Boolean).join(" ")}
+          className={running ? "github-lantor-btn github-inbox-thread is-running" : "github-lantor-btn github-inbox-thread"}
           title={threadTitle}
-          aria-label={threadAriaLabel}
+          aria-label={threadDetail ? `${threadLabel} · ${threadDetail}` : threadLabel}
           onClick={(event) => {
             event.stopPropagation();
             onOpenThread!();
           }}
         >
-          <MessageSquare size={13} aria-hidden="true" />
-          <span className="github-lantor-btn-label">{taskText ?? "Open Lantor thread"}</span>
+          {running ? (
+            <LoaderCircle className="spin" size={13} aria-hidden="true" />
+          ) : (
+            <MessageSquare size={13} aria-hidden="true" />
+          )}
+          <span className="github-lantor-btn-label">{threadLabel}</span>
         </button>
       )}
       {hasPrimary && (
@@ -719,6 +727,7 @@ export function GithubIssueTableRow({
           linkedTaskNumber={issue.linked_task_number}
           linkedTaskStatus={issue.linked_task_status}
           linkedAssigneeName={issue.linked_assignee_name}
+          runningLabel="Investigating…"
           onOpenThread={() => {
             if (issue.linked_thread_root_id) onOpenThread(issue.linked_thread_root_id);
           }}
