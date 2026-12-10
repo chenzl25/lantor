@@ -582,6 +582,21 @@ async function runLinked(engine, name, contextOptions) {
         inboxRow("101").getByRole("button", { name: "Open Lantor thread" }), inboxRow("106").getByRole("button", { name: "repo" })]) {
         assert.ok((await tapArea(link)).every(Boolean), `${name}: a 44px tall tap area`);
       }
+      // Mobile cards anchor compact ~30px Lantor actions on one footer row below metadata,
+      // and pair Review + Diff side-by-side on one row.
+      const row101 = inboxRow("101");
+      const [rereviewBox, threadBox, authorBox, reviewBox, diffBox] = await Promise.all([
+        row101.locator(".github-inbox-cell-lantor .github-inbox-rereview").boundingBox(),
+        row101.locator(".github-inbox-cell-lantor .github-inbox-thread").boundingBox(),
+        row101.locator(".github-inbox-cell-author").boundingBox(),
+        row101.locator(".github-inbox-cell-review").boundingBox(),
+        row101.locator(".github-inbox-cell-diff").boundingBox(),
+      ]);
+      assert.ok(rereviewBox && threadBox && authorBox && reviewBox && diffBox, `${name}: mobile row 101 boxes present`);
+      assert.ok(rereviewBox.height >= 28 && rereviewBox.height <= 34, `${name}: mobile Lantor button stays visually compact (${rereviewBox.height}px)`);
+      assert.ok(Math.abs(rereviewBox.y - threadBox.y) < 4, `${name}: mobile Lantor buttons stay on one single row`);
+      assert.ok(rereviewBox.y > authorBox.y && rereviewBox.y > diffBox.y, `${name}: mobile Lantor footer sits below metadata`);
+      assert.ok(Math.abs(reviewBox.y - diffBox.y) < 4, `${name}: mobile Review and Diff share one row`);
     }
 
     // The channel chip opens the channel's GitHub tab at that thread.
