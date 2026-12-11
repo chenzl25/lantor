@@ -344,7 +344,7 @@ export function AgentAvatarWithProfile({
   const [profilePosition, setProfilePosition] = useState<ProfilePopoverPosition | null>(null);
 
   const isAntigravity = agent.runtime === "antigravity";
-  const isCliCheckedRuntime = agent.runtime === "codex" || agent.runtime === "claude";
+  const isCliCheckedRuntime = agent.runtime === "codex" || agent.runtime === "claude" || isAntigravity;
   const splitAgy = isAntigravity && agent.model ? splitAntigravityLegacyModel(agent.model) : null;
   const resolvedModel = splitAgy ? splitAgy.model : (agent.model ?? "");
   const resolvedModelLabel = resolvedModel ? modelLabel(resolvedModel) : "";

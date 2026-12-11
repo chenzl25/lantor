@@ -2,7 +2,9 @@ use std::path::PathBuf;
 
 use uuid::Uuid;
 
-use super::{clean_output, is_newer, parse_version, CliSpec, CliVersions};
+use super::{
+    antigravity_platform, clean_output, is_newer, parse_version, CliSpec, CliVersions, LatestSource,
+};
 
 /// A fake CLI that prints the version kept in a file next to it.
 const FAKE_CLI: &str = r#"#!/bin/sh
@@ -33,7 +35,10 @@ impl FakeCli {
                 runtime: "claude".to_owned(),
                 program: program.to_string_lossy().into_owned(),
                 shell: ("/bin/sh".to_owned(), "-c".to_owned()),
-                latest_url: Some(format!("file://{}", dir.join("latest.json").display())),
+                latest: Some(LatestSource {
+                    url: format!("file://{}", dir.join("latest.json").display()),
+                    label: "npm registry",
+                }),
             },
             dir,
         };
@@ -156,24 +161,95 @@ async fn status_explains_a_missing_cli_or_an_unreachable_registry() {
     );
 }
 
+#[test]
+fn antigravity_platform_maps_official_manifest_targets() {
+    assert_eq!(
+        antigravity_platform("macos", "aarch64", ""),
+        Some("darwin_arm64")
+    );
+    assert_eq!(
+        antigravity_platform("macos", "x86_64", ""),
+        Some("darwin_amd64")
+    );
+    assert_eq!(
+        antigravity_platform("linux", "aarch64", ""),
+        Some("linux_arm64")
+    );
+    assert_eq!(
+        antigravity_platform("linux", "x86_64", ""),
+        Some("linux_amd64")
+    );
+    assert_eq!(
+        antigravity_platform("linux", "x86_64", "musl"),
+        Some("linux_amd64_musl")
+    );
+    assert_eq!(
+        antigravity_platform("linux", "aarch64", "musl"),
+        Some("linux_arm64_musl")
+    );
+    assert_eq!(
+        antigravity_platform("windows", "x86_64", ""),
+        Some("windows_amd64")
+    );
+    assert_eq!(
+        antigravity_platform("windows", "aarch64", ""),
+        Some("windows_arm64")
+    );
+    assert_eq!(antigravity_platform("freebsd", "x86_64", ""), None);
+}
+
 #[tokio::test]
-async fn antigravity_reports_installed_version_without_registry_fetch() {
+async fn antigravity_reports_updates_from_release_manifest() {
     let spec = CliSpec::for_runtime("antigravity").expect("antigravity spec");
     assert_eq!(spec.program, "agy");
-    assert_eq!(spec.latest_url, None);
-    assert_eq!(parse_version("1.5.25\n").as_deref(), Some("1.5.25"));
+    let source = spec
+        .latest
+        .as_ref()
+        .expect("antigravity manifest source on supported host");
+    assert_eq!(source.label, "Antigravity release manifest");
+    assert!(source.url.ends_with(".json"), "{}", source.url);
+    assert_eq!(parse_version("1.5.29\n").as_deref(), Some("1.5.29"));
 
-    let fake = FakeCli::new("1.5.25", "9.9.9");
+    let fake = FakeCli::new("1.5.25", "1.5.29");
+    fake.write(
+        "latest.json",
+        r#"{"version":"1.5.29","url":"https://example.invalid/agy.tar.gz","sha512":"abc"}"#,
+    );
     let agy_spec = CliSpec {
         runtime: "antigravity".to_owned(),
-        latest_url: None,
+        latest: Some(LatestSource {
+            url: format!("file://{}", fake.path("latest.json").display()),
+            label: "Antigravity release manifest",
+        }),
         ..fake.spec.clone()
     };
-    let status = CliVersions::default().status(&agy_spec).await;
+    let versions = CliVersions::default();
+    let status = versions.status(&agy_spec).await;
     assert_eq!(status.installed.as_deref(), Some("1.5.25"));
-    assert_eq!(status.latest, None);
-    assert!(!status.update_available);
+    assert_eq!(status.latest.as_deref(), Some("1.5.29"));
+    assert!(status.update_available);
     assert_eq!(status.problem, None);
+
+    // Once upgraded, the cached manifest matches the installed version.
+    fake.write("version", "1.5.29");
+    let current = versions.status(&agy_spec).await;
+    assert_eq!(current.installed.as_deref(), Some("1.5.29"));
+    assert_eq!(current.latest.as_deref(), Some("1.5.29"));
+    assert!(!current.update_available);
+
+    // Unreachable manifest reports Antigravity's source label, not npm.
+    std::fs::remove_file(fake.path("latest.json")).unwrap();
+    let unreachable = CliVersions::default().status(&agy_spec).await;
+    assert_eq!(unreachable.installed.as_deref(), Some("1.5.29"));
+    assert_eq!(unreachable.latest, None);
+    assert!(!unreachable.update_available);
+    assert!(
+        unreachable
+            .problem
+            .as_deref()
+            .is_some_and(|p| p.starts_with("Couldn't reach the Antigravity release manifest")),
+        "{unreachable:?}"
+    );
 
     let missing = CliSpec {
         program: fake.path("missing-agy").to_string_lossy().into_owned(),
