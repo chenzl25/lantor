@@ -39,7 +39,15 @@ Mod+] all walk the same list.
 - Closing a thread replaces the current entry.
 - Closing a panel or the agent panel (Close or Escape) goes back one entry,
   so Forward reopens it.
-- Switching straight from one panel to another replaces the entry.
+- Switching straight from one panel to another replaces the entry. On desktop,
+  the four workspace views (Needs you, Activity, Saved, GitHub) share a
+  full-viewport edge-to-edge shell (`.workspace-backdrop` / `.workspace-panel`)
+  with a top-bar `WorkspaceSwitcher` and `← #channel` back control so switching
+  between them takes one click while `Esc` or Back returns to the underlying
+  conversation; **Search** (`⌘K`) stays a centered Command Palette overlay
+  (`.search-backdrop` / `.search-panel`). On phones, all five panels fill the
+  screen with the bottom bar (`Home`, `Activity`, `Needs you`, `GitHub`,
+  `Search`).
 - Opening a quoted message or thread pushes one entry; Back returns to the
   quoting message and highlights it. This holds when the quote is in the same
   channel and Back changes nothing else on screen: the next view still gets

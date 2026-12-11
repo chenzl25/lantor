@@ -9,6 +9,8 @@ import { AgentAvatar } from "./AgentAvatar";
 
 type SavedMessagesModalProps = {
   open: boolean;
+  desktopBack?: ReactNode;
+  desktopNavigation?: ReactNode;
   mobileNavigation?: ReactNode;
   items: SavedMessage[];
   agents: Agent[];
@@ -20,6 +22,8 @@ type SavedMessagesModalProps = {
 
 export function SavedMessagesModal({
   open,
+  desktopBack,
+  desktopNavigation,
   mobileNavigation,
   items,
   agents,
@@ -31,8 +35,9 @@ export function SavedMessagesModal({
   if (!open) return null;
 
   return (
-    <DialogSurface label="Saved messages" backdropClassName="search-backdrop" className="activity-feed-panel saved-panel" onClose={onClose}>
+    <DialogSurface label="Saved messages" backdropClassName="workspace-backdrop" className="activity-feed-panel workspace-panel saved-panel" onClose={onClose}>
         <DialogHeader title="Saved" subtitle={`${items.length} saved ${items.length === 1 ? "message" : "messages"}`}
+          leading={desktopBack} center={desktopNavigation}
           closeLabel="Close saved messages" onClose={onClose} />
 
         <div className="activity-feed-body">

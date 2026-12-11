@@ -72,6 +72,8 @@ const TYPE_FILTERS: readonly { id: GithubInboxTypeFilter; label: string }[] = [
 
 type GithubInboxModalProps = {
   open: boolean;
+  desktopBack?: ReactNode;
+  desktopNavigation?: ReactNode;
   mobileNavigation?: ReactNode;
   inbox: GithubInbox | undefined;
   /** Names the channels bound to a thread's repository. */
@@ -102,6 +104,8 @@ type GithubInboxModalProps = {
 
 export function GithubInboxModal({
   open,
+  desktopBack,
+  desktopNavigation,
   mobileNavigation,
   inbox,
   channels,
@@ -447,13 +451,15 @@ export function GithubInboxModal({
   return (
     <DialogSurface
       label="GitHub notifications"
-      backdropClassName="search-backdrop"
-      className="activity-feed-panel github-inbox-panel"
+      backdropClassName="workspace-backdrop"
+      className="activity-feed-panel workspace-panel github-inbox-panel"
       onClose={onClose}
     >
       <DialogHeader
         title="GitHub"
         subtitle={subtitle}
+        leading={desktopBack}
+        center={desktopNavigation}
         closeLabel="Close GitHub notifications"
         onClose={onClose}
         actions={<>

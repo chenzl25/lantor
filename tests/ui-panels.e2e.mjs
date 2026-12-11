@@ -61,6 +61,7 @@ const api = createServer(async (req, res) => {
     case "/api/load_thread_page": result = { messages: state.messages.filter(m => m.id === args.threadRootId || m.thread_root_id === args.threadRootId), next_before_seq: null, has_more: false }; break;
     case "/api/load_ui_state": result = Object.fromEntries(args.scopes.map(scope => [scope, state[scope]])); break;
     case "/api/replay_ui_events": result = { cursor, replayGap: false, events: [] }; break;
+    case "/api/refresh_github_inbox": result = { viewer_login: "owner", synced_at: now, error: null, items: [] }; break;
     case "/api/open_dm_with_agent": result = dmId; break;
     case "/api/update_task_status": state.tasks = state.tasks.map(t => t.id === args.taskId ? { ...t, status: args.status } : t); publish({ type: "refresh", reason: "task_status_updated" }); break;
     case "/api/update_task_title": state.tasks = state.tasks.map(t => t.id === args.taskId ? { ...t, title: args.title } : t); publish({ type: "refresh", reason: "task_title_updated" }); break;
@@ -251,10 +252,32 @@ try {
     for (const [button, label] of [["Activity", "Activity"], ["Saved", "Saved messages"]]) {
       const trigger = page.locator(".sidebar").getByRole("button", { name: new RegExp(`^${button}`) });
       await trigger.focus(); await page.keyboard.press("Enter"); const dialog = page.getByRole("dialog", { name: label, exact: true }); await dialog.waitFor();
+      const box = await dialog.boundingBox();
+      assert.deepEqual({ x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width), h: Math.round(box.height) }, { x: 0, y: 0, w: 1440, h: 960 }, `${label} fills desktop viewport`);
       await page.keyboard.press("Tab"); assert.ok(await dialog.evaluate(e => e.contains(document.activeElement)));
       await page.keyboard.press("Escape"); await dialog.waitFor({ state: "detached" });
       assert.equal(await trigger.evaluate(e => e === document.activeElement), true, `${label} returns focus`);
     }
+    // Desktop workspace views switch in place via the top bar, while Search stays a centered Command Palette.
+    await page.locator(".sidebar").getByRole("button", { name: /^Activity/ }).click();
+    const wsActivity = page.getByRole("dialog", { name: "Activity", exact: true }); await wsActivity.waitFor();
+    await wsActivity.getByRole("navigation", { name: "Workspace views" }).getByRole("button", { name: /^Needs you/ }).click();
+    const wsNeeds = page.getByRole("dialog", { name: "Needs you", exact: true }); await wsNeeds.waitFor();
+    const wsNeedsBox = await wsNeeds.boundingBox();
+    assert.deepEqual({ x: Math.round(wsNeedsBox.x), y: Math.round(wsNeedsBox.y), w: Math.round(wsNeedsBox.width), h: Math.round(wsNeedsBox.height) }, { x: 0, y: 0, w: 1440, h: 960 }, "Needs you fills desktop viewport");
+    await wsNeeds.getByRole("navigation", { name: "Workspace views" }).getByRole("button", { name: /^GitHub/ }).click();
+    const wsGithub = page.getByRole("dialog", { name: "GitHub notifications", exact: true }); await wsGithub.waitFor();
+    const wsGithubBox = await wsGithub.boundingBox();
+    assert.deepEqual({ x: Math.round(wsGithubBox.x), y: Math.round(wsGithubBox.y), w: Math.round(wsGithubBox.width), h: Math.round(wsGithubBox.height) }, { x: 0, y: 0, w: 1440, h: 960 }, "GitHub fills desktop viewport");
+    await wsGithub.getByRole("button", { name: "Open search", exact: true }).click();
+    const paletteSearch = page.getByRole("dialog", { name: "Search", exact: true }); await paletteSearch.waitFor();
+    const paletteBox = await paletteSearch.boundingBox();
+    assert.ok(paletteBox.width <= 860 && paletteBox.x > 100 && paletteBox.y > 20, `Search stays a centered command palette: ${JSON.stringify(paletteBox)}`);
+    await page.keyboard.press("Escape"); await paletteSearch.waitFor({ state: "detached" });
+    await page.locator(".sidebar").getByRole("button", { name: /^Saved/ }).click();
+    const wsSaved = page.getByRole("dialog", { name: "Saved messages", exact: true }); await wsSaved.waitFor();
+    await wsSaved.locator(".workspace-back-button").click();
+    await wsSaved.waitFor({ state: "detached" });
     await page.locator('.sidebar .channel').filter({ hasText: "ui-review" }).click();
     await page.getByRole("button", { name: "Tasks", exact: true }).click(); await capture("tasks-desktop-dark");
     await page.getByRole("button", { name: "Chat", exact: true }).click();
@@ -264,6 +287,7 @@ try {
     const needsDialog = page.getByRole("dialog", { name: "Needs you", exact: true });
     await needsDialog.waitFor();
     assert.equal(await needsDialog.locator(".mobile-bottom-nav").count(), 1, "mobile navigation stays inside the active dialog");
+    assert.equal(await needsDialog.locator(".workspace-switcher").isVisible(), false, "desktop workspace switcher stays hidden on mobile");
     const doneButtons = needsDialog.locator(".needs-you-task-done"), reviewCount = await doneButtons.count(), marked = requests.length;
     await needsDialog.getByRole("button", { name: "Mark task #2 done", exact: true }).click();
     assert.equal(await doneButtons.count(), reviewCount - 1, "Done hides the row before the server answers");
