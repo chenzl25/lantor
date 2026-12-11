@@ -2959,6 +2959,10 @@ function App() {
 
   useEffect(() => {
     window.localStorage.setItem(CHAT_TEXT_SIZE_STORAGE_KEY, chatTextSize);
+    // Sync type tokens to :root so portaled DialogSurface modals (Saved, Activity, etc.) inherit chatTextSize.
+    for (const [token, value] of Object.entries(UI_TYPE_SCALE[chatTextSize])) {
+      document.documentElement.style.setProperty(token, value);
+    }
   }, [chatTextSize]);
 
   useEffect(() => {

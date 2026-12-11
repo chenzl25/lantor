@@ -24,7 +24,9 @@ const state = { db_url: "synthetic://ui-panels", web_base_url: null, owner_profi
   channels, messages: [root, reply, message(3, { channel_id: dmId, body: "Direct conversation" })],
   channel_message_history: channels.map(c => ({ channel_id: c.id, before_seq: null, has_more: false })),
   agents: [agent], tasks: structuredClone(initialTasks), channel_members: [{ channel_id: channelId, agent_id: agent.id }],
-  thread_activities: [], saved_messages: [], dismissed_inbox_items: {}, read_inbox_items: {}, artifacts: [], reminders: [],
+  thread_activities: [], saved_messages: [{ id: id(501), message_id: reply.id, channel_id: channelId, channel_name: "ui-review",
+    thread_root_id: root.id, sender_name: "Dylan", sender_role: "owner", body: "Saved thread reply for compact typography check",
+    message_created_at: now, created_at: now }], dismissed_inbox_items: {}, read_inbox_items: {}, artifacts: [], reminders: [],
   agent_runs: [], agent_work_items: [], agent_activities: [], supervisor: { pid: 42, status: "running", updated_at: now, started_at: now, update_waiting_since: now, update_error: "" },
   launch_agent: { label: "", plist_path: "", installed: false, loaded: false }, ui_event_cursor: 0 };
 let cursor = 0;
@@ -254,6 +256,14 @@ try {
       await trigger.focus(); await page.keyboard.press("Enter"); const dialog = page.getByRole("dialog", { name: label, exact: true }); await dialog.waitFor();
       const box = await dialog.boundingBox();
       assert.deepEqual({ x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width), h: Math.round(box.height) }, { x: 0, y: 0, w: 1440, h: 960 }, `${label} fills desktop viewport`);
+      if (button === "Saved") {
+        const deskSaved = await dialog.evaluate(el => ({
+          h2: parseFloat(getComputedStyle(el.querySelector(".dialog-header h2")).fontSize),
+          body: parseFloat(getComputedStyle(el.querySelector(".saved-row p")).fontSize),
+          dupHeading: el.querySelectorAll(".saved-row h3").length,
+        }));
+        assert.ok(deskSaved.h2 <= 16 && deskSaved.body <= 13 && deskSaved.dupHeading === 0, `desktop saved typography: ${JSON.stringify(deskSaved)}`);
+      }
       await page.keyboard.press("Tab"); assert.ok(await dialog.evaluate(e => e.contains(document.activeElement)));
       await page.keyboard.press("Escape"); await dialog.waitFor({ state: "detached" });
       assert.equal(await trigger.evaluate(e => e === document.activeElement), true, `${label} returns focus`);
@@ -278,6 +288,20 @@ try {
     const wsSaved = page.getByRole("dialog", { name: "Saved messages", exact: true }); await wsSaved.waitFor();
     await wsSaved.locator(".workspace-back-button").click();
     await wsSaved.waitFor({ state: "detached" });
+    // Portaled modals must follow Settings -> Text size (e.g. Small shrinks Saved typography).
+    await page.getByRole("button", { name: "Open settings" }).click();
+    const textSizeSettings = page.getByRole("dialog", { name: "Settings", exact: true }); await textSizeSettings.waitFor();
+    await textSizeSettings.getByRole("button", { name: "Small", exact: true }).click();
+    await page.keyboard.press("Escape"); await textSizeSettings.waitFor({ state: "detached" });
+    await page.locator(".sidebar").getByRole("button", { name: /^Saved/ }).click();
+    const compactSavedDialog = page.getByRole("dialog", { name: "Saved messages", exact: true }); await compactSavedDialog.waitFor();
+    const compactSavedBody = await compactSavedDialog.locator(".saved-row p").evaluate(el => parseFloat(getComputedStyle(el).fontSize));
+    assert.ok(compactSavedBody <= 12, `small chatTextSize should scale portaled Saved dialog (got ${compactSavedBody}px)`);
+    await page.keyboard.press("Escape"); await compactSavedDialog.waitFor({ state: "detached" });
+    await page.getByRole("button", { name: "Open settings" }).click();
+    await textSizeSettings.waitFor();
+    await textSizeSettings.getByRole("button", { name: "Default", exact: true }).click();
+    await page.keyboard.press("Escape"); await textSizeSettings.waitFor({ state: "detached" });
     await page.locator('.sidebar .channel').filter({ hasText: "ui-review" }).click();
     await page.getByRole("button", { name: "Tasks", exact: true }).click(); await capture("tasks-desktop-dark");
     await page.getByRole("button", { name: "Chat", exact: true }).click();
@@ -305,6 +329,29 @@ try {
     await mobileSearch.waitFor();
     await mobileNav.getByRole("button", { name: "Home", exact: true }).click();
     await mobileSearch.waitFor({ state: "detached" });
+    await page.locator(".mobile-owner-trigger").click();
+    await page.locator(".mobile-owner-menu").getByRole("menuitem", { name: /^Saved/ }).click();
+    const mobileSaved = page.getByRole("dialog", { name: "Saved messages", exact: true });
+    await mobileSaved.waitFor();
+    const mobileSavedMetrics = await mobileSaved.evaluate(el => {
+      const row = el.querySelector(".saved-row");
+      const unsave = el.querySelector(".saved-unsave");
+      return {
+        h2: parseFloat(getComputedStyle(el.querySelector(".dialog-header h2")).fontSize),
+        metaStrong: parseFloat(getComputedStyle(el.querySelector(".saved-row-meta strong")).fontSize),
+        body: parseFloat(getComputedStyle(el.querySelector(".saved-row p")).fontSize),
+        dupHeading: el.querySelectorAll(".saved-row h3").length,
+        unsaveVisible: Boolean(unsave && getComputedStyle(unsave).display !== "none" && unsave.getBoundingClientRect().width > 0),
+        overflows: el.scrollWidth > el.clientWidth + 1 || (row && row.scrollWidth > row.clientWidth + 1),
+      };
+    });
+    assert.ok(
+      mobileSavedMetrics.h2 <= 15 && mobileSavedMetrics.metaStrong <= 12 && mobileSavedMetrics.body <= 12
+        && mobileSavedMetrics.dupHeading === 0 && mobileSavedMetrics.unsaveVisible && !mobileSavedMetrics.overflows,
+      `mobile saved layout: ${JSON.stringify(mobileSavedMetrics)}`,
+    );
+    await mobileNav.getByRole("button", { name: "Home", exact: true }).click();
+    await mobileSaved.waitFor({ state: "detached" });
     await page.locator('.sidebar .channel').filter({ hasText: "ui-review" }).click();
     await openThread();
     await capture("thread-mobile-before-reference");

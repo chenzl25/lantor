@@ -1,9 +1,9 @@
 import { DialogHeader } from "./DialogHeader";
 import { DialogSurface } from "./DialogSurface";
-import { Bookmark, Hash, MessageSquare, X } from "lucide-react";
+import { Bookmark, MessageSquare, X } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Agent, OwnerProfile, SavedMessage } from "../types";
-import { firstLines, formatChannelNameLabel, formatTime, isDmChannelName, ownerAsAvatarAgent } from "../ui-utils";
+import { firstLines, formatChannelNameLabel, formatTime, ownerAsAvatarAgent } from "../ui-utils";
 import { markdownPreviewText } from "../markdown-preview";
 import { AgentAvatar } from "./AgentAvatar";
 
@@ -50,7 +50,6 @@ export function SavedMessagesModal({
           )}
 
           {items.map((item) => {
-            const Icon = item.thread_root_id ? MessageSquare : Hash;
             const senderAgent = item.sender_role === "owner"
               ? ownerAsAvatarAgent(ownerProfile)
               : agents.find((agent) => agent.display_name === item.sender_name || agent.handle === item.sender_name.replace(/^@/, "")) ?? null;
@@ -62,7 +61,7 @@ export function SavedMessagesModal({
               >
                 <span className="activity-feed-row-avatar" aria-hidden="true">
                   {senderAgent ? (
-                    <AgentAvatar agent={senderAgent} size="md" showStatus={false} />
+                    <AgentAvatar agent={senderAgent} size="sm" showStatus={false} />
                   ) : (
                     <span className="search-result-fallback-avatar">{item.sender_name.slice(0, 1) || "S"}</span>
                   )}
@@ -73,28 +72,28 @@ export function SavedMessagesModal({
                       event.preventDefault();
                       onOpenItem(item);
                     }}>
-                  <div className="activity-feed-row-meta">
+                  <div className="activity-feed-row-meta saved-row-meta">
                     <strong>{item.sender_name || "Saved message"}</strong>
-                    <span>{formatChannelNameLabel(item.channel_name)}</span>
+                    <span className="saved-row-source">
+                      {item.thread_root_id && <MessageSquare size={11} aria-hidden="true" />}
+                      {formatChannelNameLabel(item.channel_name)}
+                    </span>
                     <time>{formatTime(item.message_created_at)}</time>
-                    <em>{item.thread_root_id ? "thread" : isDmChannelName(item.channel_name) ? "DM" : "channel"}</em>
+                    {item.thread_root_id && <em>thread</em>}
                   </div>
-                  <h3>
-                    <Icon size={18} />
-                    {item.sender_name || "Saved message"}
-                  </h3>
                   <p>{firstLines(markdownPreviewText(item.body), 3) || "Empty message"}</p>
-                  <small>Go to message</small>
                 </div>
                 <button
-                  className="activity-feed-check saved-unsave"
+                  type="button"
+                  className="saved-unsave"
                   title="Remove"
+                  aria-label="Remove saved message"
                   onClick={(event) => {
                     event.stopPropagation();
                     onUnsaveItem(item);
                   }}
                 >
-                  <X size={18} />
+                  <X size={15} />
                 </button>
               </article>
             );
