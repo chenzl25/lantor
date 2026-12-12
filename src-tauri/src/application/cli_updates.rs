@@ -24,6 +24,9 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(20);
 const LATEST_TIMEOUT_SECS: u64 = 15;
 const LATEST_TTL: Duration = Duration::from_secs(60 * 60);
 const LATEST_FAILURE_TTL: Duration = Duration::from_secs(10 * 60);
+/// Release manifest base URL used by Google's official Antigravity CLI installer (`install.sh`).
+const ANTIGRAVITY_MANIFEST_BASE: &str =
+    "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,7 +46,15 @@ pub(crate) struct CliVersionStatus {
     checked_at: String,
 }
 
-/// How to reach one CLI. Tests point `program` at a script and `latest_url`
+/// Remote JSON manifest that publishes the CLI's latest version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LatestSource {
+    url: String,
+    /// Human-readable source name for error messages (e.g. "npm registry").
+    label: &'static str,
+}
+
+/// How to reach one CLI. Tests point `program` at a script and `latest`
 /// at a `file://` URL.
 #[derive(Clone, Debug)]
 struct CliSpec {
@@ -52,32 +63,45 @@ struct CliSpec {
     /// Shell and flag that run `exec "$@"`; a login shell in the app so a
     /// Finder-launched process still finds Homebrew and ~/.local/bin.
     shell: (String, String),
-    /// npm registry manifest for the release channel the CLI follows, if any.
-    latest_url: Option<String>,
+    /// Remote release manifest for the channel this CLI follows, if available
+    /// on the current platform.
+    latest: Option<LatestSource>,
 }
 
 impl CliSpec {
     fn for_runtime(runtime: &str) -> CommandResult<Self> {
-        let (program, latest_url) = match runtime {
+        let (program, latest) = match runtime {
             "claude" => (
                 "claude",
-                Some(format!(
-                    "https://registry.npmjs.org/@anthropic-ai/claude-code/{}",
-                    claude_release_channel()
-                )),
+                Some(LatestSource {
+                    url: format!(
+                        "https://registry.npmjs.org/@anthropic-ai/claude-code/{}",
+                        claude_release_channel()
+                    ),
+                    label: "npm registry",
+                }),
             ),
             "codex" => (
                 "codex",
-                Some("https://registry.npmjs.org/@openai/codex/latest".to_owned()),
+                Some(LatestSource {
+                    url: "https://registry.npmjs.org/@openai/codex/latest".to_owned(),
+                    label: "npm registry",
+                }),
             ),
-            "antigravity" => ("agy", None),
+            "antigravity" => (
+                "agy",
+                antigravity_manifest_url().map(|url| LatestSource {
+                    url,
+                    label: "Antigravity release manifest",
+                }),
+            ),
             _ => return Err(format!("unknown runtime: {runtime}")),
         };
         Ok(Self {
             runtime: runtime.to_owned(),
             program: program.to_owned(),
             shell: ("/bin/zsh".to_owned(), "-lc".to_owned()),
-            latest_url,
+            latest,
         })
     }
 
@@ -119,6 +143,32 @@ fn claude_release_channel() -> &'static str {
     }
 }
 
+/// Maps Rust OS/arch/env triples to the manifest platform names used by
+/// Antigravity CLI's official release server.
+fn antigravity_platform(os: &str, arch: &str, env: &str) -> Option<&'static str> {
+    match (os, arch, env) {
+        ("macos", "aarch64", _) => Some("darwin_arm64"),
+        ("macos", "x86_64", _) => Some("darwin_amd64"),
+        ("linux", "aarch64", "musl") => Some("linux_arm64_musl"),
+        ("linux", "x86_64", "musl") => Some("linux_amd64_musl"),
+        ("linux", "aarch64", _) => Some("linux_arm64"),
+        ("linux", "x86_64", _) => Some("linux_amd64"),
+        ("windows", "aarch64", _) => Some("windows_arm64"),
+        ("windows", "x86_64", _) => Some("windows_amd64"),
+        _ => None,
+    }
+}
+
+fn antigravity_manifest_url() -> Option<String> {
+    let env = if cfg!(target_env = "musl") {
+        "musl"
+    } else {
+        ""
+    };
+    let platform = antigravity_platform(std::env::consts::OS, std::env::consts::ARCH, env)?;
+    Some(format!("{ANTIGRAVITY_MANIFEST_BASE}/{platform}.json"))
+}
+
 /// A latest release, or why it could not be fetched, and when.
 type LatestFetch = (Result<String, String>, Instant);
 
@@ -141,14 +191,14 @@ pub(crate) async fn load_status(request: CliRuntimeRequest) -> CommandResult<Cli
 impl CliVersions {
     async fn status(&self, spec: &CliSpec) -> CliVersionStatus {
         let installed = installed_version(spec).await;
-        let latest = match spec.latest_url.as_deref() {
-            Some(url) => Some(self.latest_version(&spec.runtime, url).await),
+        let latest = match spec.latest.as_ref() {
+            Some(source) => Some(self.latest_version(&spec.runtime, source).await),
             None => None,
         };
         build_status(spec, installed, latest)
     }
 
-    async fn latest_version(&self, runtime: &str, url: &str) -> Result<String, String> {
+    async fn latest_version(&self, runtime: &str, source: &LatestSource) -> Result<String, String> {
         {
             let latest = self.latest.lock().await;
             if let Some((cached, at)) = latest.get(runtime) {
@@ -162,7 +212,7 @@ impl CliVersions {
                 }
             }
         }
-        let fetched = fetch_latest_version(url).await;
+        let fetched = fetch_latest_version(source).await;
         self.latest
             .lock()
             .await
@@ -240,12 +290,12 @@ async fn installed_version(spec: &CliSpec) -> Result<String, String> {
     })
 }
 
-async fn fetch_latest_version(url: &str) -> Result<String, String> {
+async fn fetch_latest_version(source: &LatestSource) -> Result<String, String> {
     let mut command = Command::new("curl");
     command
         .args(["--silent", "--show-error", "--fail", "--location"])
         .args(["--max-time", &LATEST_TIMEOUT_SECS.to_string()])
-        .arg(url)
+        .arg(&source.url)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -255,11 +305,12 @@ async fn fetch_latest_version(url: &str) -> Result<String, String> {
         command.output(),
     )
     .await
-    .map_err(|_| "Couldn't reach the npm registry".to_owned())?
+    .map_err(|_| format!("Couldn't reach the {}", source.label))?
     .map_err(|err| format!("Couldn't run curl: {err}"))?;
     if !output.status.success() {
         return Err(format!(
-            "Couldn't reach the npm registry: {}",
+            "Couldn't reach the {}: {}",
+            source.label,
             first_line(&String::from_utf8_lossy(&output.stderr))
         ));
     }
@@ -267,7 +318,7 @@ async fn fetch_latest_version(url: &str) -> Result<String, String> {
         .ok()
         .and_then(|manifest| manifest.get("version")?.as_str().map(str::to_owned))
         .filter(|version| parse_version(version).as_deref() == Some(version.as_str()))
-        .ok_or_else(|| "The npm registry returned no version".to_owned())
+        .ok_or_else(|| format!("The {} returned no version", source.label))
 }
 
 /// The first dotted version in CLI output, such as `2.1.319` in

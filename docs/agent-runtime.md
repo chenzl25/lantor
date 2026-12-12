@@ -261,24 +261,25 @@ counts, not transcripts or environment values.
 ## CLI updates
 
 Profile shows the installed Claude Code, Codex, or Antigravity version under
-Model (`load_cli_version`) and offers **Update to x.y.z** when the npm registry
-has a later release for Claude Code or Codex. One install of each CLI serves
-every agent on that runtime, so the check is per runtime, not per agent
-(`application/cli_updates.rs`).
+Model (`load_cli_version`) and offers **Update to x.y.z** when a later release
+is published. One install of each CLI serves every agent on that runtime, so
+the check is per runtime, not per agent (`application/cli_updates.rs`).
 
 - The installed version comes from `claude --version`, `codex --version`, or
   `agy --version` in a login shell, read on every request. The latest version
   comes from the npm registry manifest of `@anthropic-ai/claude-code` or
-  `@openai/codex`, cached for an hour (ten minutes after a failed fetch). Claude
-  Code follows the `latest` tag unless `autoUpdatesChannel` in its
-  `settings.json` is `stable`. Antigravity has no npm registry manifest, so
-  Profile displays its installed `agy` version without an update prompt.
+  `@openai/codex`, or from Antigravity's per-platform release manifest (the
+  same manifest endpoint used by `install.sh`), cached for an hour (ten minutes
+  after a failed fetch). Claude Code follows the `latest` tag unless
+  `autoUpdatesChannel` in its `settings.json` is `stable`.
 - Lantor does not install updates itself. **Update** opens the agent's DM and
   sends an owner message asking the agent to update its CLI from its shell:
-  the versions, `claude update` or `codex update` as the usual command, and a
-  request to fix whatever fails and report the version afterwards. The agent
-  can see and handle an error that a fixed command run by Lantor could only
-  show.
+  the versions, `claude update`, `codex update`, or `agy update` as the usual
+  command, and a request to fix whatever fails and report the version
+  afterwards. The agent can see and handle an error that a fixed command run by
+  Lantor could only show. (`agy` also self-updates in the background during
+  regular runs; Lantor still checks its manifest so Profile and hover cards
+  reflect whether the installed binary is current.)
 - On the desktop, the agent's avatar hover card offers the same request when a
   later release exists, so it is seen without opening Profile; otherwise the
   card shows nothing extra. Profile and the hover cards share one status per

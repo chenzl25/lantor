@@ -10,24 +10,32 @@ import { chromium, webkit } from "playwright";
 const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const now = new Date();
 const iso = offsetMinutes => new Date(now.getTime() + offsetMinutes * 60_000).toISOString();
-const channelId = id(1000), dmId = id(1001);
+const channelId = id(1000), dmId = id(1001), agyDmId = id(1002);
 const agent = { id: id(800), handle: "Aster", display_name: "Aster", role: "agent", status: "idle", runtime: "codex",
   model: "", reasoning_effort: "", service_tier: "", avatar: "S", description: "", launch_command: "", environment_variables: "",
   working_directory: "", workspace_exists: false, workspace_memory_path: "", workspace_memory_exists: false,
   workspace_entries: [], details_loaded: true, daily_budget_micros: 0, subscription_status: null };
+const agyAgent = { ...agent, id: id(801), handle: "Vega", display_name: "Vega", runtime: "antigravity", avatar: "V" };
 const message = (n, channel, body) => ({ id: id(n), seq: n, channel_id: channel, thread_root_id: null, sender_agent_id: null,
   sender_name: "Owner", sender_role: "owner", body, is_task: false, thread_followed: false, delivery_state: "complete",
   stream_key: "", task_number: null, task_status: null, attachments: [], artifacts: [], created_at: iso(-60), updated_at: iso(-60) });
 const channels = [{ id: channelId, name: "cli-fixture", kind: "channel", dm_agent_id: null },
-  { id: dmId, name: `dm:${agent.id}`, kind: "dm", dm_agent_id: agent.id }].map(c => ({ ...c, description: "", unread_count: 0, github_unread_count: 0, github_review_synced_at: null }));
+  { id: dmId, name: `dm:${agent.id}`, kind: "dm", dm_agent_id: agent.id },
+  { id: agyDmId, name: `dm:${agyAgent.id}`, kind: "dm", dm_agent_id: agyAgent.id }]
+  .map(c => ({ ...c, description: "", unread_count: 0, github_unread_count: 0, github_review_synced_at: null }));
 const toolsSection = { state: "ready", message: "", observed_at: null, items: [] };
 
 const behind = { runtime: "codex", command: "codex", installed: "0.167.0", latest: "0.168.0", update_available: true,
   problem: null, checked_at: now.toISOString() };
 const current = { ...behind, installed: "0.168.0", update_available: false };
+const agyBehind = { runtime: "antigravity", command: "agy", installed: "1.5.25", latest: "1.5.29", update_available: true,
+  problem: null, checked_at: now.toISOString() };
+const agyCurrent = { ...agyBehind, installed: "1.5.29", update_available: false };
 const requestStart = "Codex 0.168.0 is out; this Mac has 0.167.0.";
+const agyRequestStart = "Antigravity 1.5.29 is out; this Mac has 1.5.25.";
 // What load_cli_version returns; a test flips it once the agent "updated".
 let installed = behind;
+let agyInstalled = agyBehind;
 
 let state, cursor = 0;
 const clients = new Set(), requests = [];
@@ -56,8 +64,9 @@ const api = createServer(async (req, res) => {
     case "/api/replay_ui_events": result = { cursor, replayGap: false, events: [] }; break;
     case "/api/load_agent_tools": result = { agent_id: agent.id, runtime: agent.runtime, checked_at: now.toISOString(),
       apps: toolsSection, mcp: toolsSection, plugins: toolsSection, skills: toolsSection }; break;
-    case "/api/load_cli_version": result = installed; break;
-    case "/api/open_dm_with_agent": result = dmId; break;
+    case "/api/load_cli_version": result = args.runtime === "antigravity" ? agyInstalled : installed; break;
+    case "/api/load_antigravity_capabilities": result = { models: [], modes: [], commands: [], checked_at: now.toISOString() }; break;
+    case "/api/open_dm_with_agent": result = args.agentId === agyAgent.id ? agyDmId : dmId; break;
     case "/api/send_message": {
       const sent = { ...message(state.messages.length + 10, args.channelId, args.body), id: args.messageId ?? id(state.messages.length + 10) };
       state.messages = [...state.messages, sent];
@@ -73,7 +82,7 @@ const freshState = () => ({ db_url: "synthetic://cli-updates", web_base_url: nul
   owner_profile: { display_name: "Owner", avatar: "D", description: "", watched_apps: [] },
   channels, messages: [message(1, channelId, "Fixture channel")],
   channel_message_history: channels.map(c => ({ channel_id: c.id, before_seq: null, has_more: false })),
-  agents: [agent], tasks: [], channel_members: [{ channel_id: channelId, agent_id: agent.id }], thread_activities: [],
+  agents: [agent, agyAgent], tasks: [], channel_members: [{ channel_id: channelId, agent_id: agent.id }, { channel_id: channelId, agent_id: agyAgent.id }], thread_activities: [],
   saved_messages: [], dismissed_inbox_items: {}, read_inbox_items: {}, artifacts: [], reminders: [], agent_runs: [],
   agent_work_items: [], agent_activities: [], supervisor: { pid: null, status: "stopped", updated_at: null },
   launch_agent: { label: "", plist_path: "", installed: false, loaded: false }, ui_event_cursor: 0 });
@@ -91,7 +100,9 @@ async function shootCard(page, card, name) {
 }
 
 const agentMessage = { ...message(2, channelId, "Fixture reply"), sender_agent_id: agent.id, sender_name: agent.display_name, sender_role: "agent" };
+const agyMessage = { ...message(3, channelId, "Antigravity reply"), sender_agent_id: agyAgent.id, sender_name: agyAgent.display_name, sender_role: "agent" };
 const hoverState = () => ({ ...freshState(), messages: [message(1, channelId, "Fixture channel"), agentMessage] });
+const agyHoverState = () => ({ ...freshState(), messages: [message(1, channelId, "Fixture channel"), agyMessage] });
 const reads = () => requests.filter(r => r.path === "/api/load_cli_version").length;
 
 /** The request reached the agent's DM as an owner message, and Lantor ran nothing itself. */
@@ -205,6 +216,43 @@ try {
       await browser.close(); browser = null;
       console.log(`✓ ${engineName} hover ${run}`);
     }
+  }
+
+  // Antigravity (agy) follows the same profile and avatar hover card update flow.
+  for (const [engineName, engine] of Object.entries({ chromium, webkit })) {
+    agyInstalled = agyBehind; state = agyHoverState(); requests.length = 0;
+    browser = await engine.launch();
+    const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1440, height: 960 } });
+    const page = await context.newPage(); page.setDefaultTimeout(10000);
+    const errors = []; page.on("pageerror", error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${api.address().port}`, { waitUntil: "domcontentloaded" });
+
+    const avatar = page.locator(".message-list .agent-avatar-profile-anchor").first();
+    await avatar.hover();
+    const card = page.getByRole("tooltip");
+    await card.getByText("@Vega", { exact: true }).waitFor();
+    const hint = card.getByRole("group", { name: "Antigravity update" });
+    await hint.getByText("Antigravity 1.5.29 is available").waitFor();
+    await hint.getByText("This Mac has 1.5.25. Update asks @Vega to install it.").waitFor();
+    await hint.getByRole("button", { name: "Update", exact: true }).click();
+
+    await page.locator(".message-list").getByText(agyRequestStart, { exact: false }).first().waitFor();
+    const sent = requests.filter(r => r.path === "/api/send_message").map(r => r.args);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].channelId, agyDmId);
+    assert.ok(sent[0].body.startsWith(agyRequestStart), sent[0].body);
+    assert.ok(sent[0].body.includes("`agy update` usually works"));
+
+    agyInstalled = agyCurrent;
+    await page.getByRole("button", { name: "@Vega’s profile", exact: true }).first().click();
+    await page.getByRole("tab", { name: /^Profile/ }).click();
+    const row = page.getByRole("group", { name: "Antigravity version" });
+    await row.getByText("1.5.29", { exact: true }).waitFor();
+    await row.getByText("Latest", { exact: true }).waitFor();
+    assert.equal(await row.getByRole("button").count(), 0);
+    assert.deepEqual(errors, []);
+    await browser.close(); browser = null;
+    console.log(`✓ ${engineName} antigravity update`);
   }
 } finally {
   await browser?.close(); api.close(); for (const client of clients) client.end();

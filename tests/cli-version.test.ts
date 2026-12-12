@@ -27,6 +27,26 @@ test("the update request tells the agent what to update and how to report back",
       "Every Codex agent on this Mac uses this install. Your own process keeps its current version until it next starts. When you're done, run `codex --version` and tell me the version and anything you changed.",
     ].join("\n"),
   );
+  const agyBehind: CliVersionStatus = {
+    runtime: "antigravity",
+    command: "agy",
+    installed: "1.5.25",
+    latest: "1.5.29",
+    update_available: true,
+    problem: null,
+    checked_at: "2026-01-02T03:04:06.000Z",
+  };
+  assert.ok(cliCanUpdate(agyBehind));
+  assert.equal(
+    cliUpdateRequest(agyBehind),
+    [
+      "Antigravity 1.5.29 is out; this Mac has 1.5.25.",
+      "",
+      "Please update Antigravity to the latest release from your shell. `agy update` usually works, since it knows how Antigravity was installed here. If it fails, find out why and fix it.",
+      "",
+      "Every Antigravity agent on this Mac uses this install. Your own process keeps its current version until it next starts. When you're done, run `agy --version` and tell me the version and anything you changed.",
+    ].join("\n"),
+  );
 });
 
 test("an update is offered only when both versions are known and a later one exists", () => {
