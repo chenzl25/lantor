@@ -65,6 +65,8 @@ import { DialogSurface } from "./DialogSurface";
 
 type NeedsYouModalProps = {
   open: boolean;
+  desktopBack?: ReactNode;
+  desktopNavigation?: ReactNode;
   mobileNavigation?: ReactNode;
   needsYou: NeedsYou;
   agents: Agent[];
@@ -891,6 +893,8 @@ function TriageRailRow({
 
 export function NeedsYouModal({
   open,
+  desktopBack,
+  desktopNavigation,
   mobileNavigation,
   needsYou,
   agents,
@@ -1227,13 +1231,15 @@ export function NeedsYouModal({
   return (
     <DialogSurface
       label="Needs you"
-      backdropClassName="search-backdrop"
-      className={`activity-feed-panel needs-you-panel ${empty ? "is-empty" : ""}`}
+      backdropClassName="workspace-backdrop"
+      className={`activity-feed-panel workspace-panel needs-you-panel ${empty ? "is-empty" : ""}`}
       onClose={onClose}
     >
       <DialogHeader
         title="Needs you"
         subtitle={empty ? emptySubtitle : summary}
+        leading={desktopBack}
+        center={desktopNavigation}
         actions={desktopHeaderActions}
         closeLabel="Close Needs you"
         onClose={onClose}

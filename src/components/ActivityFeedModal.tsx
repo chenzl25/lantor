@@ -11,6 +11,8 @@ type ActivityFeedFilter = "all" | "unread" | ActivityFeedKind;
 
 type ActivityFeedModalProps = {
   open: boolean;
+  desktopBack?: ReactNode;
+  desktopNavigation?: ReactNode;
   mobileNavigation?: ReactNode;
   items: ActivityFeedItem[];
   snapshotVersion: number;
@@ -67,6 +69,8 @@ function sortActivityFeedItems(items: ActivityFeedItem[]) {
 
 export function ActivityFeedModal({
   open,
+  desktopBack,
+  desktopNavigation,
   mobileNavigation,
   items,
   snapshotVersion,
@@ -218,10 +222,12 @@ export function ActivityFeedModal({
   }
 
   return (
-    <DialogSurface label="Activity" backdropClassName="search-backdrop" className="activity-feed-panel activity-panel" onClose={onClose}>
+    <DialogSurface label="Activity" backdropClassName="workspace-backdrop" className="activity-feed-panel workspace-panel activity-panel" onClose={onClose}>
         <DialogHeader
           title="Activity"
           subtitle={`${displayItems.length} active · ${unreadCount} unread`}
+          leading={desktopBack}
+          center={desktopNavigation}
           closeLabel="Close activity"
           onClose={onClose}
           actions={<>

@@ -416,7 +416,7 @@ async function run(engine, name, contextOptions) {
       assert.ok(tableMetrics.pageOverflowX <= 0, `${name}: mobile has no horizontal overflow (${tableMetrics.pageOverflowX})`);
     } else {
       assert.equal(tableMetrics.headVisible, true, `${name}: desktop shows table column header`);
-      assert.deepEqual(tableMetrics.cols.map(col => col.col), ["author", "review", "lantor", "updated"], `${name}: standard 1280px desktop columns prioritize Lantor`);
+      assert.deepEqual(tableMetrics.cols.map(col => col.col), ["diff", "author", "review", "lantor", "updated"], `${name}: full-viewport 1280px desktop columns fit Diff alongside Lantor`);
       for (const col of tableMetrics.cols) {
         assert.ok(col.maxDeltaFromHeader <= 1, `${name}: ${col.col} cells align with header (${col.maxDeltaFromHeader}px)`);
         assert.ok(col.maxRightOverflow <= 1, `${name}: ${col.col} stays inside table (${col.maxRightOverflow}px)`);

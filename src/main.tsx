@@ -24,7 +24,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { Github, Hand, Home, Inbox, Search } from "lucide-react";
+import { ArrowLeft, Github, Hand, Hash, Home, Inbox, Search } from "lucide-react";
 import {
   apiInvoke,
   apiInvokeMeasured,
@@ -81,6 +81,7 @@ import { OwnerProfileModal, ownerProfileToForm, type OwnerProfileForm } from "./
 import { DEFAULT_WATCHED_APPS } from "./components/AgentTools";
 import { SavedMessagesModal } from "./components/SavedMessagesModal";
 import { NeedsYouModal } from "./components/NeedsYouModal";
+import { WorkspaceSwitcher, type WorkspaceViewId } from "./components/WorkspaceSwitcher";
 import {
   PinpointOverlay,
   type PinpointSession,
@@ -6084,6 +6085,52 @@ function App() {
     </nav>
   );
 
+  const currentDmAgent = channel?.kind === "dm" && channel.dm_agent_id
+    ? data.agents.find((agent) => agent.id === channel.dm_agent_id) ?? null
+    : null;
+  const workspaceBackText = channel
+    ? (channel.kind === "dm" ? `@${currentDmAgent?.handle || "agent"}` : channel.name)
+    : "Back";
+  const workspaceBackIsChannel = Boolean(channel && channel.kind !== "dm");
+  const workspaceBackLabel = channel
+    ? (channel.kind === "dm" ? `Back to @${currentDmAgent?.handle || "agent"}` : `Back to #${channel.name}`)
+    : "Back to conversation";
+  const renderWorkspaceBack = (onClose: () => void) => (
+    <button
+      type="button"
+      className="workspace-back-button"
+      aria-label={workspaceBackLabel}
+      title={`${workspaceBackLabel} (Esc)`}
+      onClick={onClose}
+    >
+      <ArrowLeft size={14} aria-hidden="true" />
+      <span className="workspace-back-target">
+        {workspaceBackIsChannel && <Hash size={12} aria-hidden="true" />}
+        <span className="workspace-back-label">{workspaceBackText}</span>
+      </span>
+    </button>
+  );
+  const workspaceCounts = {
+    needs: needsYou.count,
+    activity: activityFeedUnreadCount,
+    saved: savedUnreadCount,
+    github: githubInboxUnread,
+  };
+  const openWorkspaceView = (view: WorkspaceViewId) => {
+    if (view === "needs") openNeedsYouModal();
+    else if (view === "activity") openActivityFeedModal();
+    else if (view === "saved") openSavedModal();
+    else openGithubInboxModal();
+  };
+  const renderWorkspaceNavigation = (active: WorkspaceViewId) => (
+    <WorkspaceSwitcher
+      active={active}
+      counts={workspaceCounts}
+      onSelect={openWorkspaceView}
+      onOpenSearch={openSearchModal}
+    />
+  );
+
   openPinpointImageRef.current = openPinpointImage;
 
   return (
@@ -6189,6 +6236,8 @@ function App() {
         <Suspense fallback={null}>
           <ActivityFeedModal
             open={showActivityFeedModal}
+            desktopBack={renderWorkspaceBack(() => closeAppModal("activity", () => dismissAppModal("activity")))}
+            desktopNavigation={renderWorkspaceNavigation("activity")}
             mobileNavigation={mobileBottomNavigation}
             items={activityFeedItems}
             snapshotVersion={activityFeedSnapshotVersion}
@@ -6207,6 +6256,8 @@ function App() {
       {showSavedModal && (
         <SavedMessagesModal
           open={showSavedModal}
+          desktopBack={renderWorkspaceBack(() => closeAppModal("saved", () => dismissAppModal("saved")))}
+          desktopNavigation={renderWorkspaceNavigation("saved")}
           mobileNavigation={mobileBottomNavigation}
           items={data.saved_messages}
           agents={data.agents}
@@ -6221,6 +6272,8 @@ function App() {
         <Suspense fallback={null}>
           <GithubInboxModal
             open={showGithubInboxModal}
+            desktopBack={renderWorkspaceBack(() => closeAppModal("github", () => dismissAppModal("github")))}
+            desktopNavigation={renderWorkspaceNavigation("github")}
             mobileNavigation={mobileBottomNavigation}
             inbox={data.github_inbox}
             channels={data.channels}
@@ -6242,6 +6295,8 @@ function App() {
       {showNeedsYouModal && (
         <NeedsYouModal
           open={showNeedsYouModal}
+          desktopBack={renderWorkspaceBack(() => closeAppModal("needs", () => dismissAppModal("needs")))}
+          desktopNavigation={renderWorkspaceNavigation("needs")}
           mobileNavigation={mobileBottomNavigation}
           needsYou={needsYou}
           agents={data.agents}
