@@ -16,6 +16,16 @@ import {
   splitAntigravityLegacyModel,
 } from "../src/types";
 
+test("GPT-6.3 Astra preset follows the Codex app-server effort range", () => {
+  assert.equal(modelLabel("gpt-6.3-astra"), "GPT-6.3 Astra");
+  assert.equal(modelOptionsForRuntime("codex")[0], "gpt-6.3-astra");
+  assert.deepEqual(
+    codexReasoningEffortsForModel("gpt-6.3-astra").map((effort) => effort.value),
+    ["low", "medium", "high", "xhigh", "max", "ultra"],
+  );
+  assert.equal(normalizeCodexReasoningEffortForModel("gpt-6.3-astra", "ultra"), "ultra");
+});
+
 test("GPT-6.2 Astra and Sol presets follow the Codex app-server effort ranges", () => {
   assert.equal(modelLabel("gpt-6.2-astra"), "GPT-6.2 Astra");
   assert.equal(modelLabel("gpt-6.2-sol"), "GPT-6.2 Sol");
@@ -73,7 +83,7 @@ test("GPT-6 Sol, Terra and Luna presets follow the Codex app-server effort range
 
 test("Codex offers only GPT-6 presets and marks older saved models as retired", () => {
   const models = modelOptionsForRuntime("codex");
-  assert.deepEqual(models, ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna"]);
+  assert.deepEqual(models, ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna"]);
   for (const model of ["gpt-4o", "gpt-5.3-codex", "gpt-5.4-mini", "gpt-5.5", " GPT-5.6-SOL ", "gpt-5.6-terra", "gpt-5.6-luna"]) {
     assert.equal(isRetiredCodexModel(model), true, `${model} must be retired`);
     assert.ok(!models.includes(model));

@@ -134,7 +134,7 @@ fn model_rates(runtime: &str, model: &str) -> ModelRates {
         } else {
             (3_000_000_i64, 15_000_000_i64)
         }
-    } else if runtime == "codex" && model == "gpt-6.2-astra" {
+    } else if runtime == "codex" && matches!(model.as_str(), "gpt-6.3-astra" | "gpt-6.2-astra") {
         (8_000_000_i64, 40_000_000_i64)
     } else if runtime == "codex" && model == "gpt-6-astra" {
         (10_000_000_i64, 50_000_000_i64)
@@ -425,6 +425,14 @@ mod tests {
         assert_eq!(
             model_cost_micros("codex", "gpt-6-astra", 1_000_000, 1_000_000),
             60_000_000
+        );
+    }
+
+    #[test]
+    fn gpt_6_3_astra_usage_matches_gpt_6_2_astra_rates() {
+        assert_eq!(
+            model_cost_micros("codex", "gpt-6.3-astra", 1_000_000, 1_000_000),
+            48_000_000
         );
     }
 
