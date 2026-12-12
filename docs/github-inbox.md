@@ -4,9 +4,9 @@ The **GitHub** panel (sidebar, or the bottom bar on phones) lists the owner's
 GitHub notifications from every repository, not only the ones bound to
 channels. It mirrors github.com/notifications: the filters are Participating,
 Review requested, Assigned, Mentioned and Team mentioned, and each filter's
-count is its number of unread threads, the same number GitHub shows. The
-badge on the sidebar row and on the phone's bottom-bar tab counts unread
-participating threads.
+count is its number of unread threads in visible repositories. The badge on
+the sidebar row and on the phone's bottom-bar tab counts unread participating
+threads across visible repositories.
 
 ## Sync
 
@@ -52,6 +52,17 @@ quick filters:
   and `-` negation). When matches exist outside the active filter or repository,
   the panel offers a one-click **Show all matches** action; when nothing matches
   locally, it offers a direct **Search on GitHub** link.
+- **Repository visibility** (`update_github_inbox_preferences`): **Manage**
+  beside **Repositories** (or **Repos** on phones) persists local repository
+  filtering in `github_inbox_state` without changing remote GitHub watch
+  subscriptions. Two modes are supported: **All repos** (default; unchecking a
+  repository adds it to `hidden_repositories`) and **Watched only** (allowlist
+  in `watched_repositories`, with a one-click **Bound channels** preset and an
+  `owner/repo` input). Hidden repositories are excluded from the main list,
+  filter counts, and the sidebar/bottom-bar unread badge, and are collapsed
+  under **Hidden (N)** on desktop so they can still be inspected on demand or
+  matched via **Show all matches** when searching. Channel-bound **GitHub**
+  tabs continue to show their bound repository's notifications independently.
 - **Type filter** (`All / PRs / Issues`), **Open only** (hides known merged or
   closed threads), and **Unread only** narrow the list; a thread read while
   **Unread only** is on stays until it is turned off or the panel opens again

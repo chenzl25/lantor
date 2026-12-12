@@ -155,11 +155,34 @@ pub(crate) async fn mark_github_inbox_done(
     crate::github::mark_github_inbox_done(pool, &request.thread_id).await
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UpdateGithubInboxPreferencesRequest {
+    pub(crate) repository_filter_mode: crate::github::GithubInboxRepositoryFilterMode,
+    #[serde(default)]
+    pub(crate) hidden_repositories: Vec<String>,
+    #[serde(default)]
+    pub(crate) watched_repositories: Vec<String>,
+}
+
 pub(crate) async fn mark_github_inbox_repository_read(
     pool: &SqlitePool,
     request: GithubInboxRepositoryRequest,
 ) -> CommandResult<crate::github::GithubInbox> {
     crate::github::mark_github_inbox_repository_read(pool, &request.repository).await
+}
+
+pub(crate) async fn update_github_inbox_preferences(
+    pool: &SqlitePool,
+    request: UpdateGithubInboxPreferencesRequest,
+) -> CommandResult<crate::github::GithubInbox> {
+    crate::github::update_github_inbox_preferences(
+        pool,
+        request.repository_filter_mode,
+        &request.hidden_repositories,
+        &request.watched_repositories,
+    )
+    .await
 }
 
 pub(crate) async fn load_github_review_queue(

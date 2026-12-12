@@ -590,7 +590,10 @@ pub(crate) async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             account_checked_at text,
             synced_at text,
             attempted_at text,
-            error text
+            error text,
+            repository_filter_mode text not null default 'all',
+            hidden_repositories_json text not null default '[]',
+            watched_repositories_json text not null default '[]'
         )
         "#,
         r#"
@@ -1251,6 +1254,27 @@ pub(crate) async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         "github_inbox_detail_cache",
         "head_sha",
         "text not null default ''",
+    )
+    .await?;
+    ensure_text_column(
+        pool,
+        "github_inbox_state",
+        "repository_filter_mode",
+        "text not null default 'all'",
+    )
+    .await?;
+    ensure_text_column(
+        pool,
+        "github_inbox_state",
+        "hidden_repositories_json",
+        "text not null default '[]'",
+    )
+    .await?;
+    ensure_text_column(
+        pool,
+        "github_inbox_state",
+        "watched_repositories_json",
+        "text not null default '[]'",
     )
     .await?;
     backfill_reminder_recurrence_anchors(pool).await?;

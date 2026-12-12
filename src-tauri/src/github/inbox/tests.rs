@@ -911,3 +911,169 @@ async fn linked_pr_review_task_exposes_anchor_sha_and_task_metadata() {
 
     drop_test_schema(pool, schema).await;
 }
+
+#[tokio::test]
+async fn repository_preferences_persist_validate_and_publish_refresh_on_change() {
+    let (pool, schema) = test_pool().await.expect("create test database");
+    bind(&pool, "repo-dev", "org/repo", "octo").await;
+
+    let initial = load_github_inbox(&pool).await.unwrap();
+    assert_eq!(
+        initial.repository_filter_mode,
+        GithubInboxRepositoryFilterMode::All
+    );
+    assert!(initial.hidden_repositories.is_empty());
+    assert!(initial.watched_repositories.is_empty());
+    assert_eq!(initial.bound_repositories, vec!["org/repo".to_owned()]);
+
+    // Invalid repository names are rejected without changing persisted state.
+    for bad in ["not-a-repo", "a/b/c", "../evil", "owner/repo with space"] {
+        assert!(update_github_inbox_preferences(
+            &pool,
+            GithubInboxRepositoryFilterMode::All,
+            &[bad.to_owned()],
+            &[],
+        )
+        .await
+        .is_err());
+    }
+
+    let before = ui_event_cursor(&pool).await.unwrap();
+    let updated = update_github_inbox_preferences(
+        &pool,
+        GithubInboxRepositoryFilterMode::All,
+        &[
+            "org/docs".to_owned(),
+            "ORG/DOCS".to_owned(),
+            "acme/noise".to_owned(),
+        ],
+        &[],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        updated.repository_filter_mode,
+        GithubInboxRepositoryFilterMode::All
+    );
+    assert_eq!(
+        updated.hidden_repositories,
+        vec!["acme/noise".to_owned(), "org/docs".to_owned()]
+    );
+    let after_first = ui_event_cursor(&pool).await.unwrap();
+    assert!(after_first > before);
+
+    // Identical preferences (modulo casing/order/duplicates) do not emit redundant refreshes.
+    let same = update_github_inbox_preferences(
+        &pool,
+        GithubInboxRepositoryFilterMode::All,
+        &["org/docs".to_owned(), "acme/noise".to_owned()],
+        &[],
+    )
+    .await
+    .unwrap();
+    assert_eq!(same.hidden_repositories, updated.hidden_repositories);
+    assert_eq!(ui_event_cursor(&pool).await.unwrap(), after_first);
+
+    // Switching to watched mode persists across reloads while retaining hidden list.
+    let watched = update_github_inbox_preferences(
+        &pool,
+        GithubInboxRepositoryFilterMode::Watched,
+        &updated.hidden_repositories,
+        &["vllm-project/vllm".to_owned(), "org/repo".to_owned()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        watched.repository_filter_mode,
+        GithubInboxRepositoryFilterMode::Watched
+    );
+    assert_eq!(
+        watched.watched_repositories,
+        vec!["org/repo".to_owned(), "vllm-project/vllm".to_owned()]
+    );
+    assert!(ui_event_cursor(&pool).await.unwrap() > after_first);
+
+    let reloaded = load_github_inbox(&pool).await.unwrap();
+    assert_eq!(
+        reloaded.repository_filter_mode,
+        GithubInboxRepositoryFilterMode::Watched
+    );
+    assert_eq!(
+        reloaded.watched_repositories,
+        vec!["org/repo".to_owned(), "vllm-project/vllm".to_owned()]
+    );
+    assert_eq!(
+        reloaded.hidden_repositories,
+        vec!["acme/noise".to_owned(), "org/docs".to_owned()]
+    );
+    assert_eq!(reloaded.bound_repositories, vec!["org/repo".to_owned()]);
+
+    // Detail prefetch ordering prioritizes visible repositories ahead of hidden ones.
+    let items = vec![
+        GithubInboxItem {
+            thread_id: "1".to_owned(),
+            repository: "org/hidden".to_owned(),
+            subject_type: "PullRequest".to_owned(),
+            title: "Hidden unread".to_owned(),
+            number: Some(1),
+            url: "https://github.com/org/hidden/pull/1".to_owned(),
+            reason: "mention".to_owned(),
+            unread: true,
+            updated_at: NOW.to_owned(),
+            thread_root_id: None,
+            channel_id: None,
+            review_channel_id: None,
+            review_anchor_sha: None,
+            linked_task_number: None,
+            linked_task_status: None,
+            linked_assignee_name: None,
+        },
+        GithubInboxItem {
+            thread_id: "2".to_owned(),
+            repository: "org/repo".to_owned(),
+            subject_type: "PullRequest".to_owned(),
+            title: "Visible read".to_owned(),
+            number: Some(2),
+            url: "https://github.com/org/repo/pull/2".to_owned(),
+            reason: "author".to_owned(),
+            unread: false,
+            updated_at: NOW.to_owned(),
+            thread_root_id: None,
+            channel_id: None,
+            review_channel_id: None,
+            review_anchor_sha: None,
+            linked_task_number: None,
+            linked_task_status: None,
+            linked_assignee_name: None,
+        },
+        GithubInboxItem {
+            thread_id: "3".to_owned(),
+            repository: "vllm-project/vllm".to_owned(),
+            subject_type: "Issue".to_owned(),
+            title: "Visible unread".to_owned(),
+            number: Some(3),
+            url: "https://github.com/vllm-project/vllm/issues/3".to_owned(),
+            reason: "review_requested".to_owned(),
+            unread: true,
+            updated_at: NOW.to_owned(),
+            thread_root_id: None,
+            channel_id: None,
+            review_channel_id: None,
+            review_anchor_sha: None,
+            linked_task_number: None,
+            linked_task_status: None,
+            linked_assignee_name: None,
+        },
+    ];
+    let watched_repos = vec!["org/repo".to_owned(), "vllm-project/vllm".to_owned()];
+    let keys = detail_keys_for_inbox_items(
+        &items,
+        GithubInboxRepositoryFilterMode::Watched,
+        &[],
+        &watched_repos,
+    );
+    let numbers: Vec<i64> = keys.into_iter().map(|key| key.number).collect();
+    assert_eq!(numbers, vec![3, 2, 1]);
+
+    drop_test_schema(pool, schema).await;
+}

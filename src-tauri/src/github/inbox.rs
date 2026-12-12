@@ -88,6 +88,30 @@ pub(crate) struct GithubInboxItem {
     pub(crate) linked_assignee_name: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GithubInboxRepositoryFilterMode {
+    #[default]
+    All,
+    Watched,
+}
+
+impl GithubInboxRepositoryFilterMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Watched => "watched",
+        }
+    }
+
+    fn from_db(value: &str) -> Self {
+        match value.trim() {
+            "watched" => Self::Watched,
+            _ => Self::All,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct GithubInbox {
     /// Off until the owner first opens the inbox; only then does Lantor poll GitHub.
@@ -99,6 +123,18 @@ pub(crate) struct GithubInbox {
     /// Cached rich details already in local SQLite for visible inbox items.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) details: Vec<GithubInboxDetail>,
+    /// Whether the inbox shows all repositories except `hidden_repositories`
+    /// (`all`), or only `watched_repositories` (`watched`).
+    pub(crate) repository_filter_mode: GithubInboxRepositoryFilterMode,
+    /// Repositories muted while `repository_filter_mode` is `all`.
+    #[serde(default)]
+    pub(crate) hidden_repositories: Vec<String>,
+    /// Repositories shown while `repository_filter_mode` is `watched`.
+    #[serde(default)]
+    pub(crate) watched_repositories: Vec<String>,
+    /// Distinct repositories currently bound to channels, for one-click scoping.
+    #[serde(default)]
+    pub(crate) bound_repositories: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -241,12 +277,75 @@ struct InboxState {
     synced_at: Option<String>,
     attempted_at: Option<String>,
     error: Option<String>,
+    repository_filter_mode: GithubInboxRepositoryFilterMode,
+    hidden_repositories: Vec<String>,
+    watched_repositories: Vec<String>,
+}
+
+fn parse_repository_list_json(raw: &str) -> Vec<String> {
+    let parsed: Vec<String> = serde_json::from_str(raw).unwrap_or_default();
+    normalize_repository_list(&parsed).unwrap_or_default()
+}
+
+fn is_valid_repo_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+fn normalize_repository_list(entries: &[String]) -> CommandResult<Vec<String>> {
+    let mut seen = HashSet::new();
+    let mut normalized = Vec::new();
+    for raw in entries {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split('/');
+        let (Some(owner), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
+            return Err(format!(
+                "Invalid repository \"{trimmed}\": expected owner/repo."
+            ));
+        };
+        if !is_valid_repo_segment(owner) || !is_valid_repo_segment(name) {
+            return Err(format!(
+                "Invalid repository \"{trimmed}\": expected owner/repo."
+            ));
+        }
+        let key = trimmed.to_ascii_lowercase();
+        if seen.insert(key) {
+            normalized.push(trimmed.to_owned());
+        }
+    }
+    normalized.sort_by(|left, right| {
+        left.to_ascii_lowercase()
+            .cmp(&right.to_ascii_lowercase())
+            .then_with(|| left.cmp(right))
+    });
+    Ok(normalized)
+}
+
+fn is_repository_visible(
+    repository: &str,
+    mode: GithubInboxRepositoryFilterMode,
+    hidden_keys: &HashSet<String>,
+    watched_keys: &HashSet<String>,
+) -> bool {
+    let key = repository.to_ascii_lowercase();
+    match mode {
+        GithubInboxRepositoryFilterMode::All => !hidden_keys.contains(&key),
+        GithubInboxRepositoryFilterMode::Watched => watched_keys.contains(&key),
+    }
 }
 
 async fn load_state(pool: &SqlitePool) -> CommandResult<InboxState> {
     let row = sqlx::query(
         r#"
-        select enabled, account_login, account_checked_at, synced_at, attempted_at, error
+        select enabled, account_login, account_checked_at, synced_at, attempted_at, error,
+               repository_filter_mode, hidden_repositories_json, watched_repositories_json
         from github_inbox_state
         where id = 1
         "#,
@@ -255,14 +354,22 @@ async fn load_state(pool: &SqlitePool) -> CommandResult<InboxState> {
     .await
     .map_err(to_string)?;
     Ok(match row {
-        Some(row) => InboxState {
-            enabled: row.get("enabled"),
-            account_login: row.get("account_login"),
-            account_checked_at: row.get("account_checked_at"),
-            synced_at: row.get("synced_at"),
-            attempted_at: row.get("attempted_at"),
-            error: row.get("error"),
-        },
+        Some(row) => {
+            let mode_raw: String = row.get("repository_filter_mode");
+            let hidden_raw: String = row.get("hidden_repositories_json");
+            let watched_raw: String = row.get("watched_repositories_json");
+            InboxState {
+                enabled: row.get("enabled"),
+                account_login: row.get("account_login"),
+                account_checked_at: row.get("account_checked_at"),
+                synced_at: row.get("synced_at"),
+                attempted_at: row.get("attempted_at"),
+                error: row.get("error"),
+                repository_filter_mode: GithubInboxRepositoryFilterMode::from_db(&mode_raw),
+                hidden_repositories: parse_repository_list_json(&hidden_raw),
+                watched_repositories: parse_repository_list_json(&watched_raw),
+            }
+        }
         None => InboxState {
             enabled: false,
             account_login: String::new(),
@@ -270,8 +377,26 @@ async fn load_state(pool: &SqlitePool) -> CommandResult<InboxState> {
             synced_at: None,
             attempted_at: None,
             error: None,
+            repository_filter_mode: GithubInboxRepositoryFilterMode::All,
+            hidden_repositories: Vec::new(),
+            watched_repositories: Vec::new(),
         },
     })
+}
+
+async fn load_bound_repositories(pool: &SqlitePool) -> CommandResult<Vec<String>> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        r#"
+        select distinct name_with_owner
+        from channel_github_repositories
+        where trim(name_with_owner) != ''
+        order by lower(name_with_owner), name_with_owner
+        "#,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(to_string)?;
+    Ok(normalize_repository_list(&rows).unwrap_or(rows))
 }
 
 const VISIBLE_THREADS: &str = r#"
@@ -366,7 +491,20 @@ where
         .collect())
 }
 
-fn detail_keys_for_inbox_items(items: &[GithubInboxItem]) -> Vec<GithubInboxDetailKey> {
+fn detail_keys_for_inbox_items(
+    items: &[GithubInboxItem],
+    mode: GithubInboxRepositoryFilterMode,
+    hidden_repositories: &[String],
+    watched_repositories: &[String],
+) -> Vec<GithubInboxDetailKey> {
+    let hidden_keys: HashSet<String> = hidden_repositories
+        .iter()
+        .map(|repo| repo.to_ascii_lowercase())
+        .collect();
+    let watched_keys: HashSet<String> = watched_repositories
+        .iter()
+        .map(|repo| repo.to_ascii_lowercase())
+        .collect();
     let to_key = |item: &GithubInboxItem| {
         if !matches!(item.subject_type.as_str(), "PullRequest" | "Issue") {
             return None;
@@ -378,21 +516,51 @@ fn detail_keys_for_inbox_items(items: &[GithubInboxItem]) -> Vec<GithubInboxDeta
             updated_at: (!item.updated_at.is_empty()).then(|| item.updated_at.clone()),
         })
     };
+    let visible = |item: &&GithubInboxItem| {
+        is_repository_visible(&item.repository, mode, &hidden_keys, &watched_keys)
+    };
     items
         .iter()
-        .filter(|item| item.unread)
+        .filter(|item| visible(item) && item.unread)
         .filter_map(to_key)
-        .chain(items.iter().filter(|item| !item.unread).filter_map(to_key))
+        .chain(
+            items
+                .iter()
+                .filter(|item| visible(item) && !item.unread)
+                .filter_map(to_key),
+        )
+        .chain(
+            items
+                .iter()
+                .filter(|item| !visible(item) && item.unread)
+                .filter_map(to_key),
+        )
+        .chain(
+            items
+                .iter()
+                .filter(|item| !visible(item) && !item.unread)
+                .filter_map(to_key),
+        )
         .collect()
 }
 
 pub(crate) async fn load_github_inbox(pool: &SqlitePool) -> CommandResult<GithubInbox> {
     let state = load_state(pool).await?;
     let items = load_items(pool).await?;
+    let bound_repositories = load_bound_repositories(pool).await?;
     let details = if items.is_empty() {
         Vec::new()
     } else {
-        load_cached_github_inbox_details(pool, detail_keys_for_inbox_items(&items)).await?
+        load_cached_github_inbox_details(
+            pool,
+            detail_keys_for_inbox_items(
+                &items,
+                state.repository_filter_mode,
+                &state.hidden_repositories,
+                &state.watched_repositories,
+            ),
+        )
+        .await?
     };
     Ok(GithubInbox {
         enabled: state.enabled,
@@ -401,7 +569,68 @@ pub(crate) async fn load_github_inbox(pool: &SqlitePool) -> CommandResult<Github
         error: state.error,
         items,
         details,
+        repository_filter_mode: state.repository_filter_mode,
+        hidden_repositories: state.hidden_repositories,
+        watched_repositories: state.watched_repositories,
+        bound_repositories,
     })
+}
+
+/// Persists the owner's GitHub inbox repository filter preferences locally
+/// (without changing remote GitHub watch subscriptions) and broadcasts a UI
+/// refresh so all open views and sidebar badges update immediately.
+pub(crate) async fn update_github_inbox_preferences(
+    pool: &SqlitePool,
+    mode: GithubInboxRepositoryFilterMode,
+    hidden_repositories: &[String],
+    watched_repositories: &[String],
+) -> CommandResult<GithubInbox> {
+    let hidden = normalize_repository_list(hidden_repositories)?;
+    let watched = normalize_repository_list(watched_repositories)?;
+    let hidden_json = serde_json::to_string(&hidden).map_err(to_string)?;
+    let watched_json = serde_json::to_string(&watched).map_err(to_string)?;
+
+    let mut transaction = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(to_string)?;
+    sqlx::query("insert or ignore into github_inbox_state (id) values (1)")
+        .execute(&mut *transaction)
+        .await
+        .map_err(to_string)?;
+    let changed = sqlx::query(
+        r#"
+        update github_inbox_state
+        set repository_filter_mode = $1,
+            hidden_repositories_json = $2,
+            watched_repositories_json = $3
+        where id = 1
+          and (
+              repository_filter_mode is not $1
+              or hidden_repositories_json is not $2
+              or watched_repositories_json is not $3
+          )
+        "#,
+    )
+    .bind(mode.as_str())
+    .bind(&hidden_json)
+    .bind(&watched_json)
+    .execute(&mut *transaction)
+    .await
+    .map_err(to_string)?
+    .rows_affected()
+        > 0;
+    if changed {
+        enqueue_ui_event_in_tx(
+            &mut transaction,
+            &UiEvent::Refresh {
+                reason: UPDATED_REASON,
+            },
+        )
+        .await?;
+    }
+    transaction.commit().await.map_err(to_string)?;
+    load_github_inbox(pool).await
 }
 
 /// Reads the owner's notifications from GitHub and stores them. Also turns the
@@ -410,7 +639,15 @@ pub(crate) async fn refresh_github_inbox(pool: &SqlitePool) -> CommandResult<Git
     let activity = sync_with(pool, Utc::now(), run_github_cli).await?;
     spawn_channel_queue_refreshes(pool.clone(), activity);
     let inbox = load_github_inbox(pool).await?;
-    spawn_github_inbox_detail_prewarm(pool.clone(), detail_keys_for_inbox_items(&inbox.items));
+    spawn_github_inbox_detail_prewarm(
+        pool.clone(),
+        detail_keys_for_inbox_items(
+            &inbox.items,
+            inbox.repository_filter_mode,
+            &inbox.hidden_repositories,
+            &inbox.watched_repositories,
+        ),
+    );
     Ok(inbox)
 }
 
@@ -998,10 +1235,17 @@ pub(crate) fn spawn_github_inbox_poller(pool: SqlitePool) {
                     // Failures are stored on the inbox and shown there.
                     if let Ok(activity) = sync_with(&pool, Utc::now(), run_github_cli).await {
                         spawn_channel_queue_refreshes(pool.clone(), activity);
-                        if let Ok(items) = load_items(&pool).await {
+                        if let (Ok(state), Ok(items)) =
+                            (load_state(&pool).await, load_items(&pool).await)
+                        {
                             spawn_github_inbox_detail_prewarm(
                                 pool.clone(),
-                                detail_keys_for_inbox_items(&items),
+                                detail_keys_for_inbox_items(
+                                    &items,
+                                    state.repository_filter_mode,
+                                    &state.hidden_repositories,
+                                    &state.watched_repositories,
+                                ),
                             );
                         }
                     }

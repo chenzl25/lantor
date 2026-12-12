@@ -42,7 +42,7 @@ pub(crate) use comparisons::{
 pub(crate) use inbox::{
     load_github_inbox, mark_github_inbox_done, mark_github_inbox_read,
     mark_github_inbox_repository_read, refresh_github_inbox, spawn_github_inbox_poller,
-    GithubInbox,
+    update_github_inbox_preferences, GithubInbox, GithubInboxRepositoryFilterMode,
 };
 
 const GITHUB_CLI_TIMEOUT: Duration = Duration::from_secs(30);

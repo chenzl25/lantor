@@ -47,7 +47,7 @@ use crate::application::{
         CreateGithubReviewTaskRequest, GithubChannelRequest, GithubInboxRepositoryRequest,
         GithubInboxThreadRequest, GithubIssueRequest, LookupGithubInboxDetailsRequest,
         LookupGithubReferencesRequest, RereviewGithubPullRequestRequest,
-        SetGithubReferenceAliasRequest,
+        SetGithubReferenceAliasRequest, UpdateGithubInboxPreferencesRequest,
     },
     inbox::{self as inbox_commands, InboxItemsRequest, MarkChannelReadRequest},
     messages::{
@@ -334,6 +334,10 @@ fn api_router(state: Arc<WebState>) -> Router {
         .route(
             "/api/mark_github_inbox_repository_read",
             post(api_mark_github_inbox_repository_read).layer(CompressionLayer::new()),
+        )
+        .route(
+            "/api/update_github_inbox_preferences",
+            post(api_update_github_inbox_preferences).layer(CompressionLayer::new()),
         )
         .route(
             "/api/load_github_review_comparisons",
@@ -896,6 +900,16 @@ async fn api_mark_github_inbox_repository_read(
     Json(request): Json<GithubInboxRepositoryRequest>,
 ) -> Result<impl IntoResponse, Response> {
     github_commands::mark_github_inbox_repository_read(&state.pool, request)
+        .await
+        .map(Json)
+        .map_err(api_error)
+}
+
+async fn api_update_github_inbox_preferences(
+    State(state): State<Arc<WebState>>,
+    Json(request): Json<UpdateGithubInboxPreferencesRequest>,
+) -> Result<impl IntoResponse, Response> {
+    github_commands::update_github_inbox_preferences(&state.pool, request)
         .await
         .map(Json)
         .map_err(api_error)

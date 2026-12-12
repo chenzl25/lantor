@@ -7,7 +7,14 @@ import {
   githubInboxReviewStaleness,
   githubReviewBadge,
 } from "./github-inbox-details";
-import type { GithubInbox, GithubInboxDetail, GithubInboxItem, GithubReferenceItem } from "./types";
+import type {
+  GithubInbox,
+  GithubInboxDetail,
+  GithubInboxItem,
+  GithubInboxRepositoryFilterMode,
+  GithubInboxRepositoryPreferences,
+  GithubReferenceItem,
+} from "./types";
 
 export type GithubInboxFilter = "participating" | "review_requested" | "assign" | "mention" | "team_mention";
 export type GithubInboxTypeFilter = "all" | "pull" | "issue";
@@ -76,6 +83,71 @@ export function githubInboxCounts(items: readonly GithubInboxItem[]) {
   return counts;
 }
 
+export type GithubInboxManagedRepository = {
+  repository: string;
+  unread: number;
+  total: number;
+  visible: boolean;
+  bound: boolean;
+  channelName: string | null;
+};
+
+const REPO_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
+
+export function isValidGithubRepositoryName(value: string): boolean {
+  const trimmed = value.trim();
+  const parts = trimmed.split("/");
+  if (parts.length !== 2) return false;
+  return parts.every((part) => part.length > 0 && part !== "." && part !== ".." && REPO_SEGMENT_RE.test(part));
+}
+
+function dedupeRepositories(repositories: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of repositories) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(trimmed);
+  }
+  return result.sort((left, right) => left.toLowerCase().localeCompare(right.toLowerCase()) || left.localeCompare(right));
+}
+
+export function githubInboxRepositoryPreferences(
+  inbox: GithubInbox | undefined,
+): GithubInboxRepositoryPreferences {
+  return {
+    repositoryFilterMode: inbox?.repository_filter_mode === "watched" ? "watched" : "all",
+    hiddenRepositories: dedupeRepositories(inbox?.hidden_repositories ?? []),
+    watchedRepositories: dedupeRepositories(inbox?.watched_repositories ?? []),
+  };
+}
+
+export function githubInboxHasRepositoryFilter(preferences: GithubInboxRepositoryPreferences): boolean {
+  return preferences.repositoryFilterMode === "watched" || preferences.hiddenRepositories.length > 0;
+}
+
+export function isGithubInboxRepositoryVisible(
+  repository: string,
+  preferences: GithubInboxRepositoryPreferences,
+): boolean {
+  const key = repository.trim().toLowerCase();
+  if (preferences.repositoryFilterMode === "watched") {
+    return preferences.watchedRepositories.some((entry) => entry.toLowerCase() === key);
+  }
+  return !preferences.hiddenRepositories.some((entry) => entry.toLowerCase() === key);
+}
+
+export function githubInboxVisibleItems(
+  items: readonly GithubInboxItem[],
+  preferences: GithubInboxRepositoryPreferences,
+): GithubInboxItem[] {
+  if (!githubInboxHasRepositoryFilter(preferences)) return [...items];
+  return items.filter((item) => isGithubInboxRepositoryVisible(item.repository, preferences));
+}
+
 /** Repositories with notifications, most unread first, then by name. */
 export function githubInboxRepositories(items: readonly GithubInboxItem[]) {
   const byName = new Map<string, { repository: string; unread: number; total: number }>();
@@ -89,10 +161,138 @@ export function githubInboxRepositories(items: readonly GithubInboxItem[]) {
     || left.repository.localeCompare(right.repository));
 }
 
-/** The sidebar badge: unread participating threads, once the inbox is on. */
+/**
+ * All repositories known to the inbox manager (notifications, bound channels,
+ * watched/hidden lists) in a stable order that does not jump when toggled.
+ */
+export function githubInboxManagedRepositories(
+  items: readonly GithubInboxItem[],
+  preferences: GithubInboxRepositoryPreferences,
+  boundRepositories: readonly string[],
+  channelNames?: ReadonlyMap<string, string>,
+): GithubInboxManagedRepository[] {
+  const byKey = new Map<string, GithubInboxManagedRepository>();
+  const boundKeys = new Set(boundRepositories.map((repo) => repo.trim().toLowerCase()).filter(Boolean));
+
+  const ensure = (repo: string) => {
+    const trimmed = repo.trim();
+    const key = trimmed.toLowerCase();
+    let entry = byKey.get(key);
+    if (!entry) {
+      entry = {
+        repository: trimmed,
+        unread: 0,
+        total: 0,
+        visible: isGithubInboxRepositoryVisible(trimmed, preferences),
+        bound: boundKeys.has(key),
+        channelName: null,
+      };
+      byKey.set(key, entry);
+    }
+    return entry;
+  };
+
+  for (const repo of boundRepositories) {
+    if (!repo.trim()) continue;
+    const entry = ensure(repo);
+    entry.bound = true;
+  }
+  for (const item of items) {
+    const entry = ensure(item.repository);
+    entry.total += 1;
+    if (item.unread) entry.unread += 1;
+    if (item.channel_id && !entry.channelName) {
+      entry.channelName = channelNames?.get(item.channel_id) ?? null;
+      entry.bound = true;
+    }
+  }
+  for (const repo of preferences.watchedRepositories) {
+    if (repo.trim()) ensure(repo);
+  }
+  for (const repo of preferences.hiddenRepositories) {
+    if (repo.trim()) ensure(repo);
+  }
+
+  return [...byKey.values()].sort((left, right) => (
+    Number(right.bound) - Number(left.bound)
+    || right.unread - left.unread
+    || right.total - left.total
+    || left.repository.toLowerCase().localeCompare(right.repository.toLowerCase())
+  ));
+}
+
+export function toggleGithubInboxRepositoryVisibility(
+  preferences: GithubInboxRepositoryPreferences,
+  repository: string,
+): GithubInboxRepositoryPreferences {
+  const trimmed = repository.trim();
+  const key = trimmed.toLowerCase();
+  if (preferences.repositoryFilterMode === "watched") {
+    const exists = preferences.watchedRepositories.some((entry) => entry.toLowerCase() === key);
+    return {
+      ...preferences,
+      watchedRepositories: exists
+        ? preferences.watchedRepositories.filter((entry) => entry.toLowerCase() !== key)
+        : dedupeRepositories([...preferences.watchedRepositories, trimmed]),
+    };
+  }
+  const hidden = preferences.hiddenRepositories.some((entry) => entry.toLowerCase() === key);
+  return {
+    ...preferences,
+    hiddenRepositories: hidden
+      ? preferences.hiddenRepositories.filter((entry) => entry.toLowerCase() !== key)
+      : dedupeRepositories([...preferences.hiddenRepositories, trimmed]),
+  };
+}
+
+export function setGithubInboxRepositoryFilterMode(
+  preferences: GithubInboxRepositoryPreferences,
+  mode: GithubInboxRepositoryFilterMode,
+  fallbackWatchedRepositories: readonly string[],
+): GithubInboxRepositoryPreferences {
+  if (mode === preferences.repositoryFilterMode) return preferences;
+  if (mode === "watched" && preferences.watchedRepositories.length === 0) {
+    return {
+      ...preferences,
+      repositoryFilterMode: "watched",
+      watchedRepositories: dedupeRepositories(fallbackWatchedRepositories),
+    };
+  }
+  return {
+    ...preferences,
+    repositoryFilterMode: mode,
+  };
+}
+
+export function watchBoundGithubRepositories(
+  preferences: GithubInboxRepositoryPreferences,
+  boundRepositories: readonly string[],
+): GithubInboxRepositoryPreferences {
+  return {
+    ...preferences,
+    repositoryFilterMode: "watched",
+    watchedRepositories: dedupeRepositories(boundRepositories),
+  };
+}
+
+export function resetGithubInboxRepositoryPreferences(
+  preferences: GithubInboxRepositoryPreferences,
+): GithubInboxRepositoryPreferences {
+  return {
+    ...preferences,
+    repositoryFilterMode: "all",
+    hiddenRepositories: [],
+  };
+}
+
+/** The sidebar badge: unread participating threads in visible repositories, once the inbox is on. */
 export function githubInboxUnreadCount(inbox: GithubInbox | undefined) {
   if (!inbox?.enabled) return 0;
-  return inbox.items.reduce((count, item) => count + (item.unread ? 1 : 0), 0);
+  const preferences = githubInboxRepositoryPreferences(inbox);
+  return inbox.items.reduce(
+    (count, item) => count + (item.unread && isGithubInboxRepositoryVisible(item.repository, preferences) ? 1 : 0),
+    0,
+  );
 }
 
 /** Pull request and issue threads of one repository: a bound channel's notifications. */

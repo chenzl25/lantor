@@ -489,6 +489,14 @@ export type GithubInboxItem = {
   linked_assignee_name?: string | null;
 };
 
+export type GithubInboxRepositoryFilterMode = "all" | "watched";
+
+export type GithubInboxRepositoryPreferences = {
+  repositoryFilterMode: GithubInboxRepositoryFilterMode;
+  hiddenRepositories: string[];
+  watchedRepositories: string[];
+};
+
 export type GithubInbox = {
   /** Off until the owner first opens the inbox; only then does Lantor poll GitHub. */
   enabled: boolean;
@@ -498,6 +506,14 @@ export type GithubInbox = {
   items: GithubInboxItem[];
   /** Cached rich details already in local SQLite for visible inbox items. */
   details?: GithubInboxDetail[];
+  /** Whether all repos except `hidden_repositories` show (`all`), or only `watched_repositories` (`watched`). */
+  repository_filter_mode?: GithubInboxRepositoryFilterMode;
+  /** Repositories hidden while `repository_filter_mode` is `all`. */
+  hidden_repositories?: string[];
+  /** Repositories shown while `repository_filter_mode` is `watched`. */
+  watched_repositories?: string[];
+  /** Distinct repositories bound to channels, for one-click scoping. */
+  bound_repositories?: string[];
 };
 
 export type GithubActorSummary = {

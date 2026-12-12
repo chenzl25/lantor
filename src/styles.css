@@ -15326,8 +15326,324 @@ body.resizing-column * {
   font-weight: var(--type-weight-semibold);
 }
 
+.github-inbox-repositories-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 18px 6px 6px 10px;
+}
+
 .github-inbox-repositories-heading {
-  margin-top: 18px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+
+.github-inbox-repositories-mode-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: var(--type-weight-semibold);
+  line-height: 15px;
+}
+
+.github-inbox-manage-repos-trigger {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: var(--type-size-caption);
+  font-weight: var(--type-weight-medium);
+}
+
+.github-inbox-manage-repos-trigger:hover {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}
+
+.github-inbox-manage-repos-trigger.active {
+  border-color: var(--accent-soft-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.github-inbox-hidden-repos-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 6px 2px 10px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: var(--type-size-caption);
+  font-weight: var(--type-weight-medium);
+}
+
+.github-inbox-hidden-repos-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--ink-secondary);
+}
+
+.github-inbox-hidden-repositories button.is-hidden-repo {
+  color: var(--ink-muted);
+}
+
+.github-inbox-hidden-repositories button.is-hidden-repo:hover {
+  color: var(--ink-secondary);
+}
+
+.github-inbox-manage-repos-mobile {
+  display: none;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--activity-feed-filter-border);
+  border-radius: 999px;
+  background: var(--activity-feed-filter-bg);
+  color: var(--ink-secondary);
+  font-size: var(--type-size-meta);
+  font-weight: var(--type-weight-semibold);
+  white-space: nowrap;
+}
+
+.github-inbox-manage-repos-mobile.active {
+  border-color: var(--accent-soft-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.github-inbox-repo-manager {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--surface-recessed);
+}
+
+.github-inbox-repo-manager-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.github-inbox-repo-mode-group {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--surface-panel);
+}
+
+.github-inbox-repo-mode-group button {
+  height: 26px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: var(--type-size-caption);
+  font-weight: var(--type-weight-semibold);
+}
+
+.github-inbox-repo-mode-group button.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.github-inbox-repo-manager-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.github-inbox-repo-manager-action,
+.github-inbox-repo-manager-done {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--surface-panel-strong);
+  color: var(--ink-secondary);
+  font-size: var(--type-size-caption);
+  font-weight: var(--type-weight-semibold);
+}
+
+.github-inbox-repo-manager-action:hover,
+.github-inbox-repo-manager-done:hover {
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.github-inbox-repo-manager-done {
+  border-color: var(--accent-soft-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.github-inbox-repo-manager-note {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--type-size-caption);
+  line-height: 1.4;
+}
+
+.github-inbox-repo-add-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.github-inbox-repo-add-form input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--surface-input);
+  color: var(--ink-primary);
+  font-size: var(--type-size-meta);
+}
+
+.github-inbox-repo-add-form button {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--surface-panel-strong);
+  color: var(--ink-primary);
+  font-size: var(--type-size-caption);
+  font-weight: var(--type-weight-semibold);
+}
+
+.github-inbox-repo-add-form button:disabled {
+  color: var(--ink-disabled);
+  cursor: default;
+}
+
+.github-inbox-repo-add-error {
+  color: var(--status-danger);
+  font-size: var(--type-size-caption);
+}
+
+.github-inbox-repo-manager-empty {
+  color: var(--ink-muted);
+  font-size: var(--type-size-caption);
+}
+
+.github-inbox-repo-checklist {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 4px 10px;
+  max-height: 190px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.github-inbox-repo-check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 30px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  color: var(--ink-primary);
+  font-size: var(--type-size-meta);
+  cursor: pointer;
+}
+
+.github-inbox-repo-check-row:hover {
+  background: var(--bg-hover);
+}
+
+.github-inbox-repo-check-row.is-muted {
+  color: var(--ink-muted);
+}
+
+.github-inbox-repo-check-row input[type="checkbox"] {
+  flex: 0 0 auto;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.github-inbox-repo-check-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.github-inbox-repo-check-channel {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-control-hover);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.github-inbox-repo-check-count {
+  flex: 0 0 auto;
+  color: var(--ink-muted);
+  font-size: var(--type-size-caption);
+  white-space: nowrap;
+}
+
+.github-inbox-hidden-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 12px 16px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--surface-recessed);
+  color: var(--ink-secondary);
+  font-size: var(--type-size-meta);
+}
+
+.github-inbox-hidden-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.github-inbox-hidden-banner-actions button {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--surface-panel-strong);
+  color: var(--ink-primary);
+  font-size: var(--type-size-caption);
+  font-weight: var(--type-weight-semibold);
 }
 
 /* One column no wider than the rail: a long repository name ends in an
@@ -16987,7 +17303,10 @@ body.resizing-column * {
   }
 
   .github-inbox-rail-heading,
+  .github-inbox-repositories-header,
   .github-inbox-repositories,
+  .github-inbox-hidden-repos-toggle,
+  .github-inbox-hidden-repositories,
   .github-inbox-shortcuts,
   .github-inbox-search-kbd {
     display: none;
@@ -17025,6 +17344,22 @@ body.resizing-column * {
     min-height: 44px;
     max-width: 170px;
     border-radius: 12px;
+    font-size: 16px;
+  }
+
+  .github-inbox-manage-repos-mobile {
+    display: inline-flex;
+    order: 4;
+    min-height: 44px;
+    border-radius: 12px;
+  }
+
+  .github-inbox-repo-checklist {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .github-inbox-repo-add-form input {
+    min-height: 40px;
     font-size: 16px;
   }
 

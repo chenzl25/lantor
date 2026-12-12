@@ -101,6 +101,8 @@ function resetState({ linked = false, holdRefresh = false, inlineDetails = false
     launch_agent: { label: "", plist_path: "", installed: false, loaded: false }, ui_event_cursor: 0,
     // Synced long enough ago that opening the panel checks GitHub again.
     github_inbox: { enabled: true, account_login: "octo", synced_at: linked ? new Date().toISOString() : minutesAgo(10), error: null, items,
+      repository_filter_mode: "all", hidden_repositories: [], watched_repositories: [],
+      bound_repositories: linked ? ["org/repo"] : [],
       ...(seededDetails.length ? { details: seededDetails } : {}) } };
   requests = [];
   releaseRefresh = holdRefresh ? null : "released";
@@ -214,6 +216,13 @@ const api = createServer(async (req, res) => {
       for (const entry of state.github_inbox.items) {
         if (entry.repository === args.repository && (entry.subject_type === "PullRequest" || entry.subject_type === "Issue")) entry.unread = false;
       }
+      publish({ type: "refresh", reason: "github_inbox_updated" });
+      result = inboxResponse();
+      break;
+    case "/api/update_github_inbox_preferences":
+      state.github_inbox.repository_filter_mode = args.repositoryFilterMode === "watched" ? "watched" : "all";
+      state.github_inbox.hidden_repositories = Array.isArray(args.hiddenRepositories) ? [...args.hiddenRepositories] : [];
+      state.github_inbox.watched_repositories = Array.isArray(args.watchedRepositories) ? [...args.watchedRepositories] : [];
       publish({ type: "refresh", reason: "github_inbox_updated" });
       result = inboxResponse();
       break;
@@ -871,6 +880,102 @@ async function runCacheAndSwr(engine, name, contextOptions) {
   }
 }
 
+// Persistent repository watch/hide preferences: hide a noisy repository, sync
+// sidebar/bottom-bar unread counts, peek at hidden repositories on demand,
+// search across hidden items, and switch to Watched-only / Bound channels.
+async function runRepositoryPreferences(engine, name, contextOptions) {
+  resetState({ linked: true });
+  const browser = await engine.launch();
+  try {
+    const context = await browser.newContext({ serviceWorkers: "block", ...contextOptions });
+    const page = await context.newPage(); page.setDefaultTimeout(8000);
+    const errors = []; page.on("pageerror", error => errors.push(error.message));
+    const mobile = Boolean(contextOptions.isMobile);
+    await page.goto(origin);
+
+    const entry = mobile
+      ? page.getByRole("navigation", { name: "Primary mobile navigation" }).getByRole("button", { name: /GitHub/ })
+      : page.locator(".quick-actions").getByRole("button", { name: /GitHub/ });
+    // Linked initial state has 5 unread threads (101, 102 in org/docs, 104, 105, 106).
+    await entry.filter({ hasText: "5" }).waitFor();
+
+    let panel = await openInbox(page, mobile);
+    const rows = panel.locator(".github-inbox-row");
+    const visibleIds = () => rows.evaluateAll(nodes => nodes.map(node => node.dataset.threadId));
+    assert.deepEqual(await visibleIds(), ["101", "102", "103", "104", "105", "106"], `${name}: all repos visible initially`);
+
+    // Open Manage repositories and uncheck org/docs.
+    await panel.getByRole("button", { name: "Manage repositories" }).click();
+    const manager = panel.getByRole("region", { name: "Manage GitHub notification repositories" });
+    await manager.waitFor();
+    const docsCheckbox = manager.locator(".github-inbox-repo-check-row", { hasText: "org/docs" }).getByRole("checkbox");
+    await docsCheckbox.uncheck();
+
+    // Thread 102 disappears, unread count drops from 5 -> 4 in header and nav badge.
+    await panel.locator('.github-inbox-row[data-thread-id="102"]').waitFor({ state: "detached" });
+    assert.deepEqual(await visibleIds(), ["101", "103", "104", "105", "106"], `${name}: hides org/docs threads`);
+    await panel.getByText("@octo · 4 unread").waitFor();
+    await entry.filter({ hasText: "4" }).waitFor({ state: "attached" });
+    assert.equal(calls("/api/update_github_inbox_preferences").length, 1, `${name}: persists preference`);
+
+    // Escape closes Manage repositories without closing the modal.
+    await page.keyboard.press("Escape");
+    await manager.waitFor({ state: "detached" });
+    assert.equal(await panel.isVisible(), true, `${name}: Escape closes manager first`);
+
+    // Search discovers matches inside hidden repositories when widened, without changing saved preferences.
+    const searchInput = panel.getByRole("searchbox", { name: "Search GitHub notifications" });
+    await searchInput.fill("Document spilling");
+    assert.deepEqual(await visibleIds(), [], `${name}: hidden org/docs omitted from default search`);
+    await panel.getByRole("button", { name: "Show all 1 match" }).click();
+    assert.deepEqual(await visibleIds(), ["102"], `${name}: Show all 1 match surfaces hidden org/docs item`);
+    await panel.getByRole("button", { name: "Clear search" }).click();
+    assert.deepEqual(await visibleIds(), ["101", "103", "104", "105", "106"], `${name}: clearing search restores hidden filter`);
+
+    if (!mobile) {
+      // Desktop rail collapses hidden repositories under Hidden (1) and allows peeking.
+      const hiddenToggle = panel.getByRole("button", { name: "Hidden (1)" });
+      await hiddenToggle.click();
+      const hiddenGroup = panel.getByRole("group", { name: "Hidden repositories" });
+      await hiddenGroup.getByRole("button", { name: /^org\/docs/ }).click();
+      await panel.getByText("Showing hidden repository org/docs").waitFor();
+      assert.deepEqual(await visibleIds(), ["102"], `${name}: peeking at hidden repo`);
+      await panel.locator(".github-inbox-hidden-banner").getByRole("button", { name: "Back" }).click();
+      assert.deepEqual(await visibleIds(), ["101", "103", "104", "105", "106"], `${name}: leaving hidden peek`);
+    }
+
+    // Persistence across full page reload.
+    await page.reload();
+    await entry.filter({ hasText: "4" }).waitFor();
+    panel = await openInbox(page, mobile);
+    assert.deepEqual(await visibleIds(), ["101", "103", "104", "105", "106"], `${name}: hidden repo persists after reload`);
+
+    // Switch to Watched only via Bound channels preset, validate & add a custom repo, then Show all.
+    await panel.getByRole("button", { name: "Manage repositories" }).click();
+    const reopenedManager = panel.getByRole("region", { name: "Manage GitHub notification repositories" });
+    await reopenedManager.getByRole("button", { name: "Bound channels (1)" }).click();
+    await reopenedManager.getByRole("button", { name: "Watched only", pressed: true }).waitFor();
+    const addInput = reopenedManager.getByRole("textbox", { name: "Add repository to watch" });
+    await addInput.fill("invalid-repo");
+    await reopenedManager.getByRole("button", { name: "Add" }).click();
+    await reopenedManager.getByRole("alert").filter({ hasText: "owner/repo" }).waitFor();
+    await addInput.fill("vllm-project/vllm");
+    await reopenedManager.getByRole("button", { name: "Add" }).click();
+    await reopenedManager.locator(".github-inbox-repo-check-row", { hasText: "vllm-project/vllm" }).waitFor();
+
+    // Reset via Show all restores org/docs and 5 unread.
+    await reopenedManager.getByRole("button", { name: "Show all" }).click();
+    await panel.locator('.github-inbox-row[data-thread-id="102"]').waitFor();
+    await panel.getByText("@octo · 5 unread").waitFor();
+    await entry.filter({ hasText: "5" }).waitFor({ state: "attached" });
+
+    assert.deepEqual(errors, []);
+    console.log(`ok - ${name}: repository preferences`);
+  } finally {
+    await browser.close();
+  }
+}
+
 try {
   await runLongNames(chromium, "chromium desktop");
   await runLongNames(webkit, "webkit desktop");
@@ -882,6 +987,8 @@ try {
   await runLinked(webkit, "webkit iphone", { ...devices["iPhone 13"] });
   await runCacheAndSwr(chromium, "chromium desktop", { viewport: { width: 1280, height: 820 } });
   await runCacheAndSwr(webkit, "webkit iphone", { ...devices["iPhone 13"] });
+  await runRepositoryPreferences(chromium, "chromium desktop", { viewport: { width: 1280, height: 820 } });
+  await runRepositoryPreferences(webkit, "webkit iphone", { ...devices["iPhone 13"] });
 } finally {
   api.close();
 }
