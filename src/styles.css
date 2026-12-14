@@ -387,6 +387,11 @@ button,
     inset 0 1px 0 rgba(255, 255, 255, 0.46),
     0 -1px 2px rgba(32, 36, 44, 0.035);
   --surface-menu-overlay: var(--panel);
+  --message-tap-actions-bg: #ffffff;
+  --message-tap-actions-border: rgba(29, 28, 29, 0.13);
+  --message-tap-actions-shadow:
+    0 1px 1px rgba(29, 28, 29, 0.04),
+    0 4px 12px rgba(29, 28, 29, 0.12);
   --surface-avatar-ring-subtle: rgba(20, 23, 31, 0.08);
   --modal-overlay-bg: rgba(17, 24, 39, 0.22);
   --modal-surface-border: rgba(255, 255, 255, 0.72);
@@ -688,6 +693,11 @@ button,
     inset 0 1px 0 rgba(255, 255, 255, 0.05),
     0 -1px 2px rgba(0, 0, 0, 0.14);
   --surface-menu-overlay: rgba(55, 65, 81, 0.94);
+  --message-tap-actions-bg: var(--surface-menu-overlay);
+  --message-tap-actions-border: rgba(226, 232, 240, 0.18);
+  --message-tap-actions-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.28),
+    0 8px 20px rgba(0, 0, 0, 0.34);
   --surface-avatar-ring-subtle: rgba(226, 232, 240, 0.14);
   --modal-overlay-bg: rgba(15, 23, 42, 0.44);
   --modal-surface-border: rgba(226, 232, 240, 0.18);
@@ -5354,6 +5364,7 @@ a.code-block-title:hover {
 :root[data-theme="dark"] .message-card:hover,
 :root[data-theme="dark"] .message-card.focused,
 :root[data-theme="dark"] .message-card.tap-focused,
+:root[data-theme="dark"] .thread-root.tap-focused,
 :root[data-theme="dark"] .reply-list article:hover,
 :root[data-theme="dark"] .reply-list article.tap-focused,
 :root[data-theme="dark"] .activity-run-step:hover,
@@ -13257,34 +13268,73 @@ body.resizing-column * {
     box-shadow: none;
   }
 
+  .thread-root.tap-focused,
+  .reply-list article.tap-focused {
+    z-index: 3;
+    border-color: transparent;
+    background: var(--bg-hover);
+    box-shadow: none;
+  }
+
   .message-hover-actions {
     display: none;
   }
 
-  /* A phone has no hover, so a tapped thread message lists its actions. */
+  @keyframes message-tap-actions-in {
+    from {
+      opacity: 0;
+      transform: translateY(2px);
+    }
+
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  /* A phone has no hover, so a tapped thread message floats desktop-style icon actions at its top-right corner without shifting layout. */
   .message-tap-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin-top: 10px;
+    position: absolute;
+    top: -19px;
+    right: 12px;
+    z-index: 4;
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    padding: 2px;
+    border: 1px solid var(--message-tap-actions-border);
+    border-radius: 9px;
+    background: var(--message-tap-actions-bg);
+    box-shadow: var(--message-tap-actions-shadow);
+    animation: message-tap-actions-in 120ms ease-out;
   }
 
   .message-tap-actions button {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    min-height: 44px;
-    padding: 0 12px;
-    border: 1px solid var(--border-default);
-    border-radius: 12px;
-    background: var(--surface-control);
+    position: relative;
+    display: inline-grid;
+    width: 32px;
+    height: 28px;
+    padding: 0;
+    place-items: center;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
     color: var(--ink-secondary);
-    font-size: var(--type-size-body);
-    font-weight: var(--type-weight-semibold);
+  }
+
+  /* Keep the pill visually compact like desktop while preserving a 44px vertical touch target. */
+  .message-tap-actions button::after {
+    content: "";
+    position: absolute;
+    inset: -8px 0;
+  }
+
+  .message-tap-actions button.copied {
+    color: var(--status-success);
   }
 
   .message-tap-actions button.saved {
-    color: var(--accent);
+    color: var(--status-warning);
   }
 
   .message-tap-actions button.saved svg {
@@ -13292,17 +13342,32 @@ body.resizing-column * {
   }
 
   .mobile-message-save-tag {
+    position: relative;
     display: inline-grid;
     flex: 0 0 auto;
-    width: 44px;
-    min-width: 44px;
-    height: 44px;
-    min-height: 44px;
-    margin: -12px 0 -12px auto;
+    width: 20px;
+    min-width: 20px;
+    height: 20px;
+    min-height: 20px;
+    margin: -1px 0 -1px 2px;
     padding: 0;
     place-items: center;
-    border: 1px solid rgba(138, 91, 0, 0.12);
+    border: 1px solid var(--status-warning-border);
     border-radius: 999px;
+    background: var(--status-warning-soft);
+    color: var(--status-warning);
+  }
+
+  .mobile-message-save-tag::after {
+    content: "";
+    position: absolute;
+    inset: -12px;
+  }
+
+  .thread-root.tap-focused .mobile-message-save-tag,
+  .reply-list article.tap-focused .mobile-message-save-tag {
+    opacity: 0;
+    pointer-events: none;
   }
 
   .message-body,
