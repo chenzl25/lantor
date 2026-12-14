@@ -1,4 +1,4 @@
-import { Bookmark, CheckCircle2, Link2, MessageSquare, Quote } from "lucide-react";
+import { Bookmark, Check, CheckCircle2, Link2, MessageSquare, Quote } from "lucide-react";
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { useAgentReplyMode } from "../hooks/useAgentReplyMode";
 import { useStreamingMessage } from "../hooks/useStreamingMessage";
@@ -43,7 +43,7 @@ type MessageRowProps = {
   focused?: boolean;
   jumpFocused: boolean;
   tapFocused?: boolean;
-  /** Phones: show this thread message's actions below it. */
+  /** Phones: float this thread message's compact icon actions at its top-right corner. */
   tapActions?: boolean;
   showImageThumbnails: boolean;
   replyCount?: number;
@@ -55,7 +55,7 @@ type MessageRowProps = {
   deferredHeight?: number;
 };
 
-/** A phone has no hover and keeps long-press for text selection, so a tapped thread message lists its actions. */
+/** A phone has no hover and keeps long-press for text selection, so a tapped thread message floats its desktop-style icon actions at the top-right corner. */
 function MessageTapActions({ saved, onAction }: { saved: boolean; onAction: (action: MessageRowAction) => void }) {
   const [linkCopied, setLinkCopied] = useState(false);
   useEffect(() => {
@@ -69,12 +69,21 @@ function MessageTapActions({ saved, onAction }: { saved: boolean; onAction: (act
     onAction(action);
     if (action === "copy-link") setLinkCopied(true);
   };
+  const copyLabel = linkCopied ? "Copied" : "Copy link";
+  const saveLabel = saved ? "Saved" : "Save";
   return <div className="message-tap-actions" role="group" aria-label="Message actions">
-    <button type="button" onPointerDown={(event) => event.stopPropagation()} onClick={press("reference")}><Quote size={16} />Quote</button>
-    <button type="button" onPointerDown={(event) => event.stopPropagation()} onClick={press("copy-link")} title="Copy thread link">
-      <Link2 size={16} />{linkCopied ? "Copied" : "Copy link"}</button>
-    <button type="button" className={saved ? "saved" : ""} aria-pressed={saved}
-      onPointerDown={(event) => event.stopPropagation()} onClick={press("save")}><Bookmark size={16} />{saved ? "Saved" : "Save"}</button>
+    <button type="button" aria-label="Quote" title="Quote"
+      onPointerDown={(event) => event.stopPropagation()} onClick={press("reference")}>
+      <Quote size={15} aria-hidden="true" />
+    </button>
+    <button type="button" className={linkCopied ? "copied" : ""} aria-label={copyLabel} title={linkCopied ? "Copied" : "Copy thread link"}
+      onPointerDown={(event) => event.stopPropagation()} onClick={press("copy-link")}>
+      {linkCopied ? <Check size={15} aria-hidden="true" /> : <Link2 size={15} aria-hidden="true" />}
+    </button>
+    <button type="button" className={saved ? "saved" : ""} aria-label={saveLabel} title={saved ? "Remove from Saved" : "Save"} aria-pressed={saved}
+      onPointerDown={(event) => event.stopPropagation()} onClick={press("save")}>
+      <Bookmark size={15} aria-hidden="true" />
+    </button>
   </div>;
 }
 
@@ -206,6 +215,7 @@ function MessageRowContent({
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => { event.stopPropagation(); act("save"); }}><Bookmark size={14} /></button>
       </div>
+      {tapActions && <MessageTapActions saved={saved} onAction={act} />}
       {decision ? <DecisionCard decision={decision} /> : (message.delivery_state !== "streaming" || messageHasVisibleContent(message)) && <>
         <div className={collapsible && !expanded ? "message-long-preview collapsed" : "message-long-preview"} data-find-text>{body}</div>
         {collapsible && <button type="button" className="message-expand-button" aria-expanded={expanded}
@@ -217,7 +227,6 @@ function MessageRowContent({
       {message.delivery_state === "streaming" && !message.body.trim() && <div className="message-stream-state" role="status">{finalOnly ? "Finishing up…" : "Writing…"}</div>}
       {message.delivery_state === "sending" && <div className="message-stream-state sending">Sending…</div>}
       {message.delivery_state === "error" && <div className="message-stream-state error">Reply stopped</div>}
-      {tapActions && <MessageTapActions saved={saved} onAction={act} />}
       {channel && reply && <MessageReplySummary reply={reply} replyCount={replyCount} unreadReplyCount={unreadReplyCount} onOpenThread={() => act("thread")} />}
     </div>
   </>;

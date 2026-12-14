@@ -413,15 +413,38 @@ try {
     })), [], `${name}: with the keyboard down nothing is left inline`);
     await waitForThreadBottom(page, `${name}, keyboard down`);
 
-    // 5. Tapping a thread message lists its actions; tapping it again puts them away.
+    // 5. Tapping a thread message floats desktop-style top-right icon actions without shifting layout; tapping it again puts them away.
     const row = thread.locator(`[data-message-id="${target.id}"]`);
+    const other = thread.locator(`[data-message-id="${replies[12].id}"]`);
     const actions = row.locator(".message-tap-actions");
     assert.equal(await page.locator(".message-tap-actions").count(), 0, `${name}: no actions until a message is tapped`);
+    const nextTopBefore = await other.evaluate(el => el.getBoundingClientRect().top);
     await row.locator(".markdown-body").tap();
     await actions.waitFor();
-    assert.deepEqual(await actions.getByRole("button").allTextContents(), ["Quote", "Copy link", "Save"]);
-    for (const box of await actions.getByRole("button").evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().height))) {
-      assert.ok(box >= 44, `${name}: an action is ${box}px tall`);
+    const nextTopAfter = await other.evaluate(el => el.getBoundingClientRect().top);
+    assert.ok(Math.abs(nextTopAfter - nextTopBefore) <= 1, `${name}: floating actions do not shift following replies (${nextTopBefore} -> ${nextTopAfter})`);
+    assert.deepEqual(
+      await actions.getByRole("button").evaluateAll(buttons => buttons.map(button => button.getAttribute("aria-label"))),
+      ["Quote", "Copy link", "Save"],
+      `${name}: icon actions expose Quote, Copy link, Save labels`,
+    );
+    const pillMetrics = await actions.evaluate(pill => {
+      const rowRect = pill.closest("article").getBoundingClientRect();
+      const pillRect = pill.getBoundingClientRect();
+      const hitHeights = [...pill.querySelectorAll("button")].map(button => {
+        const rect = button.getBoundingClientRect();
+        const after = getComputedStyle(button, "::after");
+        return rect.height - (parseFloat(after.top) || 0) - (parseFloat(after.bottom) || 0);
+      });
+      return {
+        atTopRight: pillRect.top <= rowRect.top + 4 && rowRect.right - pillRect.right <= 20,
+        pillHeight: pillRect.height,
+        hitHeights,
+      };
+    });
+    assert.ok(pillMetrics.atTopRight && pillMetrics.pillHeight <= 40, `${name}: compact top-right floating pill (${JSON.stringify(pillMetrics)})`);
+    for (const hitHeight of pillMetrics.hitHeights) {
+      assert.ok(hitHeight >= 44, `${name}: an action touch target is ${hitHeight}px tall`);
     }
     await actions.getByRole("button", { name: "Save", exact: true }).tap();
     await actions.getByRole("button", { name: "Saved", exact: true }).waitFor();
@@ -435,7 +458,6 @@ try {
     await row.locator(".markdown-body").tap();
     await actions.waitFor({ state: "detached" });
     // Another message takes the actions over.
-    const other = thread.locator(`[data-message-id="${replies[12].id}"]`);
     await other.locator(".markdown-body").tap();
     await other.locator(".message-tap-actions").waitFor();
     assert.equal(await page.locator(".message-tap-actions").count(), 1);

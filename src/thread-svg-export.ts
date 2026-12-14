@@ -72,6 +72,7 @@ function removeTransientUi(clone: HTMLElement) {
     ".thread-top-overlay",
     ".thread-progress-layer",
     ".message-hover-actions",
+    ".message-tap-actions",
     ".mobile-message-save-tag",
     ".message-expand-button",
     ".reply-composer",
@@ -171,6 +172,7 @@ function buildThreadExportOverrides(panelWidth: number) {
       .thread[data-exported-thread="true"] .thread-back-to-bottom,
       .thread[data-exported-thread="true"] .thread-resize-handle,
       .thread[data-exported-thread="true"] .message-hover-actions,
+      .thread[data-exported-thread="true"] .message-tap-actions,
       .thread[data-exported-thread="true"] .mobile-message-save-tag,
       .thread[data-exported-thread="true"] .message-expand-button,
       .thread[data-exported-thread="true"] .reply-composer {
