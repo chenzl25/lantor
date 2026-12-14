@@ -1,0 +1,59 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  NAV_DROPLET_BASE_SCALE_X,
+  NAV_DROPLET_BASE_SCALE_Y,
+  clampWithRubberBand,
+  dropletOffsetForPointerX,
+  indexForPointerX,
+  liquidStretchForVelocity,
+  type NavTabSlot,
+} from "../src/mobile-nav-scrub.ts";
+
+const fiveSlots: NavTabSlot[] = [
+  { left: 6, width: 66 },
+  { left: 74, width: 66 },
+  { left: 142, width: 66 },
+  { left: 210, width: 66 },
+  { left: 278, width: 66 },
+];
+
+test("indexForPointerX picks the nearest tab center and clamps out-of-bounds pointers", () => {
+  assert.equal(indexForPointerX(-40, fiveSlots), 0);
+  assert.equal(indexForPointerX(39, fiveSlots), 0);
+  assert.equal(indexForPointerX(107, fiveSlots), 1);
+  assert.equal(indexForPointerX(175, fiveSlots), 2);
+  assert.equal(indexForPointerX(243, fiveSlots), 3);
+  assert.equal(indexForPointerX(311, fiveSlots), 4);
+  assert.equal(indexForPointerX(500, fiveSlots), 4);
+  assert.equal(indexForPointerX(100, []), -1);
+});
+
+test("clampWithRubberBand tracks 1:1 inside bounds and asymptotically damps overscroll", () => {
+  assert.equal(clampWithRubberBand(100, 6, 278), 100);
+  const leftEdge = clampWithRubberBand(-20, 6, 278);
+  assert.ok(leftEdge < 6 && leftEdge > 6 - 10, `left overscroll damped: ${leftEdge}`);
+  const farLeft = clampWithRubberBand(-500, 6, 278);
+  assert.ok(farLeft < leftEdge && farLeft >= 6 - 10, `far left stays bounded: ${farLeft}`);
+  const rightEdge = clampWithRubberBand(320, 6, 278);
+  assert.ok(rightEdge > 278 && rightEdge < 278 + 10, `right overscroll damped: ${rightEdge}`);
+});
+
+test("dropletOffsetForPointerX centers the droplet under the thumb within slot bounds", () => {
+  // Center of slot 2 is 142 + 33 = 175 -> offset should be 142
+  assert.equal(dropletOffsetForPointerX(175, fiveSlots), 142);
+  assert.equal(dropletOffsetForPointerX(39, fiveSlots), 6);
+  assert.equal(dropletOffsetForPointerX(311, fiveSlots), 278);
+});
+
+test("liquidStretchForVelocity returns resting lifted droplet at rest and stretches along drag axis at speed", () => {
+  assert.deepEqual(liquidStretchForVelocity(0), {
+    scaleX: NAV_DROPLET_BASE_SCALE_X,
+    scaleY: NAV_DROPLET_BASE_SCALE_Y,
+  });
+  const fast = liquidStretchForVelocity(1.2);
+  assert.ok(fast.scaleX > NAV_DROPLET_BASE_SCALE_X && fast.scaleX <= NAV_DROPLET_BASE_SCALE_X + 0.11);
+  assert.ok(fast.scaleY < NAV_DROPLET_BASE_SCALE_Y && fast.scaleY >= 1.0);
+  // Symmetric for left and right swipes.
+  assert.deepEqual(liquidStretchForVelocity(-1.2), fast);
+});
