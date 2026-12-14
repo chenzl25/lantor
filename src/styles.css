@@ -350,19 +350,30 @@ button,
   --surface-border: rgba(32, 36, 44, 0.16);
   --surface-shadow: 0 24px 64px rgba(15, 23, 42, 0.18);
   --mobile-back-swipe-shadow: -10px 0 28px rgba(15, 23, 42, 0.16);
-  --mobile-nav-bg: #ffffff;
-  --mobile-nav-border: rgba(20, 23, 31, 0.08);
+  --mobile-glass-backdrop: blur(22px) saturate(190%) brightness(1.04);
+  --mobile-nav-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.72) 0%, rgba(247, 250, 254, 0.56) 100%);
+  --mobile-nav-badge-halo: rgba(255, 255, 255, 0.92);
+  --mobile-nav-border: rgba(255, 255, 255, 0.78);
   --mobile-nav-shadow:
     0 12px 32px rgba(15, 23, 42, 0.12),
     0 2px 8px rgba(15, 23, 42, 0.06),
-    inset 0 1px 0 rgba(255, 255, 255, 0.95);
-  --mobile-nav-active-bg: rgba(20, 23, 31, 0.065);
-  --mobile-composer-pill-bg: #ffffff;
-  --mobile-composer-pill-border: rgba(20, 23, 31, 0.11);
+    0 0 0 0.5px rgba(15, 23, 42, 0.09),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.96),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.55),
+    inset 1px 0 0 rgba(255, 255, 255, 0.65),
+    inset -1px 0 0 rgba(255, 255, 255, 0.65);
+  --mobile-nav-active-bg: rgba(15, 23, 42, 0.075);
+  --mobile-nav-active-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 1px 2px rgba(15, 23, 42, 0.06);
+  --mobile-composer-pill-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.74) 0%, rgba(248, 250, 253, 0.58) 100%);
+  --mobile-composer-pill-border: rgba(255, 255, 255, 0.76);
   --mobile-composer-pill-shadow:
-    0 4px 16px rgba(15, 23, 42, 0.07),
-    0 1px 3px rgba(15, 23, 42, 0.04),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    0 8px 24px rgba(15, 23, 42, 0.09),
+    0 1px 4px rgba(15, 23, 42, 0.05),
+    0 0 0 0.5px rgba(15, 23, 42, 0.1),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.94),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.48);
   --mobile-search-pill-bg: #f1f3f6;
   --surface-profile-hero-bg:
     radial-gradient(circle at 12% 0%, rgba(10, 132, 255, 0.17), transparent 34%),
@@ -657,18 +668,29 @@ button,
   --surface-border: var(--border-strong);
   --surface-shadow: 0 24px 64px rgba(0, 0, 0, 0.28);
   --mobile-back-swipe-shadow: -10px 0 28px rgba(0, 0, 0, 0.42);
-  --mobile-nav-bg: #2d3644;
-  --mobile-nav-border: rgba(226, 232, 240, 0.14);
+  --mobile-glass-backdrop: blur(22px) saturate(180%);
+  --mobile-nav-bg: linear-gradient(180deg, rgba(58, 70, 88, 0.68) 0%, rgba(36, 44, 56, 0.56) 100%);
+  --mobile-nav-badge-halo: rgba(45, 54, 68, 0.92);
+  --mobile-nav-border: rgba(255, 255, 255, 0.22);
   --mobile-nav-shadow:
-    0 14px 36px rgba(0, 0, 0, 0.42),
-    0 2px 8px rgba(0, 0, 0, 0.24),
-    inset 0 1px 0 rgba(255, 255, 255, 0.09);
-  --mobile-nav-active-bg: rgba(226, 232, 240, 0.12);
-  --mobile-composer-pill-bg: #323c4b;
-  --mobile-composer-pill-border: rgba(226, 232, 240, 0.16);
+    0 16px 38px rgba(0, 0, 0, 0.44),
+    0 2px 8px rgba(0, 0, 0, 0.26),
+    0 0 0 0.5px rgba(0, 0, 0, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.08),
+    inset 1px 0 0 rgba(255, 255, 255, 0.14),
+    inset -1px 0 0 rgba(255, 255, 255, 0.14);
+  --mobile-nav-active-bg: rgba(255, 255, 255, 0.14);
+  --mobile-nav-active-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 1px 2px rgba(0, 0, 0, 0.2);
+  --mobile-composer-pill-bg: linear-gradient(180deg, rgba(62, 74, 92, 0.7) 0%, rgba(40, 49, 62, 0.58) 100%);
+  --mobile-composer-pill-border: rgba(255, 255, 255, 0.2);
   --mobile-composer-pill-shadow:
-    0 6px 18px rgba(0, 0, 0, 0.3),
-    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    0 10px 26px rgba(0, 0, 0, 0.36),
+    0 2px 6px rgba(0, 0, 0, 0.2),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06);
   --mobile-search-pill-bg: var(--bg-input);
   --surface-profile-hero-bg:
     radial-gradient(circle at 12% 0%, rgba(105, 170, 252, 0.18), transparent 34%),
@@ -13466,17 +13488,112 @@ body.resizing-column * {
     text-overflow: ellipsis;
   }
 
+  .conversation > .topbar {
+    grid-row: 1;
+    grid-column: 1;
+  }
+
+  .conversation > .tabs {
+    grid-row: 2;
+    grid-column: 1;
+  }
+
+  /* Extend channel, DM, and thread scrollers behind the floating glass pills so scrolled messages refract softly through them. */
+  .conversation:not(.dm-conversation) > .message-list-shell {
+    grid-row: 3 / -1;
+    grid-column: 1;
+  }
+
+  .conversation:not(.dm-conversation) > .composer {
+    grid-row: 4;
+    grid-column: 1;
+  }
+
+  .conversation.dm-conversation > .message-list-shell {
+    grid-row: 2 / -1;
+    grid-column: 1;
+  }
+
+  .conversation.dm-conversation > .composer {
+    grid-row: 3;
+    grid-column: 1;
+  }
+
+  .conversation .message-list {
+    padding-bottom: calc(148px + env(safe-area-inset-bottom));
+  }
+
+  .conversation .message-list-back-to-bottom,
+  .thread-focus .thread-back-to-bottom {
+    bottom: calc(148px + env(safe-area-inset-bottom));
+    border-color: var(--mobile-composer-pill-border);
+    background: var(--mobile-composer-pill-bg);
+    box-shadow: var(--mobile-composer-pill-shadow);
+    -webkit-backdrop-filter: var(--mobile-glass-backdrop);
+    backdrop-filter: var(--mobile-glass-backdrop);
+  }
+
+  .conversation:not(.dm-conversation):has(.composer textarea:focus) > .message-list-shell,
+  .app.mobile-composer-focused .conversation:not(.dm-conversation) > .message-list-shell {
+    grid-row: 3 / 4;
+  }
+
+  .conversation.dm-conversation:has(.composer textarea:focus) > .message-list-shell,
+  .app.mobile-composer-focused .conversation.dm-conversation > .message-list-shell {
+    grid-row: 2 / 3;
+  }
+
+  .conversation:has(.composer textarea:focus) .message-list,
+  .app.mobile-composer-focused .conversation .message-list {
+    padding-bottom: 20px;
+  }
+
+  .conversation:has(.composer textarea:focus) .message-list-back-to-bottom,
+  .app.mobile-composer-focused .conversation .message-list-back-to-bottom,
+  .thread-focus:has(.reply-composer textarea:focus) .thread-back-to-bottom,
+  .app.mobile-composer-focused .thread-focus .thread-back-to-bottom {
+    bottom: 12px;
+  }
+
+  .thread-focus > .thread-scroll-shell {
+    grid-row: 1 / -1;
+    grid-column: 1;
+  }
+
+  .thread-focus > .reply-composer {
+    grid-row: 2;
+    grid-column: 1;
+  }
+
+  .thread-focus .thread-scroll .reply-list {
+    padding-bottom: calc(148px + env(safe-area-inset-bottom));
+  }
+
+  .thread-focus:has(.reply-composer textarea:focus) > .thread-scroll-shell,
+  .app.mobile-composer-focused .thread-focus > .thread-scroll-shell {
+    grid-row: 1 / 2;
+  }
+
+  .thread-focus:has(.reply-composer textarea:focus) .thread-scroll .reply-list,
+  .app.mobile-composer-focused .thread-focus .thread-scroll .reply-list {
+    padding-bottom: 8px;
+  }
+
   .composer,
   .reply-composer {
+    position: relative;
+    z-index: 6;
     align-items: end;
     row-gap: 0;
     column-gap: 2px;
-    margin: 0 18px calc(82px + env(safe-area-inset-bottom));
+    margin: 0 18px calc(86px + env(safe-area-inset-bottom));
     padding: 4px 5px;
     border: 1px solid var(--mobile-composer-pill-border);
     border-radius: 24px;
     background: var(--mobile-composer-pill-bg);
     box-shadow: var(--mobile-composer-pill-shadow);
+    -webkit-backdrop-filter: var(--mobile-glass-backdrop);
+    backdrop-filter: var(--mobile-glass-backdrop);
   }
 
   .composer:focus-within,
@@ -13536,7 +13653,10 @@ body.resizing-column * {
     border-radius: 20px 20px 0 0;
     /* With the keyboard up the composer sits flush on it, not on the home indicator. */
     padding: 6px 10px calc(6px + max(0px, env(safe-area-inset-bottom) - var(--keyboard-inset, 0px)));
+    background: var(--bg-composer);
     box-shadow: var(--surface-composer-edge);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 
   .composer textarea,
@@ -13681,7 +13801,8 @@ body.resizing-column * {
     border-radius: 999px;
     background: var(--mobile-nav-bg);
     box-shadow: var(--mobile-nav-shadow);
-    backdrop-filter: none;
+    -webkit-backdrop-filter: var(--mobile-glass-backdrop);
+    backdrop-filter: var(--mobile-glass-backdrop);
   }
 
   .app.mobile-composer-focused .mobile-bottom-nav {
@@ -13709,6 +13830,7 @@ body.resizing-column * {
 
   .mobile-bottom-nav button.active {
     background: var(--mobile-nav-active-bg);
+    box-shadow: var(--mobile-nav-active-shadow);
     color: var(--accent);
     font-weight: var(--type-weight-semibold);
   }
@@ -13739,7 +13861,7 @@ body.resizing-column * {
     min-width: 15px;
     height: 15px;
     padding: 0 4px;
-    border: 1.5px solid var(--mobile-nav-bg);
+    border: 1.5px solid var(--mobile-nav-badge-halo);
     border-radius: 999px;
     font-size: 9px;
     font-weight: var(--type-weight-bold);
