@@ -14,6 +14,7 @@ type Props = {
   onClose: () => void;
   closeOnBackdrop?: boolean;
   closeOnEscape?: boolean;
+  initialFocus?: "first" | "panel";
 };
 
 function tabStops(panel: HTMLElement) {
@@ -27,7 +28,7 @@ function tabStops(panel: HTMLElement) {
 // Shared by standard, full-page and nested image dialogs. Portal roots let
 // the active layer make the rest of the application inert without hiding itself.
 export function DialogSurface({ label, labelledBy, className, backdropClassName = "modal-backdrop", style,
-  children, onClose, closeOnBackdrop = true, closeOnEscape = true }: Props) {
+  children, onClose, closeOnBackdrop = true, closeOnEscape = true, initialFocus = "first" }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const returnFocus = useRef([
@@ -35,13 +36,15 @@ export function DialogSurface({ label, labelledBy, className, backdropClassName 
     ...(activeDialog()?.returnFocus ?? []),
   ]);
   const pointerStartedOutside = useRef(false);
+  const initialFocusRef = useRef(initialFocus);
+  initialFocusRef.current = initialFocus;
   const close = useEventCallback(() => { if (closeOnEscape) onClose(); });
 
   useLayoutEffect(() => {
     const root = rootRef.current!;
     const panel = panelRef.current!;
     const unregister = registerDialogLayer({ root, panel, returnFocus: returnFocus.current });
-    const focusFirst = () => (tabStops(panel)[0] ?? panel).focus({ preventScroll: true });
+    const focusFirst = () => (initialFocusRef.current === "panel" ? panel : (tabStops(panel)[0] ?? panel)).focus({ preventScroll: true });
     if (!panel.contains(document.activeElement)) focusFirst();
     function onKey(event: KeyboardEvent) {
       if (activeDialog()?.panel !== panel || event.defaultPrevented) return;
