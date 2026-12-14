@@ -1,7 +1,8 @@
 import { DialogSurface } from "./DialogSurface";
 import { IconButton } from "./IconButton";
-import { Activity, ArrowLeft, BookOpen, Bot, CalendarDays, ChevronDown, FileText, Hash, LayoutList, MessageSquare, Search, X } from "lucide-react";
+import { Activity, BookOpen, Bot, CalendarDays, ChevronDown, FileText, Hash, LayoutList, MessageSquare, Search, X } from "lucide-react";
 import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useMobileViewport } from "../hooks/useMobileViewport";
 import type { Agent, OwnerProfile, SearchResult, SearchScope, SearchTimeRange } from "../types";
 import { APP_DISPLAY_NAME } from "../branding";
 import { ownerAsAvatarAgent } from "../ui-utils";
@@ -105,6 +106,7 @@ export function SearchModal({
   onClose,
 }: SearchModalProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const mobileViewport = useMobileViewport();
   const groupedResults = useMemo(() => {
     return GROUPS.map((group) => ({
       ...group,
@@ -113,39 +115,58 @@ export function SearchModal({
   }, [results]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || mobileViewport) return;
     const frame = window.requestAnimationFrame(() => inputRef.current?.focus());
     return () => {
       window.cancelAnimationFrame(frame);
     };
-  }, [open]);
+  }, [open, mobileViewport]);
 
   if (!open) return null;
 
   return (
-    <DialogSurface label="Search" backdropClassName="search-backdrop" className="search-panel" onClose={onClose}>
+    <DialogSurface
+      label="Search"
+      backdropClassName="search-backdrop"
+      className="search-panel"
+      initialFocus={mobileViewport ? "panel" : "first"}
+      onClose={onClose}
+    >
         <header className="search-panel-head">
-          <div className="search-input-icon"><Search size={24} /></div>
-          <input
-            ref={inputRef}
-            value={query}
-            onChange={(event) => onQueryChange(event.target.value)}
-            placeholder="Search everything"
-          />
-          {query.trim() && (
-            <IconButton label="Clear search" onClick={onClear}>
-              <X size={18} />
-            </IconButton>
-          )}
-          <IconButton label="Close search" onClick={onClose}>
-            <X size={18} />
-          </IconButton>
+          <div className="search-input-pill">
+            <div className="search-input-icon" aria-hidden="true"><Search size={24} /></div>
+            <input
+              ref={inputRef}
+              type="search"
+              enterKeyHint="search"
+              value={query}
+              onChange={(event) => onQueryChange(event.target.value)}
+              onKeyDown={(event) => {
+                if (mobileViewport && event.key === "Enter") {
+                  event.currentTarget.blur();
+                }
+              }}
+              placeholder="Search everything"
+            />
+            {query.trim() && (
+              <IconButton className="search-clear-btn" label="Clear search" onClick={onClear}>
+                <X size={16} />
+              </IconButton>
+            )}
+          </div>
+          <button
+            type="button"
+            className="icon-button search-close-btn"
+            aria-label="Close search"
+            title="Close search"
+            onClick={onClose}
+          >
+            <X className="search-close-icon" size={18} aria-hidden="true" />
+            <span className="search-close-label">Cancel</span>
+          </button>
         </header>
 
         <div className="search-filters">
-          <IconButton className="search-mobile-top-back" label="Close search" onClick={onClose}>
-            <ArrowLeft size={18} />
-          </IconButton>
           <div className="search-filter-group" role="group" aria-label="Search type">
             {SCOPE_OPTIONS.map((option) => (
               <button

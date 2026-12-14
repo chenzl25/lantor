@@ -194,6 +194,12 @@ try {
     const blur = selector => page.locator(selector).first().evaluate(element => getComputedStyle(element).backdropFilter);
     assert.equal(await blur(".mobile-bottom-nav"), "none", `${name}: the bottom bar blurs nothing behind it`);
     assert.equal(await blur(".sidebar"), "none", `${name}: Home blurs nothing behind it`);
+    const barGeometry = await bar.evaluate(element => {
+      const rect = element.getBoundingClientRect();
+      return { left: rect.left, rightGap: window.innerWidth - rect.right, radius: parseFloat(getComputedStyle(element).borderTopLeftRadius) };
+    });
+    assert.ok(barGeometry.left >= 16 && barGeometry.rightGap >= 16 && barGeometry.radius >= 24,
+      `${name}: bottom bar floats as an inset capsule (${JSON.stringify(barGeometry)})`);
     const topChrome = (selector) => page.evaluate((sel) => {
       const metas = [...document.head.querySelectorAll('meta[name="theme-color"]')];
       const header = document.querySelector(sel);
@@ -247,6 +253,22 @@ try {
     const search = await openDialog(bar.getByRole("button", { name: "Search", exact: true }), "Search");
     assert.equal(await search.locator("select").count() > 0, true);
     assert.deepEqual(await smallControls(page), [], `${name}: Search`);
+    const searchMetrics = await search.evaluate(element => {
+      const head = element.querySelector(".search-panel-head")?.getBoundingClientRect();
+      const body = element.querySelector(".search-panel-body")?.getBoundingClientRect();
+      const nav = element.querySelector(".mobile-bottom-nav");
+      return {
+        headAboveBody: Boolean(head && body && head.bottom <= body.top + 1),
+        closeCount: element.querySelectorAll('button[aria-label="Close search"]').length,
+        navVisibleOnOpen: Boolean(nav && getComputedStyle(nav).display !== "none"),
+      };
+    });
+    assert.deepEqual(searchMetrics, { headAboveBody: true, closeCount: 1, navVisibleOnOpen: true }, `${name}: mobile search opens top-down with one close button and visible nav`);
+    const searchInput = search.locator(".search-panel-head input");
+    await searchInput.focus();
+    assert.equal(await search.locator(".mobile-bottom-nav").evaluate(el => getComputedStyle(el).display), "none", `${name}: focusing mobile search hides bottom nav`);
+    await searchInput.evaluate(el => el.blur());
+    assert.notEqual(await search.locator(".mobile-bottom-nav").evaluate(el => getComputedStyle(el).display), "none", `${name}: blurring mobile search restores bottom nav`);
     await closeDialog(search);
     await bar.getByRole("button", { name: /GitHub/ }).tap();
     await page.locator("select.github-inbox-repository").waitFor();
@@ -267,6 +289,13 @@ try {
       await summary.waitFor({ state: "visible" });
       // Once the channel has slid in.
       await summary.evaluate(element => new Promise(done => { const check = () => { const rect = element.getBoundingClientRect(); if (rect.left >= 0 && rect.right <= innerWidth && !element.closest(".conversation").getAnimations().length) done(); else requestAnimationFrame(check); }; check(); }));
+      const composerAlign = await page.evaluate(() => {
+        const composer = document.querySelector(".conversation .composer")?.getBoundingClientRect();
+        const nav = document.querySelector(".mobile-bottom-nav")?.getBoundingClientRect();
+        return composer && nav ? { leftDelta: Math.abs(composer.left - nav.left), rightDelta: Math.abs(composer.right - nav.right), radius: parseFloat(getComputedStyle(document.querySelector(".conversation .composer")).borderTopLeftRadius) } : null;
+      });
+      assert.ok(composerAlign && composerAlign.leftDelta <= 1 && composerAlign.rightDelta <= 1 && composerAlign.radius >= 20,
+        `${name}: floating composer aligns with bottom bar (${JSON.stringify(composerAlign)})`);
       const look = () => summary.evaluate(element => { const style = getComputedStyle(element); return [style.backgroundColor, style.borderColor, style.boxShadow].join(" | "); });
       const resting = await look();
       const where = await summary.boundingBox();
