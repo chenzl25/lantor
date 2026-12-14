@@ -187,12 +187,12 @@ try {
     assert.deepEqual(badges.map(badge => badge.label), ["1Needs you", "3GitHub"], `${name}: both counts show`);
     for (const badge of badges) assert.ok(badge.covered < 0.3, `${name}: the ${badge.label} badge covers ${Math.round(badge.covered * 100)}% of its icon`);
 
-    //    The bar and Home are opaque, so nothing is blurred behind them while
-    //    the list scrolls under the bar or Home slides. Mobile top headers stay
-    //    opaque and sticky at top: 0 with a synced theme-color so iOS 26 WebKit
-    //    does not inject its Liquid Glass top scroll-pocket blur.
+    //    The floating bottom bar uses frosted Liquid Glass blur while Home stays
+    //    opaque (no backdrop blur while sliding). Mobile top headers stay opaque
+    //    and sticky at top: 0 with a synced theme-color so iOS 26 WebKit does not
+    //    inject its Liquid Glass top scroll-pocket blur.
     const blur = selector => page.locator(selector).first().evaluate(element => getComputedStyle(element).backdropFilter);
-    assert.equal(await blur(".mobile-bottom-nav"), "none", `${name}: the bottom bar blurs nothing behind it`);
+    assert.match(await blur(".mobile-bottom-nav"), /blur\(/, `${name}: the floating bottom bar applies frosted glass blur`);
     assert.equal(await blur(".sidebar"), "none", `${name}: Home blurs nothing behind it`);
     const barGeometry = await bar.evaluate(element => {
       const rect = element.getBoundingClientRect();
@@ -290,12 +290,21 @@ try {
       // Once the channel has slid in.
       await summary.evaluate(element => new Promise(done => { const check = () => { const rect = element.getBoundingClientRect(); if (rect.left >= 0 && rect.right <= innerWidth && !element.closest(".conversation").getAnimations().length) done(); else requestAnimationFrame(check); }; check(); }));
       const composerAlign = await page.evaluate(() => {
-        const composer = document.querySelector(".conversation .composer")?.getBoundingClientRect();
+        const composerEl = document.querySelector(".conversation .composer");
+        const composer = composerEl?.getBoundingClientRect();
         const nav = document.querySelector(".mobile-bottom-nav")?.getBoundingClientRect();
-        return composer && nav ? { leftDelta: Math.abs(composer.left - nav.left), rightDelta: Math.abs(composer.right - nav.right), radius: parseFloat(getComputedStyle(document.querySelector(".conversation .composer")).borderTopLeftRadius) } : null;
+        const listShell = document.querySelector(".conversation .message-list-shell")?.getBoundingClientRect();
+        return composer && nav && listShell ? {
+          leftDelta: Math.abs(composer.left - nav.left),
+          rightDelta: Math.abs(composer.right - nav.right),
+          radius: parseFloat(getComputedStyle(composerEl).borderTopLeftRadius),
+          backdrop: getComputedStyle(composerEl).backdropFilter,
+          scrollsBehindNav: listShell.bottom >= nav.bottom - 1,
+        } : null;
       });
-      assert.ok(composerAlign && composerAlign.leftDelta <= 1 && composerAlign.rightDelta <= 1 && composerAlign.radius >= 20,
-        `${name}: floating composer aligns with bottom bar (${JSON.stringify(composerAlign)})`);
+      assert.ok(composerAlign && composerAlign.leftDelta <= 1 && composerAlign.rightDelta <= 1 && composerAlign.radius >= 20
+        && /blur\(/.test(composerAlign.backdrop) && composerAlign.scrollsBehindNav,
+        `${name}: floating glass composer aligns with bottom bar over full-height message list (${JSON.stringify(composerAlign)})`);
       const look = () => summary.evaluate(element => { const style = getComputedStyle(element); return [style.backgroundColor, style.borderColor, style.boxShadow].join(" | "); });
       const resting = await look();
       const where = await summary.boundingBox();

@@ -170,9 +170,10 @@ installed. Each suite has an npm script, for example:
   recalculation. A thread summary with unread replies still pulses: two rings
   cross-fade around it.
 - `npm run test:phone-controls` checks phone details in Chromium and WebKit:
-  bottom bar badges leave their icons visible, the bottom bar and Home have
-  no backdrop blur (both are opaque, and a blur behind them costs every frame
-  the list scrolls or Home slides), no form control is under 16px
+  bottom bar badges leave their icons visible, the floating bottom bar and
+  composer use frosted glass blur over full-height scrollable message lists
+  while Home stays opaque with no backdrop blur during slide navigation, no
+  form control is under 16px
   (iOS zooms the page for a smaller one), a thread's replies are asked for
   when the finger lands on its reply summary, a followed thread stays on its
   latest reply while the reply box grows, the layout covers what the
