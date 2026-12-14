@@ -366,6 +366,14 @@ button,
   --mobile-nav-active-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.85),
     0 1px 2px rgba(15, 23, 42, 0.06);
+  --mobile-nav-pill-scrub-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(238, 246, 255, 0.72) 100%);
+  --mobile-nav-pill-scrub-shadow:
+    0 6px 20px rgba(15, 23, 42, 0.14),
+    0 1px 4px rgba(15, 23, 42, 0.08),
+    0 0 0 0.5px rgba(15, 23, 42, 0.08),
+    inset 0 1.5px 0 rgba(255, 255, 255, 1),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.75),
+    inset 0 0 12px rgba(10, 132, 255, 0.08);
   --mobile-composer-pill-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.74) 0%, rgba(248, 250, 253, 0.58) 100%);
   --mobile-composer-pill-border: rgba(255, 255, 255, 0.76);
   --mobile-composer-pill-shadow:
@@ -684,6 +692,13 @@ button,
   --mobile-nav-active-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.22),
     0 1px 2px rgba(0, 0, 0, 0.2);
+  --mobile-nav-pill-scrub-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.24) 0%, rgba(168, 200, 248, 0.14) 100%);
+  --mobile-nav-pill-scrub-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.42),
+    0 1px 4px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.12),
+    inset 0 0 14px rgba(105, 170, 252, 0.14);
   --mobile-composer-pill-bg: linear-gradient(180deg, rgba(62, 74, 92, 0.7) 0%, rgba(40, 49, 62, 0.58) 100%);
   --mobile-composer-pill-border: rgba(255, 255, 255, 0.2);
   --mobile-composer-pill-shadow:
@@ -13803,6 +13818,39 @@ body.resizing-column * {
     box-shadow: var(--mobile-nav-shadow);
     -webkit-backdrop-filter: var(--mobile-glass-backdrop);
     backdrop-filter: var(--mobile-glass-backdrop);
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  .mobile-bottom-nav-pill {
+    position: absolute;
+    top: 5px;
+    left: 0;
+    z-index: 0;
+    height: calc(100% - 10px);
+    border-radius: 999px;
+    background: var(--mobile-nav-active-bg);
+    box-shadow: var(--mobile-nav-active-shadow);
+    opacity: 0;
+    pointer-events: none;
+    transform-origin: center center;
+    will-change: transform;
+    transition:
+      transform 340ms cubic-bezier(0.22, 1.12, 0.36, 1),
+      width 260ms cubic-bezier(0.22, 1.12, 0.36, 1),
+      opacity 160ms ease,
+      background 160ms ease,
+      box-shadow 160ms ease;
+  }
+
+  .mobile-bottom-nav[data-scrubbing="true"] .mobile-bottom-nav-pill {
+    background: var(--mobile-nav-pill-scrub-bg);
+    box-shadow: var(--mobile-nav-pill-scrub-shadow);
+    transition:
+      opacity 120ms ease,
+      background 140ms ease,
+      box-shadow 140ms ease;
   }
 
   .app.mobile-composer-focused .mobile-bottom-nav {
@@ -13811,6 +13859,7 @@ body.resizing-column * {
 
   .mobile-bottom-nav button {
     position: relative;
+    z-index: 1;
     display: grid;
     min-width: 0;
     min-height: 48px;
@@ -13826,11 +13875,14 @@ body.resizing-column * {
     font-weight: var(--type-weight-medium);
     letter-spacing: -0.01em;
     line-height: 1;
+    transition: color 140ms ease;
   }
 
-  .mobile-bottom-nav button.active {
-    background: var(--mobile-nav-active-bg);
-    box-shadow: var(--mobile-nav-active-shadow);
+  .mobile-bottom-nav[data-scrubbing="true"] button:active {
+    opacity: 1;
+  }
+
+  .mobile-bottom-nav button.is-highlighted {
     color: var(--accent);
     font-weight: var(--type-weight-semibold);
   }
@@ -13845,10 +13897,15 @@ body.resizing-column * {
     width: 19px;
     height: 19px;
     stroke-width: 1.9;
+    transition: transform 150ms cubic-bezier(0.22, 1.12, 0.36, 1);
   }
 
-  .mobile-bottom-nav button.active svg {
+  .mobile-bottom-nav button.is-highlighted svg {
     stroke-width: 2.2;
+  }
+
+  .mobile-bottom-nav button.scrub-target svg {
+    transform: scale(1.1);
   }
 
   /* Crisp haloed count sits off the icon shoulder without crowding or covering it. */
@@ -14834,6 +14891,11 @@ body.resizing-column * {
     padding: 4px 5px;
   }
 
+  .mobile-bottom-nav-pill {
+    top: 4px;
+    height: calc(100% - 8px);
+  }
+
   .mobile-bottom-nav button {
     padding-inline: 0;
   }
@@ -14848,6 +14910,11 @@ body.resizing-column * {
   .app,
   .app.thread-hidden {
     --mobile-nav-duration: 0ms;
+  }
+
+  .mobile-bottom-nav-pill,
+  .mobile-bottom-nav svg {
+    transition: none;
   }
 
   .thread,

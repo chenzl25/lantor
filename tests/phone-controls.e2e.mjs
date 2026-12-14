@@ -239,6 +239,38 @@ try {
     await page.mouse.up();
     await page.waitForFunction(() => getComputedStyle([...document.querySelectorAll(".mobile-bottom-nav button")].find(b => b.textContent.trim() === "Home")).opacity === "1");
 
+    //    Pressing and sliding across the bottom bar lifts the glass droplet,
+    //    highlights each tab under the finger, and switches tabs on release.
+    {
+      const githubButton = bar.getByRole("button", { name: /GitHub/ });
+      const needsButton = bar.getByRole("button", { name: /Needs you/ });
+      const needsBox = await needsButton.boundingBox();
+      const githubBox = await githubButton.boundingBox();
+      const y = homeBox.y + homeBox.height / 2;
+      await page.mouse.move(homeBox.x + homeBox.width / 2, y);
+      await page.mouse.down();
+      await page.mouse.move(needsBox.x + needsBox.width / 2, y, { steps: 6 });
+      const midScrub = await bar.evaluate(nav => {
+        const pill = nav.querySelector(".mobile-bottom-nav-pill");
+        const target = nav.querySelector("button.scrub-target")?.textContent?.trim() ?? null;
+        return { scrubbing: nav.dataset.scrubbing, target, pillTransform: pill?.style.transform ?? "" };
+      });
+      assert.equal(midScrub.scrubbing, "true", `${name}: sliding along bottom bar enters scrub mode`);
+      assert.match(midScrub.target ?? "", /Needs you/, `${name}: sliding highlights tab under pointer (${midScrub.target})`);
+      assert.match(midScrub.pillTransform, /scale\(1\./, `${name}: lifted glass droplet scales during scrub (${midScrub.pillTransform})`);
+      await page.mouse.move(githubBox.x + githubBox.width / 2, y, { steps: 6 });
+      await page.mouse.up();
+      await page.locator("select.github-inbox-repository").waitFor();
+      // Scrub back from GitHub to Home.
+      const dGithub = await bar.getByRole("button", { name: /GitHub/ }).boundingBox();
+      const dHome = await bar.getByRole("button", { name: "Home", exact: true }).boundingBox();
+      await page.mouse.move(dGithub.x + dGithub.width / 2, dGithub.y + dGithub.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(dHome.x + dHome.width / 2, dHome.y + dHome.height / 2, { steps: 8 });
+      await page.mouse.up();
+      await page.locator("select.github-inbox-repository").waitFor({ state: "detached" });
+    }
+
     // 2. No dialog or tab has a form control under 16px.
     const openDialog = async (trigger, title) => { await trigger.tap(); const dialog = page.getByRole("dialog", { name: title, exact: true }); await dialog.waitFor(); return dialog; };
     const closeDialog = async dialog => { await page.keyboard.press("Escape"); await dialog.waitFor({ state: "detached" }); };

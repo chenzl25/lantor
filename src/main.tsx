@@ -76,6 +76,7 @@ import { ChannelSettingsModal } from "./components/ChannelSettingsModal";
 import { ConfirmModal } from "./components/ConfirmModal";
 import { Conversation } from "./components/Conversation";
 import { CreateChannelModal } from "./components/CreateChannelModal";
+import { MobileBottomNav } from "./components/MobileBottomNav";
 import { buildActivityFeedItems } from "./activity-feed";
 import { OwnerProfileModal, ownerProfileToForm, type OwnerProfileForm } from "./components/OwnerProfileModal";
 import { DEFAULT_WATCHED_APPS } from "./components/AgentTools";
@@ -437,7 +438,7 @@ function isTextInput(target: EventTarget | null) {
 
 function isActionControl(target: EventTarget | null) {
   if (!(target instanceof HTMLElement)) return false;
-  return Boolean(target.closest("button, a, [role='button'], [role='tab']"));
+  return Boolean(target.closest("button, a, [role='button'], [role='tab'], .mobile-bottom-nav"));
 }
 
 function isMobileViewport() {
@@ -6061,37 +6062,48 @@ function App() {
   // Full-screen mobile panels make the app root inert. Keep navigation inside
   // the active dialog so its buttons remain available while the panel is open.
   const mobileBottomNavigation = (
-    <nav className="mobile-bottom-nav" aria-label="Primary mobile navigation">
-      <button type="button" className={showMobileSidebar && mobileSidebarFocus === "home" ? "active" : ""} onClick={openMobileHome}>
-        <Home size={20} />
-        <span>Home</span>
-      </button>
-      <button type="button" className={`${showActivityFeedModal ? "active" : ""} ${activityFeedUnreadCount ? "has-unread" : ""}`} onClick={openActivityFeedModal}>
-        <span className="mobile-bottom-nav-icon">
-          <Inbox size={20} />
-          {activityFeedUnreadCount > 0 && <UnreadBadge value={activityFeedUnreadCount} />}
-        </span>
-        <span>Activity</span>
-      </button>
-      <button type="button" className={`${showNeedsYouModal ? "active" : ""} ${needsYou.count ? "has-unread" : ""}`} onClick={openNeedsYouModal}>
-        <span className="mobile-bottom-nav-icon">
-          <Hand size={20} />
-          {needsYou.count > 0 && <UnreadBadge value={needsYou.count} />}
-        </span>
-        <span>Needs you</span>
-      </button>
-      <button type="button" className={`${showGithubInboxModal ? "active" : ""} ${githubInboxUnread ? "has-unread" : ""}`} onClick={openGithubInboxModal}>
-        <span className="mobile-bottom-nav-icon">
-          <Github size={20} />
-          {githubInboxUnread > 0 && <UnreadBadge value={githubInboxUnread} />}
-        </span>
-        <span>GitHub</span>
-      </button>
-      <button type="button" className={showSearchModal ? "active" : ""} onClick={openSearchModal}>
-        <Search size={20} />
-        <span>Search</span>
-      </button>
-    </nav>
+    <MobileBottomNav
+      items={[
+        {
+          key: "home",
+          label: "Home",
+          icon: <Home size={20} />,
+          active: showMobileSidebar && mobileSidebarFocus === "home",
+          onSelect: openMobileHome,
+        },
+        {
+          key: "activity",
+          label: "Activity",
+          icon: <Inbox size={20} />,
+          active: showActivityFeedModal,
+          unreadCount: activityFeedUnreadCount,
+          onSelect: openActivityFeedModal,
+        },
+        {
+          key: "needs-you",
+          label: "Needs you",
+          icon: <Hand size={20} />,
+          active: showNeedsYouModal,
+          unreadCount: needsYou.count,
+          onSelect: openNeedsYouModal,
+        },
+        {
+          key: "github",
+          label: "GitHub",
+          icon: <Github size={20} />,
+          active: showGithubInboxModal,
+          unreadCount: githubInboxUnread,
+          onSelect: openGithubInboxModal,
+        },
+        {
+          key: "search",
+          label: "Search",
+          icon: <Search size={20} />,
+          active: showSearchModal,
+          onSelect: openSearchModal,
+        },
+      ]}
+    />
   );
 
   const currentDmAgent = channel?.kind === "dm" && channel.dm_agent_id
