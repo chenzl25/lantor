@@ -54,11 +54,9 @@ enum {
 enum {
     LANTOR_GESTURE_TWO_FINGER_SWIPE = 1,
     LANTOR_GESTURE_THREE_FINGER_SWIPE = 2,
-    LANTOR_GESTURE_THREE_FINGER_TAP = 3,
 };
 
 enum {
-    LANTOR_DIR_NONE = 0,
     LANTOR_DIR_LEFT = 1,
     LANTOR_DIR_RIGHT = 2,
     LANTOR_DIR_UP = 3,
@@ -73,12 +71,7 @@ static const double kPointerMoveResetThresholdPt = 8.0;
 static const double kTwoFingerSwipeThresholdPt = 78.0;
 static const double kThreeFingerSwipeThresholdPt = 72.0;
 static const double kGestureAxisRatio = 1.45;
-static const double kThreeFingerTapOnsetWindowMs = 220.0;
-static const double kThreeFingerTapMaxDurationMs = 420.0;
-static const double kThreeFingerTapMaxDriftPt = 26.0;
-static const double kThreeFingerTapMaxSpreadDeltaPt = 22.0;
 #define LANTOR_MAX_TOUCH_POINTS_PER_CALLBACK 64
-#define LANTOR_MAX_TRACKED_ACTIVE_TOUCHES 8
 
 static double lantor_now_ms(void) {
     return NSProcessInfo.processInfo.systemUptime * 1000.0;
@@ -132,25 +125,12 @@ static void lantor_fill_screen_info(NSScreen *screen, LantorScreenInfoC *out) {
     }
 }
 
-@class LantorTouchBridge;
-
-// Passive direct-touch observer attached directly to WKWebView so macOS 27's
-// built-in WKWebView gesture recognizers never starve Lantor of NSTouchTypeDirect
-// touches or multi-finger gestures. Leaves `state` untouched and declines to
-// prevent or be prevented by any recognizer, keeping clicks/scrolls untouched.
-@interface LantorDirectTouchObserver : NSGestureRecognizer <NSGestureRecognizerDelegate> {
-    __weak LantorTouchBridge *_bridge;
-}
-- (instancetype)initWithBridge:(LantorTouchBridge *)bridge;
-@end
-
 @interface LantorTouchBridge : NSObject {
     __weak NSWindow *_window;
     __weak NSView *_webView;
     void *_ctx;
     LantorTouchCallbacksC _callbacks;
     id _eventMonitor;
-    LantorDirectTouchObserver *_touchObserver;
     id _screenObserver;
     id _screenParamsObserver;
     id _closeObserver;
@@ -159,92 +139,19 @@ static void lantor_fill_screen_info(NSScreen *screen, LantorScreenInfoC *out) {
     BOOL _inTouchMode;
     uint32_t _activeDirectTouchCount;
     double _lastDirectTouchMs;
-    uintptr_t _lastDirectEventPtr;
-    NSTimeInterval _lastDirectEventTimestamp;
     BOOL _hasPointerOrigin;
     NSPoint _pointerOrigin;
 
     uint32_t _multiGestureFingerCount;
     BOOL _multiGestureFired;
     NSPoint _multiGestureOrigin;
-    double _touchSequenceStartMs;
-    BOOL _threeTapArmed;
-    double _threeTapStartMs;
-    NSPoint _threeTapOrigin;
-    double _threeTapOriginSpread;
 }
 - (instancetype)initWithWindow:(NSWindow *)window
                        webView:(NSView *)webView
                            ctx:(void *)ctx
                      callbacks:(LantorTouchCallbacksC)callbacks;
-- (void)handleDirectTouchEvent:(NSEvent *)event;
 - (void)setStreamMovesEnabled:(BOOL)enabled;
 - (void)teardown;
-@end
-
-@implementation LantorDirectTouchObserver
-
-- (instancetype)initWithBridge:(LantorTouchBridge *)bridge {
-    self = [super initWithTarget:nil action:nil];
-    if (!self) return nil;
-    _bridge = bridge;
-    self.allowedTouchTypes = NSTouchTypeMaskDirect;
-    self.delaysPrimaryMouseButtonEvents = NO;
-    self.delaysSecondaryMouseButtonEvents = NO;
-    self.delaysOtherMouseButtonEvents = NO;
-    self.delegate = self;
-    SEL cancelSel = NSSelectorFromString(@"setCancellableByScrollGesture:");
-    if ([self respondsToSelector:cancelSel]) {
-        ((void (*)(id, SEL, BOOL))objc_msgSend)(self, cancelSel, NO);
-    }
-    return self;
-}
-
-- (BOOL)canPreventGestureRecognizer:(__unused NSGestureRecognizer *)preventedGestureRecognizer {
-    return NO;
-}
-
-- (BOOL)canBePreventedByGestureRecognizer:(__unused NSGestureRecognizer *)preventingGestureRecognizer {
-    return NO;
-}
-
-- (BOOL)shouldRequireFailureOfGestureRecognizer:(__unused NSGestureRecognizer *)otherGestureRecognizer {
-    return NO;
-}
-
-- (BOOL)shouldBeRequiredToFailByGestureRecognizer:(__unused NSGestureRecognizer *)otherGestureRecognizer {
-    return NO;
-}
-
-- (BOOL)gestureRecognizer:(__unused NSGestureRecognizer *)gestureRecognizer
-shouldRecognizeSimultaneouslyWithGestureRecognizer:(__unused NSGestureRecognizer *)otherGestureRecognizer {
-    return YES;
-}
-
-- (void)touchesBeganWithEvent:(NSEvent *)event {
-    [super touchesBeganWithEvent:event];
-    LantorTouchBridge *bridge = _bridge;
-    if (bridge) [bridge handleDirectTouchEvent:event];
-}
-
-- (void)touchesMovedWithEvent:(NSEvent *)event {
-    [super touchesMovedWithEvent:event];
-    LantorTouchBridge *bridge = _bridge;
-    if (bridge) [bridge handleDirectTouchEvent:event];
-}
-
-- (void)touchesEndedWithEvent:(NSEvent *)event {
-    [super touchesEndedWithEvent:event];
-    LantorTouchBridge *bridge = _bridge;
-    if (bridge) [bridge handleDirectTouchEvent:event];
-}
-
-- (void)touchesCancelledWithEvent:(NSEvent *)event {
-    [super touchesCancelledWithEvent:event];
-    LantorTouchBridge *bridge = _bridge;
-    if (bridge) [bridge handleDirectTouchEvent:event];
-}
-
 @end
 
 @implementation LantorTouchBridge
@@ -263,16 +170,9 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(__unused NSGestureRecognizer
     _inTouchMode = NO;
     _activeDirectTouchCount = 0;
     _lastDirectTouchMs = -1e9;
-    _lastDirectEventPtr = 0;
-    _lastDirectEventTimestamp = -1.0;
     _hasPointerOrigin = NO;
     _multiGestureFingerCount = 0;
     _multiGestureFired = NO;
-    _touchSequenceStartMs = -1.0;
-    _threeTapArmed = NO;
-    _threeTapStartMs = -1.0;
-    _threeTapOrigin = NSZeroPoint;
-    _threeTapOriginSpread = 0.0;
 
     [self emitCurrentScreenInfo];
     [self installObserversAndMonitor];
@@ -335,14 +235,7 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(__unused NSGestureRecognizer
         [strongSelf teardown];
     }];
 
-    NSView *targetView = _webView ?: window.contentView;
-    if (targetView) {
-        _touchObserver = [[LantorDirectTouchObserver alloc] initWithBridge:self];
-        [targetView addGestureRecognizer:_touchObserver];
-    }
-
     NSEventMask mask = NSEventMaskDirectTouch
-        | NSEventMaskGesture
         | NSEventMaskLeftMouseDown
         | NSEventMaskRightMouseDown
         | NSEventMaskMouseMoved
@@ -361,43 +254,21 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(__unused NSGestureRecognizer
 - (NSPoint)cssPointForTouch:(NSTouch *)touch inView:(NSView *)view {
     if (!view) return NSZeroPoint;
     NSPoint local = [touch locationInView:view];
-    CGFloat x = local.x;
     CGFloat y = view.isFlipped ? local.y : (view.bounds.size.height - local.y);
-    // Tauri's macOS TitleBarStyle::Visible uses NSWindowStyleMaskFullSizeContentView,
-    // so WKWebView.bounds includes the 32pt titlebar while the CSS viewport starts
-    // below safeAreaInsets.top. Subtracting safeAreaInsets aligns native touch points
-    // 1:1 with DOM clientX / clientY coordinates.
-    if (@available(macOS 11.0, *)) {
-        NSEdgeInsets insets = view.safeAreaInsets;
-        x -= insets.left;
-        y -= insets.top;
-    }
-    return NSMakePoint(x, y);
+    return NSMakePoint(local.x, y);
 }
 
 - (void)handleDirectTouchEvent:(NSEvent *)event {
     NSWindow *window = _window;
     NSView *view = _webView ?: window.contentView;
-    if (!window || !view || !event) return;
+    if (!window || !view) return;
 
-    // Deduplicate when both the NSEvent local monitor and LantorDirectTouchObserver
-    // see the exact same NSEvent instance synchronously during sendEvent:.
-    uintptr_t eventPtr = (uintptr_t)event;
-    NSTimeInterval eventTs = event.timestamp;
-    if (eventPtr == _lastDirectEventPtr && eventTs == _lastDirectEventTimestamp) {
-        return;
-    }
-
-    // Pass `inView:nil` first so multi-finger touches spanning WKWebView subviews
-    // (e.g. WKFlippedView) are all returned together rather than filtered to one view.
-    NSSet<NSTouch *> *rawTouches = [event touchesMatchingPhase:NSTouchPhaseAny inView:nil];
+    NSSet<NSTouch *> *rawTouches = [event touchesMatchingPhase:NSTouchPhaseAny inView:view];
     if (rawTouches.count == 0) {
         rawTouches = [event allTouches];
     }
 
     NSMutableArray<NSTouch *> *directTouches = [NSMutableArray arrayWithCapacity:rawTouches.count];
-    NSPoint activePoints[LANTOR_MAX_TRACKED_ACTIVE_TOUCHES];
-    uint32_t activePointCount = 0;
     uint32_t activeCount = 0;
     BOOL hasBegan = NO;
     BOOL hasMoved = NO;
@@ -413,10 +284,6 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(__unused NSGestureRecognizer
         if (p & NSTouchPhaseTouching) {
             activeCount += 1;
             NSPoint pt = [self cssPointForTouch:touch inView:view];
-            if (activePointCount < LANTOR_MAX_TRACKED_ACTIVE_TOUCHES) {
-                activePoints[activePointCount] = pt;
-                activePointCount += 1;
-            }
             sumX += pt.x;
             sumY += pt.y;
         }
@@ -428,49 +295,15 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(__unused NSGestureRecognizer
 
     if (directTouches.count == 0) return;
 
-    _lastDirectEventPtr = eventPtr;
-    _lastDirectEventTimestamp = eventTs;
-
     double nowMs = lantor_now_ms();
     uint32_t displayId = lantor_display_id_for_screen(window.screen);
-    if (_activeDirectTouchCount == 0 && activeCount > 0) {
-        _touchSequenceStartMs = nowMs;
-    }
     _activeDirectTouchCount = activeCount;
     _lastDirectTouchMs = nowMs;
     [self setTouchMode:YES displayId:displayId];
 
     // Multi-finger gesture recognition directly from NSTouchTypeDirect touches.
-    if (hasCancelled || activeCount > 3) {
-        _threeTapArmed = NO;
-    }
     if (activeCount == 2 || activeCount == 3) {
         NSPoint centroid = NSMakePoint(sumX / (double)activeCount, sumY / (double)activeCount);
-        if (activeCount == 3 && activePointCount == 3) {
-            double spread = 0.0;
-            for (uint32_t i = 0; i < 3; i += 1) {
-                spread += hypot(activePoints[i].x - centroid.x, activePoints[i].y - centroid.y);
-            }
-            spread /= 3.0;
-            if (_threeTapStartMs < 0.0) {
-                if (!_multiGestureFired
-                    && !hasCancelled
-                    && _touchSequenceStartMs >= 0.0
-                    && (nowMs - _touchSequenceStartMs) <= kThreeFingerTapOnsetWindowMs) {
-                    _threeTapArmed = YES;
-                    _threeTapStartMs = nowMs;
-                    _threeTapOrigin = centroid;
-                    _threeTapOriginSpread = spread;
-                }
-            } else if (_threeTapArmed) {
-                double drift = hypot(centroid.x - _threeTapOrigin.x, centroid.y - _threeTapOrigin.y);
-                if (drift > kThreeFingerTapMaxDriftPt
-                    || fabs(spread - _threeTapOriginSpread) > kThreeFingerTapMaxSpreadDeltaPt
-                    || _multiGestureFired) {
-                    _threeTapArmed = NO;
-                }
-            }
-        }
         if (_multiGestureFingerCount != activeCount) {
             _multiGestureFingerCount = activeCount;
             _multiGestureOrigin = centroid;
@@ -485,7 +318,6 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(__unused NSGestureRecognizer
                 && absDx >= kTwoFingerSwipeThresholdPt
                 && absDx > absDy * kGestureAxisRatio) {
                 _multiGestureFired = YES;
-                _threeTapArmed = NO;
                 if (_callbacks.on_multi_touch_gesture) {
                     _callbacks.on_multi_touch_gesture(
                         _ctx,
@@ -497,7 +329,6 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(__unused NSGestureRecognizer
                        && absDy >= kThreeFingerSwipeThresholdPt
                        && absDy > absDx * kGestureAxisRatio) {
                 _multiGestureFired = YES;
-                _threeTapArmed = NO;
                 if (_callbacks.on_multi_touch_gesture) {
                     _callbacks.on_multi_touch_gesture(
                         _ctx,
@@ -508,24 +339,8 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(__unused NSGestureRecognizer
             }
         }
     } else if (activeCount == 0) {
-        if (_threeTapArmed
-            && !hasCancelled
-            && !_multiGestureFired
-            && _threeTapStartMs >= 0.0
-            && (nowMs - _threeTapStartMs) <= kThreeFingerTapMaxDurationMs) {
-            if (_callbacks.on_multi_touch_gesture) {
-                _callbacks.on_multi_touch_gesture(
-                    _ctx,
-                    LANTOR_GESTURE_THREE_FINGER_TAP,
-                    LANTOR_DIR_NONE
-                );
-            }
-        }
         _multiGestureFingerCount = 0;
         _multiGestureFired = NO;
-        _touchSequenceStartMs = -1.0;
-        _threeTapArmed = NO;
-        _threeTapStartMs = -1.0;
     }
 
     BOOL streamMoves = atomic_load(&_streamMovesEnabled) != 0;
@@ -589,16 +404,12 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(__unused NSGestureRecognizer
 
 - (void)handleEvent:(NSEvent *)event {
     NSWindow *window = _window;
-    if (!window) return;
+    if (!window || event.window != window) return;
 
-    if (event.type == NSEventTypeDirectTouch || event.type == NSEventTypeGesture) {
-        if (event.window && event.window != window) return;
-        if (!event.window && !window.isKeyWindow) return;
+    if (event.type == NSEventTypeDirectTouch) {
         [self handleDirectTouchEvent:event];
         return;
     }
-
-    if (event.window != window) return;
 
     // Touch-synthesized mouse/scroll events carry NSEventSubtypeTouch or arrive
     // while fingers are touching or right after a direct touch ended.
@@ -626,13 +437,6 @@ shouldRecognizeSimultaneouslyWithGestureRecognizer:(__unused NSGestureRecognizer
 }
 
 - (void)teardown {
-    if (_touchObserver) {
-        NSView *targetView = _webView ?: _window.contentView;
-        if (targetView) {
-            [targetView removeGestureRecognizer:_touchObserver];
-        }
-        _touchObserver = nil;
-    }
     if (_eventMonitor) {
         [NSEvent removeMonitor:_eventMonitor];
         _eventMonitor = nil;

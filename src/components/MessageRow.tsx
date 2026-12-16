@@ -6,7 +6,6 @@ import type { MessageRowData } from "../hooks/useMessageRows";
 import type { MessageReferenceStore } from "../message-reference-store";
 import type { ResolvedMessageReference } from "../message-references";
 import { isPrimaryUnmodifiedClick } from "../message-interactions";
-import { isRecentDirectTouch } from "../touch-bridge";
 import { bodyOnlyAnnouncesArtifact } from "../artifacts";
 import { messageHasVisibleContent, wasEdited } from "../message-grouping";
 import { shouldCollapseMessage } from "../message-preview";
@@ -141,7 +140,6 @@ export const MessageRow = memo(function MessageRow(props: MessageRowProps) {
           if (event.nativeEvent.composedPath().some((node) => node instanceof Element && node.matches(INTERACTIVE_TARGETS))
             || (event.target instanceof Element && event.target.closest(INTERACTIVE_TARGETS))) return;
           if (window.matchMedia("(max-width: 760px)").matches) act("thread");
-          else if (document.documentElement.dataset.inputMode === "touch" || isRecentDirectTouch()) act("focus");
         } else act("focus");
       }}
       onContextMenu={deferred ? undefined : (event) => {

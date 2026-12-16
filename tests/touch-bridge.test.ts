@@ -11,7 +11,6 @@ import {
   reportDirectTouchInteraction,
   reportPointerInteraction,
   resetTouchBridgeForTest,
-  resolveTouchGestureAction,
   subscribeDirectTouchEvents,
   subscribeTouchGestures,
   touchBridgeStatusSummary,
@@ -114,14 +113,7 @@ test("applyTouchBridgeEvent updates state, direct-touch recency, and dispatches 
     gesture: "two_finger_swipe",
     direction: "left",
   }, 260);
-  applyTouchBridgeEvent({
-    kind: "gesture",
-    gesture: "three_finger_tap",
-  }, 280);
-  assert.deepEqual(gestures, [
-    { gesture: "two_finger_swipe", direction: "left" },
-    { gesture: "three_finger_tap" },
-  ]);
+  assert.deepEqual(gestures, [{ gesture: "two_finger_swipe", direction: "left" }]);
 
   // Moving to non-touch external display resets inputMode to pointer.
   applyTouchBridgeEvent({
@@ -157,103 +149,4 @@ test("computePullToRefreshDistance damps pull smoothly and arms past threshold",
   assert.ok(mid > 0 && mid < PULL_TO_REFRESH_ARM_PX);
   assert.ok(armed >= PULL_TO_REFRESH_ARM_PX);
   assert.equal(huge, 76);
-});
-
-test("resolveTouchGestureAction routes workspace swipes, channel tabs, and three-finger tap Pinpoint", () => {
-  // Channel view: 2-finger swipes cycle channel tabs; 3-finger down opens Needs you.
-  assert.deepEqual(
-    resolveTouchGestureAction({
-      event: { gesture: "two_finger_swipe", direction: "left" },
-      activeWorkspaceView: null,
-      hasSecondaryBlocker: false,
-      pinpointOpen: false,
-      activeTab: "chat",
-      isChannel: true,
-    }),
-    { action: "switch_channel_tab", tab: "tasks" },
-  );
-  assert.deepEqual(
-    resolveTouchGestureAction({
-      event: { gesture: "three_finger_swipe", direction: "down" },
-      activeWorkspaceView: null,
-      hasSecondaryBlocker: false,
-      pinpointOpen: false,
-      activeTab: "chat",
-      isChannel: true,
-    }),
-    { action: "open_workspace", view: "needs" },
-  );
-
-  // Full-viewport workspace shell: 2-finger swipes switch Needs you <-> Activity <-> Saved <-> GitHub.
-  assert.deepEqual(
-    resolveTouchGestureAction({
-      event: { gesture: "two_finger_swipe", direction: "left" },
-      activeWorkspaceView: "needs",
-      hasSecondaryBlocker: false,
-      pinpointOpen: false,
-      activeTab: "chat",
-      isChannel: true,
-    }),
-    { action: "switch_workspace", view: "activity" },
-  );
-  assert.deepEqual(
-    resolveTouchGestureAction({
-      event: { gesture: "two_finger_swipe", direction: "right" },
-      activeWorkspaceView: "github",
-      hasSecondaryBlocker: false,
-      pinpointOpen: false,
-      activeTab: "chat",
-      isChannel: true,
-    }),
-    { action: "switch_workspace", view: "saved" },
-  );
-  // 3-finger swipe up closes any active workspace view back to the channel.
-  assert.deepEqual(
-    resolveTouchGestureAction({
-      event: { gesture: "three_finger_swipe", direction: "up" },
-      activeWorkspaceView: "github",
-      hasSecondaryBlocker: false,
-      pinpointOpen: false,
-      activeTab: "chat",
-      isChannel: true,
-    }),
-    { action: "close_workspace", view: "github" },
-  );
-
-  // Secondary overlays suppress swipe gestures so background tabs never move.
-  assert.equal(
-    resolveTouchGestureAction({
-      event: { gesture: "two_finger_swipe", direction: "left" },
-      activeWorkspaceView: "needs",
-      hasSecondaryBlocker: true,
-      pinpointOpen: false,
-      activeTab: "chat",
-      isChannel: true,
-    }),
-    null,
-  );
-
-  // 3-finger tap launches Pinpoint from anywhere unless Pinpoint is already open.
-  assert.deepEqual(
-    resolveTouchGestureAction({
-      event: { gesture: "three_finger_tap" },
-      activeWorkspaceView: "github",
-      hasSecondaryBlocker: false,
-      pinpointOpen: false,
-      activeTab: "chat",
-      isChannel: true,
-    }),
-    { action: "open_pinpoint" },
-  );
-  assert.equal(
-    resolveTouchGestureAction({
-      event: { gesture: "three_finger_tap" },
-      activeWorkspaceView: null,
-      hasSecondaryBlocker: true,
-      pinpointOpen: true,
-      activeTab: "chat",
-      isChannel: true,
-    }),
-    null,
-  );
 });
