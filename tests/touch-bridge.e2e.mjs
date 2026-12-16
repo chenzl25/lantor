@@ -174,7 +174,8 @@ async function runDesktopAdaptive(engine, name) {
     });
     await page.waitForFunction(() => !document.querySelector(".message-card.tap-focused"));
 
-    // 2b. Channel tabs support Liquid Glass direct-touch scrubbing (Chat -> Tasks -> Chat).
+    // 2b. Channel tabs support Liquid Glass scrubbing for both touch PointerEvents
+    // and macOS 27 WKWebView's mouse-spoofed `pointermove`-before-`mousedown` sequence.
     const tabsBar = page.locator(".tabs");
     const chatTabBox = await tabsBar.getByRole("button", { name: "Chat" }).boundingBox();
     const tasksTabBox = await tabsBar.getByRole("button", { name: "Tasks" }).boundingBox();
@@ -187,7 +188,21 @@ async function runDesktopAdaptive(engine, name) {
       el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "touch", pointerId: 15, clientX: pts.toX, clientY: pts.y }));
     }, { toX: tasksTabBox.x + tasksTabBox.width / 2, y: chatTabBox.y + chatTabBox.height / 2 });
     await page.locator(".tabs button.active", { hasText: "Tasks" }).waitFor();
-    await tabsBar.getByRole("button", { name: "Chat" }).click();
+
+    // Verify macOS 27 WKWebView spoofed mouse drag (pointermove arrives before delayed mousedown) promotes cleanly.
+    await page.waitForTimeout(360);
+    await page.mouse.move(chatTabBox.x + 10, chatTabBox.y + 10);
+    await page.mouse.move(chatTabBox.x + 30, chatTabBox.y + 10);
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.inputMode), "pointer", `${name}: mouse move returns to pointer before probe`);
+    await tabsBar.evaluate((el, pts) => {
+      el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse", button: 0, buttons: 1, pointerId: 16, clientX: pts.fromX, clientY: pts.y }));
+      el.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse", button: 0, buttons: 1, pointerId: 16, clientX: pts.toX, clientY: pts.y }));
+    }, { fromX: tasksTabBox.x + tasksTabBox.width / 2, toX: chatTabBox.x + chatTabBox.width / 2, y: chatTabBox.y + chatTabBox.height / 2 });
+    await page.locator('.tabs[data-scrubbing="true"]').waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.inputMode), "touch", `${name}: pre-mousedown pointermove promotes touch mode`);
+    await tabsBar.evaluate((el, pts) => {
+      el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "mouse", button: 0, buttons: 0, pointerId: 16, clientX: pts.toX, clientY: pts.y }));
+    }, { toX: chatTabBox.x + chatTabBox.width / 2, y: chatTabBox.y + chatTabBox.height / 2 });
     await page.locator(".tabs button.active", { hasText: "Chat" }).waitFor();
 
     // 3. GitHub inbox reveals Done beside timestamp without overlapping, and supports touch pull-to-refresh.
@@ -313,6 +328,7 @@ async function runNativeBridgeSimulation(engine, name) {
       const callbacks = new Map();
       const listeners = new Map();
       let nextId = 1;
+      window.__streamToggles = [];
       window.__emitNativeTouchEvent = (payload) => {
         const list = listeners.get("lantor://touch-bridge") || [];
         for (const cbId of list) {
@@ -344,6 +360,20 @@ async function runNativeBridgeSimulation(engine, name) {
               activeTouchCount: 0,
               touchSwipeNavigationEnabled: true,
               streamMovesEnabled: false,
+            };
+          }
+          if (cmd === "set_direct_touch_stream") {
+            window.__streamToggles.push(Boolean(args?.enabled));
+            return {
+              nativeAvailable: true,
+              screenTouchCapable: true,
+              screenBuiltin: true,
+              screenName: "Built-in Retina Display",
+              displayId: 1,
+              inputMode: "touch",
+              activeTouchCount: 1,
+              touchSwipeNavigationEnabled: true,
+              streamMovesEnabled: Boolean(args?.enabled),
             };
           }
           if (cmd === "plugin:event|listen") {
@@ -381,6 +411,36 @@ async function runNativeBridgeSimulation(engine, name) {
       timestampMs: 1234,
     }));
     assert.equal(await page.evaluate(() => document.documentElement.dataset.inputMode), "touch", `${name}: native direct_touch sets touch mode`);
+
+    // Native direct_touch stream drives Liquid Glass tab scrubbing at 0ms even without DOM PointerEvents.
+    const tabsBar = page.locator(".tabs");
+    const chatBox = await tabsBar.getByRole("button", { name: "Chat" }).boundingBox();
+    const wikiBox = await tabsBar.getByRole("button", { name: "Wiki" }).boundingBox();
+    await page.evaluate((pts) => {
+      window.__emitNativeTouchEvent({
+        kind: "direct_touch", phase: "began", activeTouchCount: 1, displayId: 1,
+        points: [{ id: "scrub1", x: pts.fromX, y: pts.y, phase: "began", coalesced: false }],
+        timestampMs: 2000,
+      });
+      window.__emitNativeTouchEvent({
+        kind: "direct_touch", phase: "moved", activeTouchCount: 1, displayId: 1,
+        points: [{ id: "scrub1", x: pts.toX, y: pts.y, phase: "moved", coalesced: false }],
+        timestampMs: 2020,
+      });
+    }, { fromX: chatBox.x + chatBox.width / 2, toX: wikiBox.x + wikiBox.width / 2, y: chatBox.y + chatBox.height / 2 });
+    await page.locator('.tabs[data-scrubbing="true"]').waitFor();
+    await page.evaluate((pts) => {
+      window.__emitNativeTouchEvent({
+        kind: "direct_touch", phase: "ended", activeTouchCount: 0, displayId: 1,
+        points: [{ id: "scrub1", x: pts.toX, y: pts.y, phase: "ended", coalesced: false }],
+        timestampMs: 2040,
+      });
+    }, { toX: wikiBox.x + wikiBox.width / 2, y: chatBox.y + chatBox.height / 2 });
+    await page.locator(".tabs button.active", { hasText: "Wiki" }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.__streamToggles), [true, false], `${name}: native tab scrub acquires and releases direct touch stream`);
+    // Return to Chat via 2-finger swipe tests below.
+    await tabsBar.getByRole("button", { name: "Chat" }).click();
+    await page.locator(".tabs button.active", { hasText: "Chat" }).waitFor();
 
     // Native 2-finger swipe cycles Chat -> Tasks -> GitHub and back.
     await page.evaluate(() => window.__emitNativeTouchEvent({
