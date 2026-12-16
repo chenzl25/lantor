@@ -9,7 +9,6 @@ import {
   LayoutList,
   MessageSquare,
   Paperclip,
-  PenTool,
   Send,
   Settings,
   Trash2,
@@ -30,10 +29,7 @@ import { mentionableAgentsForChannel } from "../mentions";
 import { copyText } from "../clipboard";
 import { APP_DISPLAY_NAME } from "../branding";
 import { useChannelMessageScroll, type ChannelReadLocation } from "../hooks/useChannelMessageScroll";
-import { useLiquidTabScrub } from "../hooks/useLiquidTabScrub";
 import { useMessageWindow } from "../hooks/useMessageWindow";
-import { usePinpointTrigger } from "../pinpoint";
-import { CHANNEL_TAB_SWIPE_ORDER, effectiveInputMode, useAdaptiveTouchMode, useTouchBridgeState } from "../touch-bridge";
 import { isCompactFollowupMessage } from "../message-grouping";
 import { messageToMarkdown } from "../message-share";
 import { appendMessageReferenceToken, messageReferenceToken, parseMessageReferences, removeMessageReferenceToken, withoutMessageReferenceTokens, type MessageReferenceKind, type ResolvedMessageReference } from "../message-references";
@@ -201,27 +197,8 @@ export function Conversation({
 }: ConversationProps) {
   const [showChannelActions, setShowChannelActions] = useState(false);
   const [messageMenu, setMessageMenu] = useState<MessageMenuState>(null);
-  const [tapFocusedMessageId, setTapFocusedMessageId] = useState<string | null>(null);
   const [expandedChannelMessageIds, setExpandedChannelMessageIds] = useState<Set<string>>(() => new Set());
   const channelActionsRef = useRef<HTMLDivElement | null>(null);
-  const pinpoint = usePinpointTrigger();
-  const touchBridgeState = useTouchBridgeState();
-  const adaptiveTouchMode = useAdaptiveTouchMode();
-  const touchInputActive = effectiveInputMode(touchBridgeState, adaptiveTouchMode) === "touch";
-  const activeChannelTabIndex = CHANNEL_TAB_SWIPE_ORDER.indexOf(activeTab);
-  const channelTabsScrub = useLiquidTabScrub<HTMLDivElement>({
-    activeIndex: activeChannelTabIndex,
-    count: CHANNEL_TAB_SWIPE_ORDER.length,
-    persistKey: "channel-tabs",
-    layoutKey: `${channel?.id ?? ""}:${channel?.github_unread_count ?? 0}:${touchInputActive ? "t" : "p"}`,
-    touchOnlyDrag: true,
-    onSelect: (index) => {
-      const next = CHANNEL_TAB_SWIPE_ORDER[index];
-      if (!next) return;
-      if (next === "github" && channel?.id) prefetchGithubOverview(channel.id);
-      setActiveTab(next);
-    },
-  });
   const isDm = channel?.kind === "dm";
   const agentsById = useMemo(() => new Map(agents.map((agent) => [agent.id, agent])), [agents]);
   const dmAgent = isDm ? agentsById.get(channel?.dm_agent_id ?? "") ?? null : null;
@@ -313,24 +290,15 @@ export function Conversation({
 
   const onRowAction = useEventCallback((message: Message, action: MessageRowAction) => {
     switch (action) {
-      case "reference":
-        insertMessageReference(message, "message");
-        setTapFocusedMessageId(null);
-        break;
+      case "reference": insertMessageReference(message, "message"); break;
       case "save": onToggleMessageSaved(message, !savedMessageIds.has(message.id)); break;
-      case "thread":
-        setTapFocusedMessageId(null);
-        setActiveThreadId(message.id);
-        break;
+      case "thread": setActiveThreadId(message.id); break;
       case "expand": toggleChannelMessageExpanded(message.id); break;
-      case "focus":
-        setTapFocusedMessageId((current) => (current === message.id ? null : message.id));
-        break;
     }
   });
   const pinnedWindowIds = useMemo(
-    () => [focusedMessageId, messageScroll.unreadDividerId, activeRoot?.id, tapFocusedMessageId],
-    [activeRoot?.id, focusedMessageId, messageScroll.unreadDividerId, tapFocusedMessageId],
+    () => [focusedMessageId, messageScroll.unreadDividerId, activeRoot?.id],
+    [activeRoot?.id, focusedMessageId, messageScroll.unreadDividerId],
   );
   const messageWindow = useMessageWindow({
     scopeKey: channelId,
@@ -369,26 +337,7 @@ export function Conversation({
   useEffect(() => {
     setShowChannelActions(false);
     setMessageMenu(null);
-    setTapFocusedMessageId(null);
   }, [channel?.id]);
-
-  useEffect(() => {
-    if (!touchInputActive || activeTab !== "chat") {
-      setTapFocusedMessageId(null);
-    }
-  }, [activeTab, touchInputActive]);
-
-  useEffect(() => {
-    if (!tapFocusedMessageId) return;
-    function onPointerDown(event: PointerEvent) {
-      const target = event.target as Element | null;
-      const focusedCard = target?.closest<HTMLElement>("[data-message-id]");
-      if (focusedCard?.dataset.messageId === tapFocusedMessageId) return;
-      setTapFocusedMessageId(null);
-    }
-    document.addEventListener("pointerdown", onPointerDown, true);
-    return () => document.removeEventListener("pointerdown", onPointerDown, true);
-  }, [tapFocusedMessageId]);
 
   useEffect(() => {
     if (!showChannelActions) return;
@@ -499,17 +448,6 @@ export function Conversation({
           </div>
         </div>
         {topbarFleetSlot}
-        {pinpoint && (
-          <button
-            type="button"
-            className="touch-pinpoint-btn topbar-touch-pinpoint"
-            aria-label="Pinpoint UI"
-            title="Pinpoint UI (⌘⇧P or 3-finger tap)"
-            onClick={() => pinpoint.openPinpointLive()}
-          >
-            <PenTool size={15} aria-hidden="true" />
-          </button>
-        )}
         {channel && !isDm && (
           <div className="channel-header-actions" ref={channelActionsRef} onBlur={handleChannelActionsBlur}>
             <button
@@ -574,74 +512,37 @@ export function Conversation({
         )}
       </header>
 
-      {!isDm && (
-        <div
-          ref={channelTabsScrub.containerRef}
-          className="tabs"
-          {...channelTabsScrub.containerProps}
-        >
-          <span ref={channelTabsScrub.pillRef} className="tabs-scrub-pill" aria-hidden="true" />
-          <button
-            ref={channelTabsScrub.registerButton(0)}
-            type="button"
-            className={[
-              activeTab === "chat" ? "active" : "",
-              channelTabsScrub.isScrubbing && channelTabsScrub.scrubIndex === 0 ? "scrub-target" : "",
-              (channelTabsScrub.isScrubbing ? channelTabsScrub.scrubIndex === 0 : activeTab === "chat") ? "is-highlighted" : "",
-            ].filter(Boolean).join(" ")}
-            onClick={() => setActiveTab("chat")}
-          >
-            <MessageSquare size={16} /> Chat
-          </button>
-          <button
-            ref={channelTabsScrub.registerButton(1)}
-            type="button"
-            className={[
-              activeTab === "tasks" ? "active" : "",
-              channelTabsScrub.isScrubbing && channelTabsScrub.scrubIndex === 1 ? "scrub-target" : "",
-              (channelTabsScrub.isScrubbing ? channelTabsScrub.scrubIndex === 1 : activeTab === "tasks") ? "is-highlighted" : "",
-            ].filter(Boolean).join(" ")}
-            onClick={() => setActiveTab("tasks")}
-          >
-            <LayoutList size={16} /> Tasks
-          </button>
-          <button
-            ref={channelTabsScrub.registerButton(2)}
-            type="button"
-            className={[
-              activeTab === "github" ? "active" : "",
-              channel?.github_unread_count ? "has-unread" : "",
-              channelTabsScrub.isScrubbing && channelTabsScrub.scrubIndex === 2 ? "scrub-target" : "",
-              (channelTabsScrub.isScrubbing ? channelTabsScrub.scrubIndex === 2 : activeTab === "github") ? "is-highlighted" : "",
-            ].filter(Boolean).join(" ")}
-            onPointerDown={() => {
-              if (channel?.id) prefetchGithubOverview(channel.id);
-            }}
-            onClick={() => setActiveTab("github")}
-          >
-            <Github size={16} />
-            GitHub
-            {Boolean(channel?.github_unread_count) && (
-              <UnreadBadge
-                value={channel?.github_unread_count ?? 0}
-                className="tab-unread-badge"
-              />
-            )}
-          </button>
-          <button
-            ref={channelTabsScrub.registerButton(3)}
-            type="button"
-            className={[
-              activeTab === "wiki" ? "active" : "",
-              channelTabsScrub.isScrubbing && channelTabsScrub.scrubIndex === 3 ? "scrub-target" : "",
-              (channelTabsScrub.isScrubbing ? channelTabsScrub.scrubIndex === 3 : activeTab === "wiki") ? "is-highlighted" : "",
-            ].filter(Boolean).join(" ")}
-            onClick={() => setActiveTab("wiki")}
-          >
-            <BookOpen size={16} /> Wiki
-          </button>
-        </div>
-      )}
+      {!isDm && <div className="tabs">
+        <button className={activeTab === "chat" ? "active" : ""} onClick={() => setActiveTab("chat")}>
+          <MessageSquare size={16} /> Chat
+        </button>
+        {!isDm && (
+          <>
+            <button className={activeTab === "tasks" ? "active" : ""} onClick={() => setActiveTab("tasks")}>
+              <LayoutList size={16} /> Tasks
+            </button>
+            <button
+              className={`${activeTab === "github" ? "active" : ""} ${channel?.github_unread_count ? "has-unread" : ""}`}
+              onPointerDown={() => {
+                if (channel?.id) prefetchGithubOverview(channel.id);
+              }}
+              onClick={() => setActiveTab("github")}
+            >
+              <Github size={16} />
+              GitHub
+              {Boolean(channel?.github_unread_count) && (
+                <UnreadBadge
+                  value={channel?.github_unread_count ?? 0}
+                  className="tab-unread-badge"
+                />
+              )}
+            </button>
+            <button className={activeTab === "wiki" ? "active" : ""} onClick={() => setActiveTab("wiki")}>
+              <BookOpen size={16} /> Wiki
+            </button>
+          </>
+        )}
+      </div>}
 
       {activeTab === "chat" ? (
         <div className="message-list-shell">
@@ -714,7 +615,6 @@ export function Conversation({
                 unreadDivider={message.id === messageScroll.unreadDividerId}
                 saved={savedMessageIds.has(message.id)} expanded={expandedChannelMessageIds.has(message.id)}
                 focused={message.id === activeRoot?.id} jumpFocused={focusedMessageId === message.id}
-                tapFocused={tapFocusedMessageId === message.id}
                 showImageThumbnails={showImageThumbnails}
                 replyCount={threadReplyCounts[message.id] ?? 0} unreadReplyCount={threadUnreadCounts[message.id] ?? 0}
                 taskNumber={task?.number} taskStatus={task?.status}

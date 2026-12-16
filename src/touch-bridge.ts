@@ -47,29 +47,10 @@ export type DirectTouchEventPayload = {
   timestampMs: number;
 };
 
-export type TouchSwipeDirection = "left" | "right" | "up" | "down";
-
-export type TouchGestureEventPayload =
-  | {
-      gesture: "two_finger_swipe" | "three_finger_swipe";
-      direction: TouchSwipeDirection;
-    }
-  | {
-      gesture: "three_finger_tap";
-    };
-
-export type TouchWorkspaceView = "needs" | "activity" | "saved" | "github";
-export type TouchChannelTab = "chat" | "tasks" | "github" | "wiki";
-
-export const WORKSPACE_SWIPE_ORDER: readonly TouchWorkspaceView[] = ["needs", "activity", "saved", "github"];
-export const CHANNEL_TAB_SWIPE_ORDER: readonly TouchChannelTab[] = ["chat", "tasks", "github", "wiki"];
-
-export type TouchGestureAction =
-  | { action: "open_pinpoint" }
-  | { action: "open_workspace"; view: TouchWorkspaceView }
-  | { action: "close_workspace"; view: TouchWorkspaceView }
-  | { action: "switch_workspace"; view: TouchWorkspaceView }
-  | { action: "switch_channel_tab"; tab: TouchChannelTab };
+export type TouchGestureEventPayload = {
+  gesture: "two_finger_swipe" | "three_finger_swipe";
+  direction: "left" | "right" | "up" | "down";
+};
 
 export type TouchBridgeEvent =
   | { kind: "state"; state: TouchBridgeState }
@@ -154,41 +135,6 @@ export function nextChannelTabForSwipe<T extends string>(
   return tabs[nextIndex];
 }
 
-export function resolveTouchGestureAction(params: {
-  event: TouchGestureEventPayload;
-  activeWorkspaceView: TouchWorkspaceView | null;
-  hasSecondaryBlocker: boolean;
-  pinpointOpen: boolean;
-  activeTab: TouchChannelTab;
-  isChannel: boolean;
-}): TouchGestureAction | null {
-  const { event, activeWorkspaceView, hasSecondaryBlocker, pinpointOpen, activeTab, isChannel } = params;
-  if (event.gesture === "three_finger_tap") {
-    return pinpointOpen ? null : { action: "open_pinpoint" };
-  }
-  if (hasSecondaryBlocker) return null;
-  if (event.gesture === "three_finger_swipe") {
-    if (event.direction === "down" && !activeWorkspaceView) {
-      return { action: "open_workspace", view: "needs" };
-    }
-    if (event.direction === "up" && activeWorkspaceView) {
-      return { action: "close_workspace", view: activeWorkspaceView };
-    }
-    return null;
-  }
-  if (event.gesture === "two_finger_swipe" && (event.direction === "left" || event.direction === "right")) {
-    if (activeWorkspaceView) {
-      const next = nextChannelTabForSwipe(activeWorkspaceView, event.direction, WORKSPACE_SWIPE_ORDER);
-      return next ? { action: "switch_workspace", view: next } : null;
-    }
-    if (isChannel) {
-      const next = nextChannelTabForSwipe(activeTab, event.direction, CHANNEL_TAB_SWIPE_ORDER);
-      return next ? { action: "switch_channel_tab", tab: next } : null;
-    }
-  }
-  return null;
-}
-
 function loadStoredAdaptiveTouchMode(): AdaptiveTouchMode {
   if (typeof window === "undefined") return "auto";
   try {
@@ -265,9 +211,10 @@ export function applyTouchBridgeEvent(event: TouchBridgeEvent, nowMs = performan
   }
   if (event.kind === "gesture") {
     lastDirectTouchPerfMs = nowMs;
-    const payload: TouchGestureEventPayload = event.gesture === "three_finger_tap"
-      ? { gesture: "three_finger_tap" }
-      : { gesture: event.gesture, direction: event.direction };
+    const payload: TouchGestureEventPayload = {
+      gesture: event.gesture,
+      direction: event.direction,
+    };
     gestureListeners.forEach((listener) => listener(payload));
   }
 }
@@ -433,40 +380,25 @@ export function initTouchBridge(): () => void {
       reportDirectTouchInteraction();
       return;
     }
-    // Keep the macOS 27 delayed-mousedown / pre-mousedown-move probe active even
-    // when the native Tauri bridge is present so any touch synthesized by WKWebView
-    // still flips into touch mode reliably.
-    if (event.pointerType === "mouse" && event.button === 0) {
+    if (event.pointerType === "mouse" && !currentState.nativeAvailable) {
       mouseProbeDownAt = performance.now();
     }
   }
 
-  function onPointerMove(event: PointerEvent) {
-    if (mouseProbeDownAt === null || event.pointerType !== "mouse") return;
-    if ((event.buttons & 1) === 0) {
-      mouseProbeDownAt = null;
-      return;
-    }
-    // Real mouse/trackpad presses always fire `mousedown` synchronously before
-    // `pointermove`; movement arriving first is macOS 27 direct-touch synthesis.
-    mouseProbeDownAt = null;
-    reportDirectTouchInteraction();
-  }
-
   function onMouseDown() {
-    if (mouseProbeDownAt === null) return;
+    if (currentState.nativeAvailable || mouseProbeDownAt === null) return;
     const delayMs = performance.now() - mouseProbeDownAt;
     mouseProbeDownAt = null;
     if (isDelayedDirectTouchMouseDown(delayMs)) {
       reportDirectTouchInteraction();
-    } else if (!isRecentDirectTouch()) {
+    } else {
       reportPointerInteraction();
     }
   }
 
   function onMouseMove(event: MouseEvent) {
-    if (currentState.inputMode !== "touch") return;
-    if (currentState.activeTouchCount > 0 || isRecentDirectTouch()) return;
+    if (currentState.nativeAvailable || currentState.inputMode !== "touch") return;
+    if (isRecentDirectTouch()) return;
     if (!pointerOrigin) {
       pointerOrigin = { x: event.clientX, y: event.clientY };
       return;
@@ -478,7 +410,6 @@ export function initTouchBridge(): () => void {
   }
 
   window.addEventListener("pointerdown", onPointerDown, { capture: true, passive: true });
-  window.addEventListener("pointermove", onPointerMove, { capture: true, passive: true });
   window.addEventListener("mousedown", onMouseDown, { capture: true, passive: true });
   window.addEventListener("mousemove", onMouseMove, { capture: true, passive: true });
 
@@ -487,7 +418,6 @@ export function initTouchBridge(): () => void {
     initialized = false;
     unlistenTauri?.();
     window.removeEventListener("pointerdown", onPointerDown, { capture: true });
-    window.removeEventListener("pointermove", onPointerMove, { capture: true });
     window.removeEventListener("mousedown", onMouseDown, { capture: true });
     window.removeEventListener("mousemove", onMouseMove, { capture: true });
   };

@@ -4,7 +4,6 @@ import {
   NAV_DROPLET_BASE_SCALE_X,
   NAV_DROPLET_BASE_SCALE_Y,
   clampWithRubberBand,
-  dropletFrameForPointerX,
   dropletOffsetForPointerX,
   indexForPointerX,
   liquidStretchForVelocity,
@@ -57,27 +56,4 @@ test("liquidStretchForVelocity returns resting lifted droplet at rest and stretc
   assert.ok(fast.scaleY < NAV_DROPLET_BASE_SCALE_Y && fast.scaleY >= 1.0);
   // Symmetric for left and right swipes.
   assert.deepEqual(liquidStretchForVelocity(-1.2), fast);
-});
-
-test("dropletFrameForPointerX smoothly interpolates width across variable-width workspace tabs", () => {
-  const variableSlots: NavTabSlot[] = [
-    { left: 4, width: 120 },  // center 64
-    { left: 126, width: 84 }, // center 168
-    { left: 212, width: 72 }, // center 248
-    { left: 286, width: 100 }, // center 336
-  ];
-  // Centered on first and last slots matches slot geometry exactly.
-  assert.deepEqual(dropletFrameForPointerX(64, variableSlots), { left: 4, width: 120 });
-  assert.deepEqual(dropletFrameForPointerX(336, variableSlots), { left: 286, width: 100 });
-
-  // Halfway between slot 0 (w=120, c=64) and slot 1 (w=84, c=168) -> width = 102, left = 116 - 51 = 65.
-  assert.deepEqual(dropletFrameForPointerX(116, variableSlots), { left: 65, width: 102 });
-
-  // Overscrolling past left/right bounds damps within 10px rubber-band limit.
-  const overscrollLeft = dropletFrameForPointerX(-100, variableSlots);
-  assert.equal(overscrollLeft.width, 120);
-  assert.ok(overscrollLeft.left < 4 && overscrollLeft.left >= 4 - 10);
-  const overscrollRight = dropletFrameForPointerX(600, variableSlots);
-  assert.equal(overscrollRight.width, 100);
-  assert.ok(overscrollRight.left > 286 && overscrollRight.left <= 286 + 10);
 });
