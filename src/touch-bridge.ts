@@ -433,25 +433,40 @@ export function initTouchBridge(): () => void {
       reportDirectTouchInteraction();
       return;
     }
-    if (event.pointerType === "mouse" && !currentState.nativeAvailable) {
+    // Keep the macOS 27 delayed-mousedown / pre-mousedown-move probe active even
+    // when the native Tauri bridge is present so any touch synthesized by WKWebView
+    // still flips into touch mode reliably.
+    if (event.pointerType === "mouse" && event.button === 0) {
       mouseProbeDownAt = performance.now();
     }
   }
 
+  function onPointerMove(event: PointerEvent) {
+    if (mouseProbeDownAt === null || event.pointerType !== "mouse") return;
+    if ((event.buttons & 1) === 0) {
+      mouseProbeDownAt = null;
+      return;
+    }
+    // Real mouse/trackpad presses always fire `mousedown` synchronously before
+    // `pointermove`; movement arriving first is macOS 27 direct-touch synthesis.
+    mouseProbeDownAt = null;
+    reportDirectTouchInteraction();
+  }
+
   function onMouseDown() {
-    if (currentState.nativeAvailable || mouseProbeDownAt === null) return;
+    if (mouseProbeDownAt === null) return;
     const delayMs = performance.now() - mouseProbeDownAt;
     mouseProbeDownAt = null;
     if (isDelayedDirectTouchMouseDown(delayMs)) {
       reportDirectTouchInteraction();
-    } else {
+    } else if (!isRecentDirectTouch()) {
       reportPointerInteraction();
     }
   }
 
   function onMouseMove(event: MouseEvent) {
-    if (currentState.nativeAvailable || currentState.inputMode !== "touch") return;
-    if (isRecentDirectTouch()) return;
+    if (currentState.inputMode !== "touch") return;
+    if (currentState.activeTouchCount > 0 || isRecentDirectTouch()) return;
     if (!pointerOrigin) {
       pointerOrigin = { x: event.clientX, y: event.clientY };
       return;
@@ -463,6 +478,7 @@ export function initTouchBridge(): () => void {
   }
 
   window.addEventListener("pointerdown", onPointerDown, { capture: true, passive: true });
+  window.addEventListener("pointermove", onPointerMove, { capture: true, passive: true });
   window.addEventListener("mousedown", onMouseDown, { capture: true, passive: true });
   window.addEventListener("mousemove", onMouseMove, { capture: true, passive: true });
 
@@ -471,6 +487,7 @@ export function initTouchBridge(): () => void {
     initialized = false;
     unlistenTauri?.();
     window.removeEventListener("pointerdown", onPointerDown, { capture: true });
+    window.removeEventListener("pointermove", onPointerMove, { capture: true });
     window.removeEventListener("mousedown", onMouseDown, { capture: true });
     window.removeEventListener("mousemove", onMouseMove, { capture: true });
   };

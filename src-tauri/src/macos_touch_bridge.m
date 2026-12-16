@@ -132,12 +132,25 @@ static void lantor_fill_screen_info(NSScreen *screen, LantorScreenInfoC *out) {
     }
 }
 
+@class LantorTouchBridge;
+
+// Passive direct-touch observer attached directly to WKWebView so macOS 27's
+// built-in WKWebView gesture recognizers never starve Lantor of NSTouchTypeDirect
+// touches or multi-finger gestures. Leaves `state` untouched and declines to
+// prevent or be prevented by any recognizer, keeping clicks/scrolls untouched.
+@interface LantorDirectTouchObserver : NSGestureRecognizer <NSGestureRecognizerDelegate> {
+    __weak LantorTouchBridge *_bridge;
+}
+- (instancetype)initWithBridge:(LantorTouchBridge *)bridge;
+@end
+
 @interface LantorTouchBridge : NSObject {
     __weak NSWindow *_window;
     __weak NSView *_webView;
     void *_ctx;
     LantorTouchCallbacksC _callbacks;
     id _eventMonitor;
+    LantorDirectTouchObserver *_touchObserver;
     id _screenObserver;
     id _screenParamsObserver;
     id _closeObserver;
@@ -146,6 +159,8 @@ static void lantor_fill_screen_info(NSScreen *screen, LantorScreenInfoC *out) {
     BOOL _inTouchMode;
     uint32_t _activeDirectTouchCount;
     double _lastDirectTouchMs;
+    uintptr_t _lastDirectEventPtr;
+    NSTimeInterval _lastDirectEventTimestamp;
     BOOL _hasPointerOrigin;
     NSPoint _pointerOrigin;
 
@@ -162,8 +177,74 @@ static void lantor_fill_screen_info(NSScreen *screen, LantorScreenInfoC *out) {
                        webView:(NSView *)webView
                            ctx:(void *)ctx
                      callbacks:(LantorTouchCallbacksC)callbacks;
+- (void)handleDirectTouchEvent:(NSEvent *)event;
 - (void)setStreamMovesEnabled:(BOOL)enabled;
 - (void)teardown;
+@end
+
+@implementation LantorDirectTouchObserver
+
+- (instancetype)initWithBridge:(LantorTouchBridge *)bridge {
+    self = [super initWithTarget:nil action:nil];
+    if (!self) return nil;
+    _bridge = bridge;
+    self.allowedTouchTypes = NSTouchTypeMaskDirect;
+    self.delaysPrimaryMouseButtonEvents = NO;
+    self.delaysSecondaryMouseButtonEvents = NO;
+    self.delaysOtherMouseButtonEvents = NO;
+    self.delegate = self;
+    SEL cancelSel = NSSelectorFromString(@"setCancellableByScrollGesture:");
+    if ([self respondsToSelector:cancelSel]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(self, cancelSel, NO);
+    }
+    return self;
+}
+
+- (BOOL)canPreventGestureRecognizer:(__unused NSGestureRecognizer *)preventedGestureRecognizer {
+    return NO;
+}
+
+- (BOOL)canBePreventedByGestureRecognizer:(__unused NSGestureRecognizer *)preventingGestureRecognizer {
+    return NO;
+}
+
+- (BOOL)shouldRequireFailureOfGestureRecognizer:(__unused NSGestureRecognizer *)otherGestureRecognizer {
+    return NO;
+}
+
+- (BOOL)shouldBeRequiredToFailByGestureRecognizer:(__unused NSGestureRecognizer *)otherGestureRecognizer {
+    return NO;
+}
+
+- (BOOL)gestureRecognizer:(__unused NSGestureRecognizer *)gestureRecognizer
+shouldRecognizeSimultaneouslyWithGestureRecognizer:(__unused NSGestureRecognizer *)otherGestureRecognizer {
+    return YES;
+}
+
+- (void)touchesBeganWithEvent:(NSEvent *)event {
+    [super touchesBeganWithEvent:event];
+    LantorTouchBridge *bridge = _bridge;
+    if (bridge) [bridge handleDirectTouchEvent:event];
+}
+
+- (void)touchesMovedWithEvent:(NSEvent *)event {
+    [super touchesMovedWithEvent:event];
+    LantorTouchBridge *bridge = _bridge;
+    if (bridge) [bridge handleDirectTouchEvent:event];
+}
+
+- (void)touchesEndedWithEvent:(NSEvent *)event {
+    [super touchesEndedWithEvent:event];
+    LantorTouchBridge *bridge = _bridge;
+    if (bridge) [bridge handleDirectTouchEvent:event];
+}
+
+- (void)touchesCancelledWithEvent:(NSEvent *)event {
+    [super touchesCancelledWithEvent:event];
+    LantorTouchBridge *bridge = _bridge;
+    if (bridge) [bridge handleDirectTouchEvent:event];
+}
+
 @end
 
 @implementation LantorTouchBridge
@@ -182,6 +263,8 @@ static void lantor_fill_screen_info(NSScreen *screen, LantorScreenInfoC *out) {
     _inTouchMode = NO;
     _activeDirectTouchCount = 0;
     _lastDirectTouchMs = -1e9;
+    _lastDirectEventPtr = 0;
+    _lastDirectEventTimestamp = -1.0;
     _hasPointerOrigin = NO;
     _multiGestureFingerCount = 0;
     _multiGestureFired = NO;
@@ -252,7 +335,14 @@ static void lantor_fill_screen_info(NSScreen *screen, LantorScreenInfoC *out) {
         [strongSelf teardown];
     }];
 
+    NSView *targetView = _webView ?: window.contentView;
+    if (targetView) {
+        _touchObserver = [[LantorDirectTouchObserver alloc] initWithBridge:self];
+        [targetView addGestureRecognizer:_touchObserver];
+    }
+
     NSEventMask mask = NSEventMaskDirectTouch
+        | NSEventMaskGesture
         | NSEventMaskLeftMouseDown
         | NSEventMaskRightMouseDown
         | NSEventMaskMouseMoved
@@ -271,16 +361,36 @@ static void lantor_fill_screen_info(NSScreen *screen, LantorScreenInfoC *out) {
 - (NSPoint)cssPointForTouch:(NSTouch *)touch inView:(NSView *)view {
     if (!view) return NSZeroPoint;
     NSPoint local = [touch locationInView:view];
+    CGFloat x = local.x;
     CGFloat y = view.isFlipped ? local.y : (view.bounds.size.height - local.y);
-    return NSMakePoint(local.x, y);
+    // Tauri's macOS TitleBarStyle::Visible uses NSWindowStyleMaskFullSizeContentView,
+    // so WKWebView.bounds includes the 32pt titlebar while the CSS viewport starts
+    // below safeAreaInsets.top. Subtracting safeAreaInsets aligns native touch points
+    // 1:1 with DOM clientX / clientY coordinates.
+    if (@available(macOS 11.0, *)) {
+        NSEdgeInsets insets = view.safeAreaInsets;
+        x -= insets.left;
+        y -= insets.top;
+    }
+    return NSMakePoint(x, y);
 }
 
 - (void)handleDirectTouchEvent:(NSEvent *)event {
     NSWindow *window = _window;
     NSView *view = _webView ?: window.contentView;
-    if (!window || !view) return;
+    if (!window || !view || !event) return;
 
-    NSSet<NSTouch *> *rawTouches = [event touchesMatchingPhase:NSTouchPhaseAny inView:view];
+    // Deduplicate when both the NSEvent local monitor and LantorDirectTouchObserver
+    // see the exact same NSEvent instance synchronously during sendEvent:.
+    uintptr_t eventPtr = (uintptr_t)event;
+    NSTimeInterval eventTs = event.timestamp;
+    if (eventPtr == _lastDirectEventPtr && eventTs == _lastDirectEventTimestamp) {
+        return;
+    }
+
+    // Pass `inView:nil` first so multi-finger touches spanning WKWebView subviews
+    // (e.g. WKFlippedView) are all returned together rather than filtered to one view.
+    NSSet<NSTouch *> *rawTouches = [event touchesMatchingPhase:NSTouchPhaseAny inView:nil];
     if (rawTouches.count == 0) {
         rawTouches = [event allTouches];
     }
@@ -317,6 +427,9 @@ static void lantor_fill_screen_info(NSScreen *screen, LantorScreenInfoC *out) {
     }
 
     if (directTouches.count == 0) return;
+
+    _lastDirectEventPtr = eventPtr;
+    _lastDirectEventTimestamp = eventTs;
 
     double nowMs = lantor_now_ms();
     uint32_t displayId = lantor_display_id_for_screen(window.screen);
@@ -476,12 +589,16 @@ static void lantor_fill_screen_info(NSScreen *screen, LantorScreenInfoC *out) {
 
 - (void)handleEvent:(NSEvent *)event {
     NSWindow *window = _window;
-    if (!window || event.window != window) return;
+    if (!window) return;
 
-    if (event.type == NSEventTypeDirectTouch) {
+    if (event.type == NSEventTypeDirectTouch || event.type == NSEventTypeGesture) {
+        if (event.window && event.window != window) return;
+        if (!event.window && !window.isKeyWindow) return;
         [self handleDirectTouchEvent:event];
         return;
     }
+
+    if (event.window != window) return;
 
     // Touch-synthesized mouse/scroll events carry NSEventSubtypeTouch or arrive
     // while fingers are touching or right after a direct touch ended.
@@ -509,6 +626,13 @@ static void lantor_fill_screen_info(NSScreen *screen, LantorScreenInfoC *out) {
 }
 
 - (void)teardown {
+    if (_touchObserver) {
+        NSView *targetView = _webView ?: _window.contentView;
+        if (targetView) {
+            [targetView removeGestureRecognizer:_touchObserver];
+        }
+        _touchObserver = nil;
+    }
     if (_eventMonitor) {
         [NSEvent removeMonitor:_eventMonitor];
         _eventMonitor = nil;

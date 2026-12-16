@@ -16,7 +16,13 @@ import {
   liquidStretchForVelocity,
   type NavTabSlot,
 } from "../mobile-nav-scrub";
-import { isRecentDirectTouch } from "../touch-bridge";
+import {
+  acquireDirectTouchStream,
+  isRecentDirectTouch,
+  reportDirectTouchInteraction,
+  subscribeDirectTouchEvents,
+  type DirectTouchEventPayload,
+} from "../touch-bridge";
 import { isDelayedDirectTouchMouseDown } from "../triage-deck";
 
 type PersistedPillState = {
@@ -32,6 +38,7 @@ type DragState = {
   lastClientX: number;
   lastTime: number;
   downAt: number;
+  sawMouseDown: boolean;
   confirmedTouch: boolean;
   navLeft: number;
   slots: NavTabSlot[];
@@ -43,6 +50,23 @@ type DragState = {
   relaxTimer: number | null;
 };
 
+type NativeDragState = {
+  touchId: string;
+  startClientX: number;
+  lastClientX: number;
+  lastTime: number;
+  navLeft: number;
+  slots: NavTabSlot[];
+  scrubbing: boolean;
+  targetIndex: number;
+  lastLeft: number;
+  lastWidth: number;
+  holdTimer: number | null;
+  relaxTimer: number | null;
+  releaseStream: () => void;
+};
+
+const NATIVE_HIT_SLOP_Y_PX = 8;
 const lastPillByKey = new Map<string, PersistedPillState>();
 
 function prefersReducedMotion(): boolean {
@@ -64,7 +88,8 @@ export type UseLiquidTabScrubOptions = {
 /**
  * Adds an iOS/macOS 27 Liquid Glass sliding active pill + touch-scrub drag
  * indicator to any horizontal tab bar or segmented control, supporting
- * variable-width slots and seamless cross-portal transitions.
+ * variable-width slots, native macOS 27 direct-touch streaming (immune to
+ * WKWebView gesture arbitration), and seamless cross-portal transitions.
  */
 export function useLiquidTabScrub<TContainer extends HTMLElement = HTMLElement>({
   activeIndex,
@@ -78,16 +103,22 @@ export function useLiquidTabScrub<TContainer extends HTMLElement = HTMLElement>(
   const pillRef = useRef<HTMLSpanElement | null>(null);
   const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const dragRef = useRef<DragState | null>(null);
+  const nativeDragRef = useRef<NativeDragState | null>(null);
   const scrubbingRef = useRef(false);
   const suppressClickRef = useRef(false);
   const suppressClickTimerRef = useRef<number | null>(null);
+  const activeIndexRef = useRef(activeIndex);
+  activeIndexRef.current = activeIndex;
+  const countRef = useRef(count);
+  countRef.current = count;
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
   const [scrubIndex, setScrubIndex] = useState<number | null>(null);
 
   function measureSlots(): NavTabSlot[] {
     const slots: NavTabSlot[] = [];
-    for (let i = 0; i < count; i += 1) {
+    const total = countRef.current;
+    for (let i = 0; i < total; i += 1) {
       const button = buttonRefs.current[i];
       if (!button) {
         slots.push({ left: 0, width: 0 });
@@ -146,6 +177,95 @@ export function useLiquidTabScrub<TContainer extends HTMLElement = HTMLElement>(
     pill.style.transform = `translate3d(${target.left}px, 0, 0) scale(1, 1)`;
   }
 
+  function writeDropletTransform(left: number, scaleX: number, scaleY: number, width: number) {
+    const pill = pillRef.current;
+    if (!pill) return;
+    pill.style.width = `${width}px`;
+    pill.style.opacity = "1";
+    pill.style.transform = `translate3d(${left}px, 0, 0) scale(${scaleX}, ${scaleY})`;
+  }
+
+  function armClickSuppression() {
+    suppressClickRef.current = true;
+    if (suppressClickTimerRef.current !== null) window.clearTimeout(suppressClickTimerRef.current);
+    suppressClickTimerRef.current = window.setTimeout(() => {
+      suppressClickRef.current = false;
+      suppressClickTimerRef.current = null;
+    }, 350);
+  }
+
+  function clearTimers(state: { holdTimer: number | null; relaxTimer: number | null }) {
+    if (state.holdTimer !== null) {
+      window.clearTimeout(state.holdTimer);
+      state.holdTimer = null;
+    }
+    if (state.relaxTimer !== null) {
+      window.clearTimeout(state.relaxTimer);
+      state.relaxTimer = null;
+    }
+  }
+
+  function scheduleStretchRelax<T extends { relaxTimer: number | null; scrubbing: boolean; lastLeft: number; lastWidth: number }>(
+    drag: T,
+    isCurrent: () => boolean,
+  ) {
+    if (drag.relaxTimer !== null) window.clearTimeout(drag.relaxTimer);
+    drag.relaxTimer = window.setTimeout(() => {
+      drag.relaxTimer = null;
+      if (!isCurrent() || !drag.scrubbing) return;
+      if (drag.lastWidth > 0) {
+        writeDropletTransform(drag.lastLeft, NAV_DROPLET_BASE_SCALE_X, NAV_DROPLET_BASE_SCALE_Y, drag.lastWidth);
+      }
+    }, 80);
+  }
+
+  function updateScrubFrame<T extends {
+    slots: NavTabSlot[];
+    scrubbing: boolean;
+    targetIndex: number;
+    lastLeft: number;
+    lastWidth: number;
+    relaxTimer: number | null;
+  }>(drag: T, pointerX: number, vx: number, isCurrent: () => boolean) {
+    const frame = dropletFrameForPointerX(pointerX, drag.slots);
+    const { scaleX, scaleY } = liquidStretchForVelocity(vx);
+    drag.lastLeft = frame.left;
+    drag.lastWidth = frame.width;
+    if (frame.width > 0) {
+      writeDropletTransform(frame.left, scaleX, scaleY, frame.width);
+      scheduleStretchRelax(drag, isCurrent);
+    }
+    const nextIndex = indexForPointerX(pointerX, drag.slots);
+    if (nextIndex !== drag.targetIndex) {
+      drag.targetIndex = nextIndex;
+      setScrubIndex(nextIndex);
+      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+        try { navigator.vibrate(6); } catch {}
+      }
+    }
+  }
+
+  function finishScrubVisual(chosen: number, slots: NavTabSlot[], commit: boolean) {
+    scrubbingRef.current = false;
+    armClickSuppression();
+    setScrubIndex(null);
+
+    if (commit && chosen >= 0 && chosen < countRef.current && chosen !== activeIndexRef.current) {
+      const targetSlot = slots[chosen];
+      lastPillByKey.set(persistKey, {
+        index: chosen,
+        left: targetSlot?.left ?? 0,
+        width: targetSlot?.width ?? 0,
+        fromScrub: true,
+      });
+      applyRestingPill(chosen, true, false);
+      onSelectRef.current(chosen);
+      return;
+    }
+
+    applyRestingPill(activeIndexRef.current, true, false);
+  }
+
   useLayoutEffect(() => {
     if (scrubbingRef.current) return;
     const prev = lastPillByKey.get(persistKey);
@@ -178,33 +298,138 @@ export function useLiquidTabScrub<TContainer extends HTMLElement = HTMLElement>(
     return () => observer.disconnect();
   }, [activeIndex, count, layoutKey]);
 
+  // Native macOS 27 direct-touch fast-path: acquires coalesced move streaming ONLY
+  // while a single finger is touching inside this tab bar, driving the Liquid Glass
+  // droplet at 0ms / 120fps even when WKWebView arbitrates or cancels DOM pointermove.
+  useEffect(() => {
+    function endNativeDrag(commit: boolean) {
+      const nativeDrag = nativeDragRef.current;
+      if (!nativeDrag) return;
+      nativeDragRef.current = null;
+      clearTimers(nativeDrag);
+      nativeDrag.releaseStream();
+      if (!nativeDrag.scrubbing) return;
+      finishScrubVisual(nativeDrag.targetIndex, nativeDrag.slots, commit);
+    }
+
+    function enterNativeScrubbing(nativeDrag: NativeDragState, pointerX: number, vx: number) {
+      if (nativeDrag.holdTimer !== null) {
+        window.clearTimeout(nativeDrag.holdTimer);
+        nativeDrag.holdTimer = null;
+      }
+      // Cancel any concurrent synthesized DOM pointer drag.
+      if (dragRef.current) {
+        clearTimers(dragRef.current);
+        dragRef.current = null;
+      }
+      nativeDrag.scrubbing = true;
+      scrubbingRef.current = true;
+      const frame = dropletFrameForPointerX(pointerX, nativeDrag.slots);
+      const { scaleX, scaleY } = liquidStretchForVelocity(vx);
+      nativeDrag.lastLeft = frame.left;
+      nativeDrag.lastWidth = frame.width;
+      nativeDrag.targetIndex = indexForPointerX(pointerX, nativeDrag.slots);
+      setScrubIndex(nativeDrag.targetIndex);
+      if (frame.width > 0) {
+        writeDropletTransform(frame.left, scaleX, scaleY, frame.width);
+        scheduleStretchRelax(nativeDrag, () => nativeDragRef.current === nativeDrag);
+      }
+    }
+
+    const unsubscribe = subscribeDirectTouchEvents((event: DirectTouchEventPayload) => {
+      const container = containerRef.current;
+      if (!container) return;
+
+      const current = nativeDragRef.current;
+      if (!current) {
+        if (event.phase !== "began" || event.activeTouchCount !== 1) return;
+        const first = event.points.find((pt) => pt.phase === "began") ?? event.points[0];
+        if (!first) return;
+        const rect = container.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        if (
+          first.x < rect.left
+          || first.x > rect.right
+          || first.y < rect.top - NATIVE_HIT_SLOP_Y_PX
+          || first.y > rect.bottom + NATIVE_HIT_SLOP_Y_PX
+        ) {
+          return;
+        }
+        // Ignore hits when this bar is covered by an inert background layer.
+        if (container.closest("[inert]")) return;
+        const slots = measureSlots();
+        if (slots.length === 0 || slots[0].width <= 0) return;
+        const pointerX = first.x - rect.left;
+        const initialIndex = indexForPointerX(pointerX, slots);
+        const releaseStream = acquireDirectTouchStream();
+        const nativeDrag: NativeDragState = {
+          touchId: first.id,
+          startClientX: first.x,
+          lastClientX: first.x,
+          lastTime: event.timestampMs,
+          navLeft: rect.left,
+          slots,
+          scrubbing: false,
+          targetIndex: initialIndex,
+          lastLeft: slots[Math.max(0, initialIndex)]?.left ?? 0,
+          lastWidth: slots[Math.max(0, initialIndex)]?.width ?? slots[0].width,
+          holdTimer: null,
+          relaxTimer: null,
+          releaseStream,
+        };
+        nativeDrag.holdTimer = window.setTimeout(() => {
+          nativeDrag.holdTimer = null;
+          if (nativeDragRef.current !== nativeDrag || nativeDrag.scrubbing) return;
+          enterNativeScrubbing(nativeDrag, nativeDrag.lastClientX - nativeDrag.navLeft, 0);
+        }, NAV_SCRUB_HOLD_MS);
+        nativeDragRef.current = nativeDrag;
+        return;
+      }
+
+      // Multi-finger gesture started: yield cleanly so 2/3-finger global gestures win.
+      if (event.activeTouchCount > 1 || event.phase === "cancelled") {
+        endNativeDrag(false);
+        return;
+      }
+
+      const matching = event.points.filter((pt) => pt.id === current.touchId);
+      const latest = matching[matching.length - 1];
+      if (latest) {
+        const dt = Math.max(1, event.timestampMs - current.lastTime);
+        const vx = (latest.x - current.lastClientX) / dt;
+        current.lastClientX = latest.x;
+        current.lastTime = event.timestampMs;
+        const pointerX = latest.x - current.navLeft;
+        if (!current.scrubbing) {
+          if (Math.abs(latest.x - current.startClientX) >= NAV_SCRUB_DRAG_PX) {
+            enterNativeScrubbing(current, pointerX, vx);
+          }
+        } else {
+          updateScrubFrame(current, pointerX, vx, () => nativeDragRef.current === current);
+        }
+      }
+
+      const finished = event.phase === "ended"
+        || event.activeTouchCount === 0
+        || matching.some((pt) => pt.phase === "ended" || pt.phase === "cancelled");
+      if (finished) {
+        endNativeDrag(!matching.some((pt) => pt.phase === "cancelled"));
+      }
+    });
+
+    return () => {
+      unsubscribe();
+      endNativeDrag(false);
+    };
+  }, [persistKey]);
+
   useEffect(() => {
     return () => {
       const drag = dragRef.current;
-      if (drag?.holdTimer !== null && drag?.holdTimer !== undefined) window.clearTimeout(drag.holdTimer);
-      if (drag?.relaxTimer !== null && drag?.relaxTimer !== undefined) window.clearTimeout(drag.relaxTimer);
+      if (drag) clearTimers(drag);
       if (suppressClickTimerRef.current !== null) window.clearTimeout(suppressClickTimerRef.current);
     };
   }, []);
-
-  function writeDropletTransform(left: number, scaleX: number, scaleY: number, width: number) {
-    const pill = pillRef.current;
-    if (!pill) return;
-    pill.style.width = `${width}px`;
-    pill.style.opacity = "1";
-    pill.style.transform = `translate3d(${left}px, 0, 0) scale(${scaleX}, ${scaleY})`;
-  }
-
-  function scheduleStretchRelax(drag: DragState) {
-    if (drag.relaxTimer !== null) window.clearTimeout(drag.relaxTimer);
-    drag.relaxTimer = window.setTimeout(() => {
-      drag.relaxTimer = null;
-      if (dragRef.current !== drag || !drag.scrubbing) return;
-      if (drag.lastWidth > 0) {
-        writeDropletTransform(drag.lastLeft, NAV_DROPLET_BASE_SCALE_X, NAV_DROPLET_BASE_SCALE_Y, drag.lastWidth);
-      }
-    }, 80);
-  }
 
   function armHoldTimer(drag: DragState) {
     if (drag.holdTimer !== null || drag.scrubbing) return;
@@ -238,18 +463,7 @@ export function useLiquidTabScrub<TContainer extends HTMLElement = HTMLElement>(
     setScrubIndex(drag.targetIndex);
     if (frame.width > 0) {
       writeDropletTransform(frame.left, scaleX, scaleY, frame.width);
-      scheduleStretchRelax(drag);
-    }
-  }
-
-  function clearDragTimers(drag: DragState) {
-    if (drag.holdTimer !== null) {
-      window.clearTimeout(drag.holdTimer);
-      drag.holdTimer = null;
-    }
-    if (drag.relaxTimer !== null) {
-      window.clearTimeout(drag.relaxTimer);
-      drag.relaxTimer = null;
+      scheduleStretchRelax(drag, () => dragRef.current === drag);
     }
   }
 
@@ -264,6 +478,7 @@ export function useLiquidTabScrub<TContainer extends HTMLElement = HTMLElement>(
   }
 
   function handlePointerDown(event: ReactPointerEvent<TContainer>) {
+    if (nativeDragRef.current) return;
     if (event.pointerType === "mouse" && event.button !== 0) return;
     suppressClickRef.current = false;
     if (suppressClickTimerRef.current !== null) {
@@ -283,7 +498,7 @@ export function useLiquidTabScrub<TContainer extends HTMLElement = HTMLElement>(
     const rect = container.getBoundingClientRect();
     const pointerX = event.clientX - rect.left;
     const initialIndex = indexForPointerX(pointerX, slots);
-    if (dragRef.current) clearDragTimers(dragRef.current);
+    if (dragRef.current) clearTimers(dragRef.current);
 
     const drag: DragState = {
       pointerId: event.pointerId,
@@ -291,6 +506,7 @@ export function useLiquidTabScrub<TContainer extends HTMLElement = HTMLElement>(
       lastClientX: event.clientX,
       lastTime: event.timeStamp,
       downAt: performance.now(),
+      sawMouseDown: false,
       confirmedTouch: isDirect,
       navLeft: rect.left,
       slots,
@@ -309,23 +525,32 @@ export function useLiquidTabScrub<TContainer extends HTMLElement = HTMLElement>(
 
   function handleMouseDown() {
     const drag = dragRef.current;
-    if (!drag || drag.confirmedTouch) return;
+    if (!drag) return;
+    drag.sawMouseDown = true;
+    if (drag.confirmedTouch) return;
     const delayMs = performance.now() - drag.downAt;
     if (isDelayedDirectTouchMouseDown(delayMs) || isRecentDirectTouch()) {
       drag.confirmedTouch = true;
+      reportDirectTouchInteraction();
       armHoldTimer(drag);
     } else {
-      clearDragTimers(drag);
+      clearTimers(drag);
       dragRef.current = null;
     }
   }
 
   function handlePointerMove(event: ReactPointerEvent<TContainer>) {
+    if (nativeDragRef.current) return;
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
-    if (!drag.confirmedTouch && isRecentDirectTouch()) {
-      drag.confirmedTouch = true;
-      armHoldTimer(drag);
+    if (!drag.confirmedTouch) {
+      if (isRecentDirectTouch() || (!drag.sawMouseDown && (event.buttons & 1) !== 0)) {
+        drag.confirmedTouch = true;
+        reportDirectTouchInteraction();
+        armHoldTimer(drag);
+      } else {
+        return;
+      }
     }
     const pointerX = event.clientX - drag.navLeft;
     const dt = Math.max(1, event.timeStamp - drag.lastTime);
@@ -334,65 +559,23 @@ export function useLiquidTabScrub<TContainer extends HTMLElement = HTMLElement>(
     drag.lastTime = event.timeStamp;
 
     if (!drag.scrubbing) {
-      if (!drag.confirmedTouch) return;
       if (Math.abs(event.clientX - drag.startClientX) < NAV_SCRUB_DRAG_PX) return;
       enterScrubbing(drag, pointerX, vx);
       return;
     }
 
-    const frame = dropletFrameForPointerX(pointerX, drag.slots);
-    const { scaleX, scaleY } = liquidStretchForVelocity(vx);
-    drag.lastLeft = frame.left;
-    drag.lastWidth = frame.width;
-    if (frame.width > 0) {
-      writeDropletTransform(frame.left, scaleX, scaleY, frame.width);
-      scheduleStretchRelax(drag);
-    }
-
-    const nextIndex = indexForPointerX(pointerX, drag.slots);
-    if (nextIndex !== drag.targetIndex) {
-      drag.targetIndex = nextIndex;
-      setScrubIndex(nextIndex);
-      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
-        try { navigator.vibrate(6); } catch {}
-      }
-    }
+    updateScrubFrame(drag, pointerX, vx, () => dragRef.current === drag);
   }
 
   function finishDrag(event: ReactPointerEvent<TContainer>, commit: boolean) {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
-    clearDragTimers(drag);
+    clearTimers(drag);
     dragRef.current = null;
     releaseCapture(event.pointerId);
 
     if (!drag.scrubbing) return;
-
-    scrubbingRef.current = false;
-    suppressClickRef.current = true;
-    if (suppressClickTimerRef.current !== null) window.clearTimeout(suppressClickTimerRef.current);
-    suppressClickTimerRef.current = window.setTimeout(() => {
-      suppressClickRef.current = false;
-      suppressClickTimerRef.current = null;
-    }, 350);
-
-    const chosen = drag.targetIndex;
-    setScrubIndex(null);
-
-    if (commit && chosen >= 0 && chosen < count && chosen !== activeIndex) {
-      const targetSlot = drag.slots[chosen];
-      lastPillByKey.set(persistKey, {
-        index: chosen,
-        left: targetSlot?.left ?? 0,
-        width: targetSlot?.width ?? 0,
-        fromScrub: true,
-      });
-      applyRestingPill(chosen, true, false);
-      onSelectRef.current(chosen);
-      return;
-    }
-
-    applyRestingPill(activeIndex, true, false);
+    finishScrubVisual(drag.targetIndex, drag.slots, commit);
   }
 
   function handleClickCapture(event: ReactMouseEvent<TContainer>) {
