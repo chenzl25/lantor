@@ -40,8 +40,13 @@ finger detection in the desktop app and fall back cleanly in browsers.
 - **Native multi-finger gestures**:
   - 2-finger horizontal swipe on screen (respecting
     `NSEvent.isTouchSwipeNavigationEnabled`) switches channel tabs
-    (`Chat ↔ Tasks ↔ GitHub ↔ Wiki`).
-  - 3-finger vertical swipe down/up opens/closes **Needs you**.
+    (`Chat ↔ Tasks ↔ GitHub ↔ Wiki`), or—when a full-viewport desktop workspace
+    view is active—switches across `Needs you ↔ Activity ↔ Saved ↔ GitHub`.
+  - 3-finger vertical swipe down opens **Needs you** from the channel; 3-finger
+    swipe up dismisses any active full-viewport workspace view back to the
+    channel.
+  - 3-finger direct tap launches **Pinpoint UI** hands-free without reaching for
+    `⌘⇧P`.
 
 ## Frontend contract (`src/touch-bridge.ts`)
 
@@ -53,8 +58,14 @@ finger detection in the desktop app and fall back cleanly in browsers.
   in the macOS desktop app.
 - Desktop adaptive rules (`@media (min-width: 761px)` +
   `:root[data-input-mode="touch"]`) reveal hover-only controls (`.github-inbox-done`
-  side-by-side with timestamps and tapped message actions) and expand
-  high-frequency targets without altering pointer-mode density.
+  side-by-side with timestamps, floating `.code-block-copy`, tapped channel &
+  thread message actions, and a touch-only topbar/workspace **Pinpoint UI**
+  trigger) and expand high-frequency targets (including `.github-lantor-btn`,
+  `.workspace-switcher-tab`, and `.thread-resize-handle`) without altering
+  pointer-mode density.
+- Desktop segmented bars (`WorkspaceSwitcher` and channel `.tabs`) use
+  `useLiquidTabScrub` for a GPU-accelerated Liquid Glass sliding active pill and
+  direct-touch press-and-drag scrubbing across variable-width tabs.
 - `NeedsYouModal` consults `isRecentDirectTouch()` for 0 ms swipe promotion on
   macOS 27 Tauri while keeping the delayed-`mousedown` probe for web browsers.
 - `useTouchPullToRefresh` adds touch-only elastic pull-to-refresh inside inner

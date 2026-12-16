@@ -47,10 +47,29 @@ export type DirectTouchEventPayload = {
   timestampMs: number;
 };
 
-export type TouchGestureEventPayload = {
-  gesture: "two_finger_swipe" | "three_finger_swipe";
-  direction: "left" | "right" | "up" | "down";
-};
+export type TouchSwipeDirection = "left" | "right" | "up" | "down";
+
+export type TouchGestureEventPayload =
+  | {
+      gesture: "two_finger_swipe" | "three_finger_swipe";
+      direction: TouchSwipeDirection;
+    }
+  | {
+      gesture: "three_finger_tap";
+    };
+
+export type TouchWorkspaceView = "needs" | "activity" | "saved" | "github";
+export type TouchChannelTab = "chat" | "tasks" | "github" | "wiki";
+
+export const WORKSPACE_SWIPE_ORDER: readonly TouchWorkspaceView[] = ["needs", "activity", "saved", "github"];
+export const CHANNEL_TAB_SWIPE_ORDER: readonly TouchChannelTab[] = ["chat", "tasks", "github", "wiki"];
+
+export type TouchGestureAction =
+  | { action: "open_pinpoint" }
+  | { action: "open_workspace"; view: TouchWorkspaceView }
+  | { action: "close_workspace"; view: TouchWorkspaceView }
+  | { action: "switch_workspace"; view: TouchWorkspaceView }
+  | { action: "switch_channel_tab"; tab: TouchChannelTab };
 
 export type TouchBridgeEvent =
   | { kind: "state"; state: TouchBridgeState }
@@ -135,6 +154,41 @@ export function nextChannelTabForSwipe<T extends string>(
   return tabs[nextIndex];
 }
 
+export function resolveTouchGestureAction(params: {
+  event: TouchGestureEventPayload;
+  activeWorkspaceView: TouchWorkspaceView | null;
+  hasSecondaryBlocker: boolean;
+  pinpointOpen: boolean;
+  activeTab: TouchChannelTab;
+  isChannel: boolean;
+}): TouchGestureAction | null {
+  const { event, activeWorkspaceView, hasSecondaryBlocker, pinpointOpen, activeTab, isChannel } = params;
+  if (event.gesture === "three_finger_tap") {
+    return pinpointOpen ? null : { action: "open_pinpoint" };
+  }
+  if (hasSecondaryBlocker) return null;
+  if (event.gesture === "three_finger_swipe") {
+    if (event.direction === "down" && !activeWorkspaceView) {
+      return { action: "open_workspace", view: "needs" };
+    }
+    if (event.direction === "up" && activeWorkspaceView) {
+      return { action: "close_workspace", view: activeWorkspaceView };
+    }
+    return null;
+  }
+  if (event.gesture === "two_finger_swipe" && (event.direction === "left" || event.direction === "right")) {
+    if (activeWorkspaceView) {
+      const next = nextChannelTabForSwipe(activeWorkspaceView, event.direction, WORKSPACE_SWIPE_ORDER);
+      return next ? { action: "switch_workspace", view: next } : null;
+    }
+    if (isChannel) {
+      const next = nextChannelTabForSwipe(activeTab, event.direction, CHANNEL_TAB_SWIPE_ORDER);
+      return next ? { action: "switch_channel_tab", tab: next } : null;
+    }
+  }
+  return null;
+}
+
 function loadStoredAdaptiveTouchMode(): AdaptiveTouchMode {
   if (typeof window === "undefined") return "auto";
   try {
@@ -211,10 +265,9 @@ export function applyTouchBridgeEvent(event: TouchBridgeEvent, nowMs = performan
   }
   if (event.kind === "gesture") {
     lastDirectTouchPerfMs = nowMs;
-    const payload: TouchGestureEventPayload = {
-      gesture: event.gesture,
-      direction: event.direction,
-    };
+    const payload: TouchGestureEventPayload = event.gesture === "three_finger_tap"
+      ? { gesture: "three_finger_tap" }
+      : { gesture: event.gesture, direction: event.direction };
     gestureListeners.forEach((listener) => listener(payload));
   }
 }

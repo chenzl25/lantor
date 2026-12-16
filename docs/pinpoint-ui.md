@@ -5,8 +5,9 @@ Pinpoint UI lets the owner circle, arrow, box, or pin any part of the live Lanto
 ## Entry Points
 
 1. **Global shortcut (Desktop)**: press `⌘⇧P` (`Ctrl+Shift+P`) from any channel, thread, or open modal (e.g. GitHub Inbox, Needs You, Settings).
-2. **Mobile owner menu**: tap your avatar menu and choose **Pinpoint UI**.
-3. **Image Lightbox (`Annotate & reply`)**: open any image attachment in `ImageLightbox` and click the **Annotate** pen button to mark up the image at full natural resolution and reply with the annotated PNG.
+2. **Mac touchscreen hands-free triggers (Desktop touch mode)**: 3-finger direct tap anywhere on the built-in touchscreen (via `macos_touch_bridge.m`), or tap the touch-only pen icon button in the channel topbar / workspace switcher bar.
+3. **Mobile owner menu**: tap your avatar menu and choose **Pinpoint UI**.
+4. **Image Lightbox (`Annotate & reply`)**: open any image attachment in `ImageLightbox` and click the **Annotate** pen button to mark up the image at full natural resolution and reply with the annotated PNG.
 
 ## Architecture
 
