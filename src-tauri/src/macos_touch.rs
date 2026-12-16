@@ -86,8 +86,29 @@ pub(crate) enum TouchBridgeEvent {
     },
     Gesture {
         gesture: &'static str,
-        direction: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        direction: Option<&'static str>,
     },
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn decode_multi_touch_gesture(
+    kind: u8,
+    direction: u8,
+) -> Option<(&'static str, Option<&'static str>)> {
+    let dir = match direction {
+        1 => Some("left"),
+        2 => Some("right"),
+        3 => Some("up"),
+        4 => Some("down"),
+        _ => None,
+    };
+    match kind {
+        1 => Some(("two_finger_swipe", Some(dir?))),
+        2 => Some(("three_finger_swipe", Some(dir?))),
+        3 => Some(("three_finger_tap", None)),
+        _ => None,
+    }
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -370,8 +391,8 @@ mod macos_ffi {
     use tauri::{Emitter, WebviewWindow};
 
     use super::{
-        DirectTouchPoint, ScreenObservation, TouchBridgeEvent, TouchBridgeReducer,
-        TOUCH_BRIDGE_EVENT,
+        decode_multi_touch_gesture, DirectTouchPoint, ScreenObservation, TouchBridgeEvent,
+        TouchBridgeReducer, TOUCH_BRIDGE_EVENT,
     };
 
     #[repr(C)]
@@ -470,24 +491,6 @@ mod macos_ffi {
             3 => "stationary",
             4 => "ended",
             _ => "cancelled",
-        }
-    }
-
-    fn gesture_label(code: u8) -> Option<&'static str> {
-        match code {
-            1 => Some("two_finger_swipe"),
-            2 => Some("three_finger_swipe"),
-            _ => None,
-        }
-    }
-
-    fn direction_label(code: u8) -> Option<&'static str> {
-        match code {
-            1 => Some("left"),
-            2 => Some("right"),
-            3 => Some("up"),
-            4 => Some("down"),
-            _ => None,
         }
     }
 
@@ -619,8 +622,7 @@ mod macos_ffi {
             return;
         }
         let context = &*(ctx as *const CallbackContext);
-        let (Some(gesture), Some(direction)) = (gesture_label(kind), direction_label(direction))
-        else {
+        let Some((gesture, direction)) = decode_multi_touch_gesture(kind, direction) else {
             return;
         };
         let _ = context.window.emit(
@@ -632,7 +634,10 @@ mod macos_ffi {
 
 #[cfg(test)]
 mod tests {
-    use super::{ScreenObservation, TouchBridgeReducer, TouchInputMode};
+    use super::{
+        decode_multi_touch_gesture, ScreenObservation, TouchBridgeEvent, TouchBridgeReducer,
+        TouchInputMode,
+    };
 
     fn builtin_touch_screen() -> ScreenObservation {
         ScreenObservation {
@@ -704,5 +709,50 @@ mod tests {
         assert!(!reducer.set_stream_moves_enabled(true));
         assert!(reducer.set_stream_moves_enabled(false));
         assert!(!reducer.state().stream_moves_enabled);
+    }
+
+    #[test]
+    fn decodes_and_serializes_swipe_and_three_finger_tap_gestures() {
+        assert_eq!(
+            decode_multi_touch_gesture(1, 1),
+            Some(("two_finger_swipe", Some("left")))
+        );
+        assert_eq!(
+            decode_multi_touch_gesture(2, 4),
+            Some(("three_finger_swipe", Some("down")))
+        );
+        assert_eq!(
+            decode_multi_touch_gesture(3, 0),
+            Some(("three_finger_tap", None))
+        );
+        assert_eq!(decode_multi_touch_gesture(1, 0), None);
+        assert_eq!(decode_multi_touch_gesture(99, 1), None);
+
+        let tap_json = serde_json::to_value(TouchBridgeEvent::Gesture {
+            gesture: "three_finger_tap",
+            direction: None,
+        })
+        .expect("serialize three_finger_tap");
+        assert_eq!(
+            tap_json,
+            serde_json::json!({
+                "kind": "gesture",
+                "gesture": "three_finger_tap"
+            })
+        );
+
+        let swipe_json = serde_json::to_value(TouchBridgeEvent::Gesture {
+            gesture: "two_finger_swipe",
+            direction: Some("right"),
+        })
+        .expect("serialize two_finger_swipe");
+        assert_eq!(
+            swipe_json,
+            serde_json::json!({
+                "kind": "gesture",
+                "gesture": "two_finger_swipe",
+                "direction": "right"
+            })
+        );
     }
 }

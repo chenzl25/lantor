@@ -15,7 +15,7 @@ const minutesAgo = minutes => new Date(Date.now() - minutes * 60_000).toISOStrin
 const root = {
   id: id(1), seq: 1, channel_id: channelId, thread_root_id: null, sender_agent_id: null,
   sender_name: "Dylan", sender_role: "owner",
-  body: "Check code:\n```ts path=src/demo.ts#L10-L12\nconst a = 1;\nconst b = 2;\nconst c = a + b;\n```",
+  body: "Check code:\n```ts\nconst a = 1;\nconst b = 2;\nconst c = a + b;\n```",
   is_task: false, thread_followed: false, delivery_state: "complete", stream_key: "",
   task_number: null, task_status: null, attachments: [], artifacts: [],
   created_at: createdAt, updated_at: createdAt,
@@ -133,20 +133,62 @@ async function runDesktopAdaptive(engine, name) {
     await page.goto(origin);
     await page.locator(".message-card").first().waitFor();
 
-    // 1. Desktop starts in compact pointer mode; hover-only actions stay hidden.
+    // 1. Desktop starts in compact pointer mode; hover-only actions and touch Pinpoint stay hidden.
     assert.equal(await page.evaluate(() => document.documentElement.dataset.inputMode), "pointer", `${name}: default pointer mode`);
     const hoverActionsOpacityPointer = await page.locator(".message-card .message-hover-actions").first().evaluate(el => Number(getComputedStyle(el).opacity));
     assert.equal(hoverActionsOpacityPointer, 0, `${name}: message hover actions hidden in pointer mode`);
+    const floatingCopyOpacityPointer = await page.locator(".code-block-copy.floating").first().evaluate(el => Number(getComputedStyle(el).opacity));
+    assert.equal(floatingCopyOpacityPointer, 0, `${name}: floating code copy hidden in pointer mode`);
+    assert.equal(await page.locator(".topbar-touch-pinpoint").isVisible(), false, `${name}: touch Pinpoint button hidden in pointer mode`);
 
-    // 2. Direct touch flips to touch mode and expands touch target sizing.
+    // 2. Direct touch flips to touch mode, reveals floating code copy + touch Pinpoint, and enables channel message tap-focus.
     await page.evaluate(() => {
       window.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch", pointerId: 11, clientX: 400, clientY: 300 }));
     });
     assert.equal(await page.evaluate(() => document.documentElement.dataset.inputMode), "touch", `${name}: touch switches inputMode`);
     await page.waitForFunction(() => {
       const btn = document.querySelector(".message-card .message-hover-actions button");
-      return btn && parseFloat(getComputedStyle(btn).width) >= 36;
+      const copy = document.querySelector(".code-block-copy.floating");
+      return Boolean(
+        btn
+        && parseFloat(getComputedStyle(btn).width) >= 36
+        && copy
+        && Number(getComputedStyle(copy).opacity) > 0.8,
+      );
     });
+    assert.equal(await page.locator(".topbar-touch-pinpoint").isVisible(), true, `${name}: touch Pinpoint button visible in desktop touch mode`);
+
+    // Tapping a channel message in desktop touch mode reveals its top-right hover actions cleanly.
+    const firstCard = page.locator(".message-card").first();
+    await firstCard.evaluate(el => {
+      el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    });
+    await page.waitForFunction(() => {
+      const card = document.querySelector(".message-card.tap-focused");
+      const actions = card?.querySelector(".message-hover-actions");
+      return Boolean(card && actions && Number(getComputedStyle(actions).opacity) === 1);
+    });
+    // Tapping the same card toggles tap-focus back off.
+    await firstCard.evaluate(el => {
+      el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    });
+    await page.waitForFunction(() => !document.querySelector(".message-card.tap-focused"));
+
+    // 2b. Channel tabs support Liquid Glass direct-touch scrubbing (Chat -> Tasks -> Chat).
+    const tabsBar = page.locator(".tabs");
+    const chatTabBox = await tabsBar.getByRole("button", { name: "Chat" }).boundingBox();
+    const tasksTabBox = await tabsBar.getByRole("button", { name: "Tasks" }).boundingBox();
+    await tabsBar.evaluate((el, pts) => {
+      el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch", pointerId: 15, clientX: pts.fromX, clientY: pts.y }));
+      el.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "touch", pointerId: 15, clientX: pts.toX, clientY: pts.y }));
+    }, { fromX: chatTabBox.x + chatTabBox.width / 2, toX: tasksTabBox.x + tasksTabBox.width / 2, y: chatTabBox.y + chatTabBox.height / 2 });
+    await page.locator('.tabs[data-scrubbing="true"]').waitFor();
+    await tabsBar.evaluate((el, pts) => {
+      el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "touch", pointerId: 15, clientX: pts.toX, clientY: pts.y }));
+    }, { toX: tasksTabBox.x + tasksTabBox.width / 2, y: chatTabBox.y + chatTabBox.height / 2 });
+    await page.locator(".tabs button.active", { hasText: "Tasks" }).waitFor();
+    await tabsBar.getByRole("button", { name: "Chat" }).click();
+    await page.locator(".tabs button.active", { hasText: "Chat" }).waitFor();
 
     // 3. GitHub inbox reveals Done beside timestamp without overlapping, and supports touch pull-to-refresh.
     await page.locator(".quick-actions").getByRole("button", { name: /GitHub/ }).click();
@@ -176,6 +218,32 @@ async function runDesktopAdaptive(engine, name) {
     assert.ok(doneLayout.opacity > 0.5, `${name}: Done visible in touch mode`);
     assert.ok(doneLayout.width >= 36, `${name}: Done hit target expanded`);
     assert.equal(doneLayout.overlap, false, `${name}: timestamp and Done do not overlap in touch mode`);
+
+    // Verify #361/#368 adaptive touch targets + WorkspaceSwitcher touch-scrubbing.
+    const lantorBtnHeight = await row101.locator(".github-lantor-btn").first().evaluate(el => el.getBoundingClientRect().height);
+    assert.ok(lantorBtnHeight >= 36, `${name}: GitHub Lantor action button expanded to >=36px in touch mode (got ${lantorBtnHeight})`);
+    const switcherTabHeight = await panel.locator(".workspace-switcher-tab").first().evaluate(el => el.getBoundingClientRect().height);
+    assert.ok(switcherTabHeight >= 36, `${name}: WorkspaceSwitcher tab expanded to >=36px in touch mode (got ${switcherTabHeight})`);
+    assert.equal(await panel.locator(".workspace-switcher-pinpoint").isVisible(), true, `${name}: WorkspaceSwitcher Pinpoint trigger visible in touch mode`);
+
+    const switcher = panel.locator(".workspace-switcher");
+    const ghSwitcherBox = await switcher.getByRole("button", { name: /GitHub/ }).boundingBox();
+    const needsSwitcherBox = await switcher.getByRole("button", { name: /Needs you/ }).boundingBox();
+    await switcher.evaluate((el, pts) => {
+      el.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch", pointerId: 25, clientX: pts.fromX, clientY: pts.y }));
+      el.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "touch", pointerId: 25, clientX: pts.toX, clientY: pts.y }));
+    }, { fromX: ghSwitcherBox.x + ghSwitcherBox.width / 2, toX: needsSwitcherBox.x + needsSwitcherBox.width / 2, y: ghSwitcherBox.y + ghSwitcherBox.height / 2 });
+    await panel.locator('.workspace-switcher[data-scrubbing="true"]').waitFor();
+    await switcher.evaluate((el, pts) => {
+      el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "touch", pointerId: 25, clientX: pts.toX, clientY: pts.y }));
+    }, { toX: needsSwitcherBox.x + needsSwitcherBox.width / 2, y: ghSwitcherBox.y + ghSwitcherBox.height / 2 });
+    const needsPanel = page.getByRole("dialog", { name: "Needs you" });
+    await needsPanel.waitFor();
+    await needsPanel.locator(".workspace-switcher").getByRole("button", { name: /GitHub/ }).click();
+    await panel.waitFor();
+    await page.evaluate(() => {
+      window.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch", pointerId: 26, clientX: 500, clientY: 300 }));
+    });
 
     // Touch pull-to-refresh triggers refresh_github_inbox.
     const refreshesBefore = refreshCount;
@@ -328,16 +396,43 @@ async function runNativeBridgeSimulation(engine, name) {
     }));
     await page.locator(".tabs button.active", { hasText: "Tasks" }).waitFor();
 
-    // Native 3-finger swipe down opens Needs you; swipe up closes it.
+    // Native 3-finger swipe down opens Needs you; 2-finger swipe cycles full-viewport workspace views; 3-finger swipe up closes any workspace view.
     await page.evaluate(() => window.__emitNativeTouchEvent({
       kind: "gesture", gesture: "three_finger_swipe", direction: "down",
     }));
     const needsYou = page.getByRole("dialog", { name: "Needs you" });
     await needsYou.waitFor();
     await page.evaluate(() => window.__emitNativeTouchEvent({
+      kind: "gesture", gesture: "two_finger_swipe", direction: "left",
+    }));
+    await page.getByRole("dialog", { name: "Activity" }).waitFor();
+    await page.evaluate(() => window.__emitNativeTouchEvent({
+      kind: "gesture", gesture: "two_finger_swipe", direction: "left",
+    }));
+    await page.getByRole("dialog", { name: "Saved messages" }).waitFor();
+    await page.evaluate(() => window.__emitNativeTouchEvent({
+      kind: "gesture", gesture: "two_finger_swipe", direction: "left",
+    }));
+    const ghDialog = page.getByRole("dialog", { name: "GitHub notifications" });
+    await ghDialog.waitFor();
+    await page.evaluate(() => window.__emitNativeTouchEvent({
+      kind: "gesture", gesture: "two_finger_swipe", direction: "right",
+    }));
+    const savedDialog = page.getByRole("dialog", { name: "Saved messages" });
+    await savedDialog.waitFor();
+    await page.evaluate(() => window.__emitNativeTouchEvent({
       kind: "gesture", gesture: "three_finger_swipe", direction: "up",
     }));
-    await needsYou.waitFor({ state: "detached" });
+    await savedDialog.waitFor({ state: "detached" });
+
+    // Native 3-finger tap opens Pinpoint UI hands-free.
+    await page.evaluate(() => window.__emitNativeTouchEvent({
+      kind: "gesture", gesture: "three_finger_tap",
+    }));
+    const pinpointDialog = page.getByRole("dialog", { name: "Pinpoint UI" });
+    await pinpointDialog.waitFor();
+    await page.keyboard.press("Escape");
+    await pinpointDialog.waitFor({ state: "detached" });
 
     // Dual-screen move onto DELL P3225QE resets touchScreen + inputMode and reflects in Settings.
     await page.evaluate(() => window.__emitNativeTouchEvent({

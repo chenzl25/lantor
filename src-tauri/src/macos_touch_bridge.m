@@ -54,9 +54,11 @@ enum {
 enum {
     LANTOR_GESTURE_TWO_FINGER_SWIPE = 1,
     LANTOR_GESTURE_THREE_FINGER_SWIPE = 2,
+    LANTOR_GESTURE_THREE_FINGER_TAP = 3,
 };
 
 enum {
+    LANTOR_DIR_NONE = 0,
     LANTOR_DIR_LEFT = 1,
     LANTOR_DIR_RIGHT = 2,
     LANTOR_DIR_UP = 3,
@@ -71,7 +73,12 @@ static const double kPointerMoveResetThresholdPt = 8.0;
 static const double kTwoFingerSwipeThresholdPt = 78.0;
 static const double kThreeFingerSwipeThresholdPt = 72.0;
 static const double kGestureAxisRatio = 1.45;
+static const double kThreeFingerTapOnsetWindowMs = 220.0;
+static const double kThreeFingerTapMaxDurationMs = 420.0;
+static const double kThreeFingerTapMaxDriftPt = 26.0;
+static const double kThreeFingerTapMaxSpreadDeltaPt = 22.0;
 #define LANTOR_MAX_TOUCH_POINTS_PER_CALLBACK 64
+#define LANTOR_MAX_TRACKED_ACTIVE_TOUCHES 8
 
 static double lantor_now_ms(void) {
     return NSProcessInfo.processInfo.systemUptime * 1000.0;
@@ -145,6 +152,11 @@ static void lantor_fill_screen_info(NSScreen *screen, LantorScreenInfoC *out) {
     uint32_t _multiGestureFingerCount;
     BOOL _multiGestureFired;
     NSPoint _multiGestureOrigin;
+    double _touchSequenceStartMs;
+    BOOL _threeTapArmed;
+    double _threeTapStartMs;
+    NSPoint _threeTapOrigin;
+    double _threeTapOriginSpread;
 }
 - (instancetype)initWithWindow:(NSWindow *)window
                        webView:(NSView *)webView
@@ -173,6 +185,11 @@ static void lantor_fill_screen_info(NSScreen *screen, LantorScreenInfoC *out) {
     _hasPointerOrigin = NO;
     _multiGestureFingerCount = 0;
     _multiGestureFired = NO;
+    _touchSequenceStartMs = -1.0;
+    _threeTapArmed = NO;
+    _threeTapStartMs = -1.0;
+    _threeTapOrigin = NSZeroPoint;
+    _threeTapOriginSpread = 0.0;
 
     [self emitCurrentScreenInfo];
     [self installObserversAndMonitor];
@@ -269,6 +286,8 @@ static void lantor_fill_screen_info(NSScreen *screen, LantorScreenInfoC *out) {
     }
 
     NSMutableArray<NSTouch *> *directTouches = [NSMutableArray arrayWithCapacity:rawTouches.count];
+    NSPoint activePoints[LANTOR_MAX_TRACKED_ACTIVE_TOUCHES];
+    uint32_t activePointCount = 0;
     uint32_t activeCount = 0;
     BOOL hasBegan = NO;
     BOOL hasMoved = NO;
@@ -284,6 +303,10 @@ static void lantor_fill_screen_info(NSScreen *screen, LantorScreenInfoC *out) {
         if (p & NSTouchPhaseTouching) {
             activeCount += 1;
             NSPoint pt = [self cssPointForTouch:touch inView:view];
+            if (activePointCount < LANTOR_MAX_TRACKED_ACTIVE_TOUCHES) {
+                activePoints[activePointCount] = pt;
+                activePointCount += 1;
+            }
             sumX += pt.x;
             sumY += pt.y;
         }
@@ -297,13 +320,44 @@ static void lantor_fill_screen_info(NSScreen *screen, LantorScreenInfoC *out) {
 
     double nowMs = lantor_now_ms();
     uint32_t displayId = lantor_display_id_for_screen(window.screen);
+    if (_activeDirectTouchCount == 0 && activeCount > 0) {
+        _touchSequenceStartMs = nowMs;
+    }
     _activeDirectTouchCount = activeCount;
     _lastDirectTouchMs = nowMs;
     [self setTouchMode:YES displayId:displayId];
 
     // Multi-finger gesture recognition directly from NSTouchTypeDirect touches.
+    if (hasCancelled || activeCount > 3) {
+        _threeTapArmed = NO;
+    }
     if (activeCount == 2 || activeCount == 3) {
         NSPoint centroid = NSMakePoint(sumX / (double)activeCount, sumY / (double)activeCount);
+        if (activeCount == 3 && activePointCount == 3) {
+            double spread = 0.0;
+            for (uint32_t i = 0; i < 3; i += 1) {
+                spread += hypot(activePoints[i].x - centroid.x, activePoints[i].y - centroid.y);
+            }
+            spread /= 3.0;
+            if (_threeTapStartMs < 0.0) {
+                if (!_multiGestureFired
+                    && !hasCancelled
+                    && _touchSequenceStartMs >= 0.0
+                    && (nowMs - _touchSequenceStartMs) <= kThreeFingerTapOnsetWindowMs) {
+                    _threeTapArmed = YES;
+                    _threeTapStartMs = nowMs;
+                    _threeTapOrigin = centroid;
+                    _threeTapOriginSpread = spread;
+                }
+            } else if (_threeTapArmed) {
+                double drift = hypot(centroid.x - _threeTapOrigin.x, centroid.y - _threeTapOrigin.y);
+                if (drift > kThreeFingerTapMaxDriftPt
+                    || fabs(spread - _threeTapOriginSpread) > kThreeFingerTapMaxSpreadDeltaPt
+                    || _multiGestureFired) {
+                    _threeTapArmed = NO;
+                }
+            }
+        }
         if (_multiGestureFingerCount != activeCount) {
             _multiGestureFingerCount = activeCount;
             _multiGestureOrigin = centroid;
@@ -318,6 +372,7 @@ static void lantor_fill_screen_info(NSScreen *screen, LantorScreenInfoC *out) {
                 && absDx >= kTwoFingerSwipeThresholdPt
                 && absDx > absDy * kGestureAxisRatio) {
                 _multiGestureFired = YES;
+                _threeTapArmed = NO;
                 if (_callbacks.on_multi_touch_gesture) {
                     _callbacks.on_multi_touch_gesture(
                         _ctx,
@@ -329,6 +384,7 @@ static void lantor_fill_screen_info(NSScreen *screen, LantorScreenInfoC *out) {
                        && absDy >= kThreeFingerSwipeThresholdPt
                        && absDy > absDx * kGestureAxisRatio) {
                 _multiGestureFired = YES;
+                _threeTapArmed = NO;
                 if (_callbacks.on_multi_touch_gesture) {
                     _callbacks.on_multi_touch_gesture(
                         _ctx,
@@ -339,8 +395,24 @@ static void lantor_fill_screen_info(NSScreen *screen, LantorScreenInfoC *out) {
             }
         }
     } else if (activeCount == 0) {
+        if (_threeTapArmed
+            && !hasCancelled
+            && !_multiGestureFired
+            && _threeTapStartMs >= 0.0
+            && (nowMs - _threeTapStartMs) <= kThreeFingerTapMaxDurationMs) {
+            if (_callbacks.on_multi_touch_gesture) {
+                _callbacks.on_multi_touch_gesture(
+                    _ctx,
+                    LANTOR_GESTURE_THREE_FINGER_TAP,
+                    LANTOR_DIR_NONE
+                );
+            }
+        }
         _multiGestureFingerCount = 0;
         _multiGestureFired = NO;
+        _touchSequenceStartMs = -1.0;
+        _threeTapArmed = NO;
+        _threeTapStartMs = -1.0;
     }
 
     BOOL streamMoves = atomic_load(&_streamMovesEnabled) != 0;

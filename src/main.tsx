@@ -126,8 +126,9 @@ import { clearWebSignInMarker, isWebSessionExpired, isWebSigningOut, signOutWebA
 import { followVisualViewport } from "./visual-viewport";
 import {
   initTouchBridge,
-  nextChannelTabForSwipe,
+  resolveTouchGestureAction,
   subscribeTouchGestures,
+  type TouchWorkspaceView,
 } from "./touch-bridge";
 import { ThreadPagePrefetches } from "./thread-page-prefetch";
 import {
@@ -3319,28 +3320,60 @@ function App() {
     },
   };
 
+  const activeWorkspaceView: TouchWorkspaceView | null =
+    activeAppModal === "needs"
+    || activeAppModal === "activity"
+    || activeAppModal === "saved"
+    || activeAppModal === "github"
+      ? activeAppModal
+      : null;
+
+  const hasNonWorkspaceOverlay = showChannelAgentsModal ||
+    showChannelSettingsModal ||
+    showCreateAgentModal ||
+    showCreateChannelModal ||
+    Boolean(artifactViewer) ||
+    showOwnerProfileModal ||
+    showSettingsModal ||
+    Boolean(pinpointSession) ||
+    showSearchModal;
+
   useEffect(() => {
     return subscribeTouchGestures((event) => {
-      if (event.gesture === "three_finger_swipe") {
-        if (event.direction === "down" && !showNeedsYouModal && !hasOpenBackSwipeBlocker) {
-          openNeedsYouModal();
-        } else if (event.direction === "up" && showNeedsYouModal) {
-          closeAppModal("needs", () => dismissAppModal("needs"));
-        }
-        return;
-      }
-      if (
-        event.gesture === "two_finger_swipe"
-        && (event.direction === "left" || event.direction === "right")
-        && !hasOpenBackSwipeBlocker
-        && channel?.kind === "channel"
-      ) {
-        const tabs: readonly ActiveTab[] = ["chat", "tasks", "github", "wiki"];
-        const next = nextChannelTabForSwipe(activeTab, event.direction, tabs);
-        if (next) switchTab(next);
+      const dialogLayers = typeof document !== "undefined"
+        ? document.querySelectorAll("[data-dialog-layer]").length
+        : 0;
+      const expectedBaseLayers = activeWorkspaceView ? 1 : 0;
+      const hasSecondaryBlocker = hasNonWorkspaceOverlay || dialogLayers > expectedBaseLayers;
+      const resolved = resolveTouchGestureAction({
+        event,
+        activeWorkspaceView,
+        hasSecondaryBlocker,
+        pinpointOpen: Boolean(pinpointSession),
+        activeTab,
+        isChannel: channel?.kind === "channel",
+      });
+      if (!resolved) return;
+      switch (resolved.action) {
+        case "open_pinpoint":
+          void openPinpointLiveRef.current();
+          break;
+        case "open_workspace":
+        case "switch_workspace":
+          if (resolved.view === "needs") openNeedsYouModal();
+          else if (resolved.view === "activity") openActivityFeedModal();
+          else if (resolved.view === "saved") openSavedModal();
+          else openGithubInboxModal();
+          break;
+        case "close_workspace":
+          closeAppModal(resolved.view, () => dismissAppModal(resolved.view));
+          break;
+        case "switch_channel_tab":
+          switchTab(resolved.tab);
+          break;
       }
     });
-  }, [activeTab, channel?.kind, hasOpenBackSwipeBlocker, showNeedsYouModal, switchTab]);
+  }, [activeTab, activeWorkspaceView, channel?.kind, hasNonWorkspaceOverlay, pinpointSession, switchTab]);
 
   // The swiped pages follow the finger through their own inline transforms,
   // written once per frame without rendering React. On release they finish or
@@ -6149,6 +6182,7 @@ function App() {
       counts={workspaceCounts}
       onSelect={openWorkspaceView}
       onOpenSearch={openSearchModal}
+      onOpenPinpoint={() => { void openPinpointLive(); }}
     />
   );
 

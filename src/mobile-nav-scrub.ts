@@ -52,6 +52,56 @@ export function dropletOffsetForPointerX(pointerX: number, slots: ReadonlyArray<
   return clampWithRubberBand(rawX, first.left, last.left);
 }
 
+/**
+ * Computes the droplet's horizontal offset and smoothly interpolated width for
+ * variable-width segmented bars (such as desktop WorkspaceSwitcher or channel tabs).
+ */
+export function dropletFrameForPointerX(
+  pointerX: number,
+  slots: ReadonlyArray<NavTabSlot>,
+): { left: number; width: number } {
+  if (slots.length === 0) return { left: 0, width: 0 };
+  if (slots.length === 1) {
+    const only = slots[0];
+    return {
+      left: clampWithRubberBand(pointerX - only.width / 2, only.left, only.left),
+      width: only.width,
+    };
+  }
+  const first = slots[0];
+  const last = slots[slots.length - 1];
+  const firstCenter = first.left + first.width / 2;
+  const lastCenter = last.left + last.width / 2;
+
+  let width = first.width;
+  if (pointerX <= firstCenter) {
+    width = first.width;
+  } else if (pointerX >= lastCenter) {
+    width = last.width;
+  } else {
+    for (let i = 0; i < slots.length - 1; i += 1) {
+      const curr = slots[i];
+      const next = slots[i + 1];
+      const currCenter = curr.left + curr.width / 2;
+      const nextCenter = next.left + next.width / 2;
+      if (pointerX >= currCenter && pointerX <= nextCenter) {
+        const span = Math.max(1, nextCenter - currCenter);
+        const t = (pointerX - currCenter) / span;
+        width = curr.width + (next.width - curr.width) * t;
+        break;
+      }
+    }
+  }
+
+  const minLeft = first.left;
+  const maxLeft = Math.max(minLeft, last.left + last.width - width);
+  const rawLeft = pointerX - width / 2;
+  return {
+    left: clampWithRubberBand(rawLeft, minLeft, maxLeft),
+    width: Number(width.toFixed(2)),
+  };
+}
+
 /** Volume-preserving liquid stretch along the drag axis proportional to horizontal pointer speed (px/ms). */
 export function liquidStretchForVelocity(vxPxPerMs: number): { scaleX: number; scaleY: number } {
   const speed = Math.min(1.6, Math.abs(Number.isFinite(vxPxPerMs) ? vxPxPerMs : 0));
