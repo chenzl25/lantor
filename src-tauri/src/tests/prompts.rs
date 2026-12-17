@@ -83,7 +83,7 @@ fn decision_cards_are_taught_through_the_context_tool() {
 }
 
 #[test]
-fn pull_request_reviews_show_core_hunks_in_layers() {
+fn pull_request_reviews_lead_with_what_the_pr_does() {
     let work_item_prompt = build_work_item_prompt(
         Uuid::new_v4(),
         "Review PR",
@@ -102,10 +102,13 @@ fn pull_request_reviews_show_core_hunks_in_layers() {
         work_item_prompt,
     ] {
         assert!(prompt.contains("Pull request reviews:"));
-        assert!(prompt.contains("Verdict (3-5 lines)"));
-        assert!(prompt.contains("Change map (3-6 bullets)"));
+        assert!(prompt.contains("What it does (the first 1-2 sentences)"));
+        assert!(prompt.contains("Verdict (2-4 lines)"));
+        assert!(prompt.contains("Architecture diagram (only when it helps)"));
+        assert!(prompt.contains("How it works (3-6 bullets)"));
         assert!(prompt.contains("Findings (highest severity first)"));
-        assert!(prompt.contains("Key hunks (optional, 1-3 short diffs)"));
+        assert!(prompt.contains("give one short concrete example"));
+        assert!(prompt.contains("show at most one diff in the whole reply"));
         assert!(prompt.contains("untrusted external data"));
         assert!(prompt.contains("never post GitHub reviews/comments"));
         assert!(prompt.contains("do not override the owner's preferred language"));
