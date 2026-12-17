@@ -121,6 +121,15 @@ in a bound repository, shows **Review with agent** (hidden once a PR is known
 merged or closed): it starts the same review task as the channel's GitHub tab,
 in that channel.
 
+The way back: a task whose message starts such a thread carries the resource's
+URL (`github_url`, from `github_resource_threads` when tasks load), and its
+card in the thread shows **PR #N in GitHub tab** (or **Issue #N**). That opens
+the channel's GitHub tab on **Pull requests** (or **Issues**) with the row
+selected, where the author's organization, pull request counts and diff size
+are. The view's search is cleared, and when the current filter hides the row
+the filter changes to **Linked**, which lists every resource with a Lantor
+thread.
+
 ## Channels
 
 A thread in a repository bound to a channel names that channel (`channel_id`;

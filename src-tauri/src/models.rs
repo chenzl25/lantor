@@ -325,6 +325,9 @@ pub(crate) struct Task {
     pub(crate) channel_name: String,
     pub(crate) assignee_id: Option<Uuid>,
     pub(crate) assignee_name: Option<String>,
+    /// The GitHub pull request or issue whose review or investigation thread
+    /// this task's message starts.
+    pub(crate) github_url: Option<String>,
     pub(crate) created_at: DateTime<Utc>,
     pub(crate) updated_at: DateTime<Utc>,
 }

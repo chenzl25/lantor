@@ -8,6 +8,7 @@ import {
   derivedReferenceAlias,
   githubReferenceLabel,
   lookedUpGithubReference,
+  githubResourceFromUrl,
   parseGithubIssueUrl,
   requestGithubReferenceLookup,
   resolveGithubRepository,
@@ -67,6 +68,14 @@ test("reference index resolves bare, aliased, derived and full references", () =
   assert.deepEqual(link, { nameWithOwner: "risingwavelabs/iceberg-rust", number: 244 });
   assert.equal(githubReferenceLabel(index, link!), "iceberg-rust#244");
   assert.equal(parseGithubIssueUrl("https://github.com/o/r/blob/main/x.rs"), null);
+});
+
+test("a task's GitHub link names a pull request or an issue", () => {
+  assert.deepEqual(githubResourceFromUrl("https://github.com/acme/stream/pull/42"), { kind: "pull", number: 42 });
+  assert.deepEqual(githubResourceFromUrl("https://github.com/acme/stream/issues/7#issuecomment-1"), { kind: "issue", number: 7 });
+  assert.deepEqual(githubResourceFromUrl("https://github.com/pull/12/issues/3"), { kind: "issue", number: 3 });
+  assert.equal(githubResourceFromUrl("https://github.com/acme/stream"), null);
+  assert.equal(githubResourceFromUrl(null), null);
 });
 
 test("messages link references and show cached state", () => {

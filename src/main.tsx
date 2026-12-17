@@ -37,6 +37,7 @@ import {
   subscribeBackendEvents,
 } from "./apiClient";
 import { githubInboxUnreadCount } from "./github-inbox";
+import type { GithubResourceTarget } from "./github-references";
 import type { ApiArgsTuple, ApiCommand, ApiResult } from "./api-contract";
 import {
   applyUiStatePatch,
@@ -944,9 +945,11 @@ function App() {
   const showSavedModal = activeAppModal === "saved";
   const showNeedsYouModal = activeAppModal === "needs";
   const showGithubInboxModal = activeAppModal === "github";
-  /** A GitHub inbox thread to show in its channel's GitHub tab. */
+  /** A GitHub inbox thread, or a pull request or issue, to show in its channel's GitHub tab. */
   const [githubPanelFocus, setGithubPanelFocus] = useState<
-    { channelId: string; threadId: string; nonce: number } | null
+    | { channelId: string; nonce: number; threadId: string }
+    | { channelId: string; nonce: number; resource: GithubResourceTarget }
+    | null
   >(null);
   const githubPanelFocusNonceRef = useRef(0);
   /** Closes `modal` if it is the open panel. */
@@ -4694,6 +4697,14 @@ function App() {
     });
   }
 
+  /** Shows a pull request or issue, opened from its Lantor thread, in its channel's GitHub tab. */
+  function openGithubResourceInChannel(channelId: string, resource: GithubResourceTarget) {
+    selectChannel(channelId);
+    dispatchNavigation({ type: "switchTab", tab: "github" });
+    githubPanelFocusNonceRef.current += 1;
+    setGithubPanelFocus({ channelId, resource, nonce: githubPanelFocusNonceRef.current });
+  }
+
   async function createGithubInboxReviewTask(
     channelId: string,
     pullNumber: number,
@@ -6423,8 +6434,13 @@ function App() {
         createGithubIssueTask={createGithubIssueTask}
         githubInbox={{
           inbox: data.github_inbox,
-          focusThread: githubPanelFocus && githubPanelFocus.channelId === channel?.id
+          focusThread: githubPanelFocus && "threadId" in githubPanelFocus
+            && githubPanelFocus.channelId === channel?.id
             ? { threadId: githubPanelFocus.threadId, nonce: githubPanelFocus.nonce }
+            : null,
+          focusResource: githubPanelFocus && "resource" in githubPanelFocus
+            && githubPanelFocus.channelId === channel?.id
+            ? { ...githubPanelFocus.resource, nonce: githubPanelFocus.nonce }
             : null,
           onFocusThreadShown: () => setGithubPanelFocus(null),
           onRefreshInbox: refreshGithubInbox,
@@ -6533,6 +6549,7 @@ function App() {
           saveTaskTitle={saveTaskTitle}
           claimTask={claimTask}
           updateTaskStatus={updateTaskStatus}
+          onOpenGithubResource={openGithubResourceInChannel}
           setReplyDraft={setReplyDraft}
           addReplyAttachments={(files) => appendDraftAttachments(files, "reply")}
           removeReplyAttachment={(id) => updateReplyComposerDraft(activeThreadId, (current) => ({

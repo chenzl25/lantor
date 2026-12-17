@@ -7590,6 +7590,25 @@ body.resizing-column * {
   text-transform: uppercase;
 }
 
+.task-card-github {
+  display: inline-flex;
+  justify-self: start;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--task-thread-border);
+  border-radius: 8px;
+  background: var(--bg-control-flat);
+  color: var(--ink-control);
+  font-size: var(--type-size-meta);
+  font-weight: var(--type-weight-semibold);
+}
+
+.task-card-github:hover {
+  background: var(--bg-control-hover);
+}
+
 .task-review-actions {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
