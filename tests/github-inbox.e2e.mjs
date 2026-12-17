@@ -184,6 +184,24 @@ const detailFixtures = () => ({
     last_activity_kind: "commented", last_activity_at: minutesAgo(20), last_activity_author: "alice",
     updated_at: minutesAgo(6),
   },
+  "example-organization/a-repository-with-a-very-long-name-docs#107": {
+    name_with_owner: "example-organization/a-repository-with-a-very-long-name-docs", number: 107,
+    kind: "pull", state: "open", is_draft: false,
+    author_login: "alice", author_avatar_url: avatarDataUrl("A"), author_association: "CONTRIBUTOR",
+    author_org: "Acme Corp", author_org_source: "company", author_orgs: ["acme-hq"],
+    author_pr_count: 192, author_merged_pr_count: 180,
+    additions: 15420, deletions: 12880, changed_files: 120, head_sha: "sha107",
+    diff_breakdown: {
+      files: 100, test_files: 12, test_additions: 4120, test_deletions: 1680,
+      generated_files: 2, generated_additions: 0, generated_deletions: 0,
+    },
+    review_decision: "CHANGES_REQUESTED",
+    approvers: [], changes_requested_by: [{ login: "bob", avatar_url: avatarDataUrl("B") }],
+    reactions: [], comments_count: 12, reviews_count: 2,
+    last_comment_at: minutesAgo(10), last_comment_author: "bob",
+    last_activity_kind: "commented", last_activity_at: minutesAgo(10), last_activity_author: "bob",
+    updated_at: minutesAgo(1),
+  },
 });
 
 const inboxResponse = () => structuredClone(state.github_inbox);
@@ -869,6 +887,36 @@ async function runLongNames(engine, name) {
       });
     });
     assert.ok(wideCols.every(col => col.visible && col.maxDelta <= 1), `${name}: wide 7-col alignment ${JSON.stringify(wideCols)}`);
+    // Large diff stats (`+15.4k -12.9k` + `code ≈ +11.3k -11.2k`) must not clip in wide, standard, or medium table layouts.
+    const row107 = panel.locator('.github-inbox-row[data-thread-id="107"]');
+    await row107.locator(".github-inbox-diff-code", { hasText: "code ≈" }).waitFor();
+    const checkDiffNoClip = async (label) => {
+      const stats = await row107.evaluate(row => {
+        const cell = row.querySelector(".github-inbox-cell-diff").getBoundingClientRect();
+        return [".github-inbox-diff-counts", ".github-inbox-diff-code"].map(sel => {
+          const el = row.querySelector(sel);
+          const del = el.querySelector(".github-inbox-diff-del");
+          const delBox = del.getBoundingClientRect();
+          return {
+            sel,
+            text: el.textContent,
+            scrollWidth: el.scrollWidth,
+            clientWidth: el.clientWidth,
+            cellWidth: Math.round(cell.width),
+            delFits: delBox.right <= cell.right + 0.5,
+          };
+        });
+      });
+      assert.ok(
+        stats.every(s => s.scrollWidth <= s.clientWidth && s.delFits),
+        `${name} (${label}): diff clipped ${JSON.stringify(stats)}`,
+      );
+    };
+    await checkDiffNoClip("wide 1680px");
+    await page.setViewportSize({ width: 1280, height: 820 });
+    await checkDiffNoClip("standard 1280px");
+    await page.setViewportSize({ width: 980, height: 820 });
+    await checkDiffNoClip("medium 980px");
     console.log(`ok - ${name}: long names`);
   } finally {
     await browser.close();

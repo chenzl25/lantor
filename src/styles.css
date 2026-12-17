@@ -16700,8 +16700,9 @@ body.resizing-column * {
 
 /* One bordered structured table with hairline dividers and responsive container columns. */
 .github-inbox-list {
+  --github-inbox-diff-col: 132px;
   --github-inbox-updated-col: 94px;
-  --github-inbox-cols: 26px minmax(0, 1fr) 86px 144px 162px 136px 190px var(--github-inbox-updated-col);
+  --github-inbox-cols: 26px minmax(0, 1fr) var(--github-inbox-diff-col) 144px 162px 132px 176px var(--github-inbox-updated-col);
   container-type: inline-size;
   container-name: github-inbox-table;
   overflow: clip;
@@ -17556,7 +17557,7 @@ body.resizing-column * {
 @container github-inbox-table (max-width: 1199px) {
   .github-inbox-table-head {
     grid-template-areas: "type main diff author review lantor updated";
-    grid-template-columns: 24px minmax(0, 1fr) 86px 144px 162px 190px var(--github-inbox-updated-col);
+    grid-template-columns: 24px minmax(0, 1fr) var(--github-inbox-diff-col) 144px 162px 176px var(--github-inbox-updated-col);
     column-gap: 10px;
     padding-left: 10px;
     padding-right: 12px;
@@ -17570,7 +17571,7 @@ body.resizing-column * {
     grid-template-areas:
       "type main diff author review lantor updated"
       ". activity activity activity activity lantor updated";
-    grid-template-columns: 24px minmax(0, 1fr) 86px 144px 162px 190px var(--github-inbox-updated-col);
+    grid-template-columns: 24px minmax(0, 1fr) var(--github-inbox-diff-col) 144px 162px 176px var(--github-inbox-updated-col);
     column-gap: 10px;
     row-gap: 4px;
     padding-left: 10px;
@@ -17689,8 +17690,9 @@ body.resizing-column * {
 
   .github-inbox-diff.github-inbox-diff-stacked {
     flex-direction: row;
+    flex-wrap: wrap;
     align-items: baseline;
-    gap: 6px;
+    gap: 2px 6px;
     width: auto;
   }
 
