@@ -469,6 +469,11 @@ what is new for the turn.
   the standing prompt. They are used often (in November, decision cards in
   about one run in six), and a guide fetched on demand would be added to a
   session's context each time instead of once.
+- A pull request review opens with what the PR does in a sentence or two,
+  then the merge call, an optional text architecture diagram, how the change
+  works and the verified findings. It shows at most one verbatim diff and
+  uses a short before/after example where that explains a behavior faster
+  than prose.
 - Stdout-command runtimes keep no session, so every prompt includes the standing sections.
 
 ## Context Tools
