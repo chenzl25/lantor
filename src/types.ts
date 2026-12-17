@@ -307,6 +307,8 @@ export type Task = {
   channel_name: string;
   assignee_id: string | null;
   assignee_name: string | null;
+  /** The GitHub pull request or issue whose review or investigation thread this task starts. */
+  github_url?: string | null;
   created_at: string;
   updated_at: string;
 };

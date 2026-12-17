@@ -3033,6 +3033,15 @@ mod tests {
             .await
             .map_err(|err| err.to_string())?;
             assert_eq!(link_count, 1);
+            let tasks = crate::task_store::load_tasks(&pool).await?;
+            let task = tasks
+                .iter()
+                .find(|task| task.message_id == first.thread_root_id)
+                .ok_or("review task is listed")?;
+            assert_eq!(
+                task.github_url.as_deref(),
+                Some("https://github.com/acme/stream/pull/42")
+            );
             Ok(())
         }
         .await;

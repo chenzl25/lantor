@@ -97,6 +97,9 @@ type GithubPanelProps = {
   inbox: GithubInbox | undefined;
   /** A notification thread to show, from the GitHub inbox; `nonce` repeats a request. */
   focusThread: { threadId: string; nonce: number } | null;
+  /** A pull request or issue to select, from its Lantor thread; `nonce` repeats a request. */
+  focusResource?: { kind: "pull" | "issue"; number: number; nonce: number } | null;
+  /** Called once a requested thread or resource is shown. */
   onFocusThreadShown: () => void;
   onCreateReviewTask: (
     pullNumber: number,
@@ -116,6 +119,7 @@ export type GithubPanelInboxProps = Pick<
   GithubPanelProps,
   | "inbox"
   | "focusThread"
+  | "focusResource"
   | "onFocusThreadShown"
   | "onRefreshInbox"
   | "onMarkInboxRead"
@@ -206,6 +210,7 @@ export function GithubPanel({
   agents,
   inbox,
   focusThread,
+  focusResource = null,
   onFocusThreadShown,
   onCreateReviewTask,
   onCreateIssueTask,
@@ -434,6 +439,25 @@ export function GithubPanel({
     // Shown once: coming back to the tab later starts where the owner left it.
     onFocusThreadShown();
   }, [focusThreadId, focusNonce]);
+
+  // A pull request or issue opened from its Lantor thread: its row in the
+  // Pull requests or Issues view, selected once the queue lists it.
+  const pendingFocusResourceRef = useRef<{ kind: "pull" | "issue"; number: number } | null>(null);
+  const focusResourceKind = focusResource?.kind ?? null;
+  const focusResourceNumber = focusResource?.number ?? null;
+  const focusResourceNonce = focusResource?.nonce ?? 0;
+  useEffect(() => {
+    if (!focusResourceKind || focusResourceNumber === null) return;
+    if (focusResourceKind === "pull") {
+      setActiveResource("pulls");
+      setPullRequestSearch("");
+    } else {
+      setActiveResource("issues");
+      setIssueSearch("");
+    }
+    pendingFocusResourceRef.current = { kind: focusResourceKind, number: focusResourceNumber };
+    onFocusThreadShown();
+  }, [focusResourceKind, focusResourceNumber, focusResourceNonce]);
 
   useEffect(() => {
     if (!highlightedThreadId) return;
@@ -826,6 +850,25 @@ export function GithubPanel({
   useEffect(() => {
     setSelectedRowKey((current) => (current && activeRowKeys.includes(current) ? current : null));
   }, [activeRowKeys]);
+
+  useEffect(() => {
+    const target = pendingFocusResourceRef.current;
+    if (!target || activeResource !== (target.kind === "pull" ? "pulls" : "issues")) return;
+    const key = `${target.kind}:${target.number}`;
+    if (activeRowKeys.includes(key)) {
+      pendingFocusResourceRef.current = null;
+      setSelectedRowKey(key);
+      return;
+    }
+    // Outside the current filter: every resource with a Lantor thread is linked.
+    if (target.kind === "pull" && pullRequestFilter !== "linked"
+      && overview?.review_requests.some((pullRequest) => pullRequest.number === target.number)) {
+      setPullRequestFilter("linked");
+    } else if (target.kind === "issue" && issueFilter !== "linked"
+      && overview?.issues.some((issue) => issue.number === target.number)) {
+      setIssueFilter("linked");
+    }
+  }, [activeResource, activeRowKeys, issueFilter, overview, pullRequestFilter]);
 
   useEffect(() => {
     if (!selectedRowKey) return;

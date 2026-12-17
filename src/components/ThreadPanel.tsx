@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowLeft, ArrowRight, CheckCircle2, Columns2, Crosshair, FileImage, Hash, Maximize2, MessageSquare, MoreHorizontal, Paperclip, RotateCcw, Search, Send, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, CheckCircle2, Columns2, Crosshair, FileImage, Github, Hash, Maximize2, MessageSquare, MoreHorizontal, Paperclip, RotateCcw, Search, Send, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type TextareaHTMLAttributes, type WheelEvent as ReactWheelEvent } from "react";
 import { composerDraftKey, rememberComposerDraft } from "../composer-drafts";
 import { useEventCallback } from "../hooks/useEventCallback";
@@ -24,6 +24,7 @@ import { openGeneratedFileSheet } from "../attachment-sheet";
 import { pruneTimedLruInPlace, touchTimedLruInPlace } from "../timed-lru";
 import { renderThreadPanelSvg } from "../thread-svg-export";
 import { Agent, AgentActivity, AgentRun, AgentWorkItem, AntigravitySlashCommand, Artifact, Channel, DraftAttachment, Message, OwnerProfile, TASK_STATUSES, Task, type ThreadFindHit } from "../types";
+import { githubResourceFromUrl, type GithubResourceTarget } from "../github-references";
 import { formatClockTime, formatTime, isSameCalendarDay, visibleAgentDescription, visibleChannelDescription } from "../ui-utils";
 import { ActivityProgressDock, activeProgressByAgent, indexProgress } from "./ActivityProgressDock";
 import { AgentAvatar } from "./AgentAvatar";
@@ -122,6 +123,8 @@ type ThreadPanelProps = {
   saveTaskTitle: (task: Task) => void;
   claimTask: (task: Task, agentId: string) => void;
   updateTaskStatus: (task: Task, status: string) => void;
+  /** Shows the task's pull request or issue in its channel's GitHub tab. */
+  onOpenGithubResource?: (channelId: string, resource: GithubResourceTarget) => void;
   setReplyDraft: (value: string) => void;
   addReplyAttachments: (files: FileList | File[]) => void;
   removeReplyAttachment: (id: string) => void;
@@ -226,6 +229,7 @@ export function ThreadPanel({
   saveTaskTitle,
   claimTask,
   updateTaskStatus,
+  onOpenGithubResource,
   setReplyDraft,
   addReplyAttachments,
   removeReplyAttachment,
@@ -931,6 +935,10 @@ export function ThreadPanel({
         .slice(0, 12)
     : [];
   const latestFinishedTaskWorkItem = taskWorkItems.find((item) => ["done", "failed", "cancelled", "silent"].includes(item.status));
+  const activeTaskGithubResource = useMemo(
+    () => githubResourceFromUrl(activeTask?.github_url),
+    [activeTask?.github_url],
+  );
   const showTaskReviewActions = Boolean(activeTask && activeTask.status === "in_review" && latestFinishedTaskWorkItem?.status === "done");
 
   const surfaceBackLabel = isDm ? "Back to direct message" : "Back to channel";
@@ -1154,6 +1162,17 @@ export function ThreadPanel({
                 <span>Task #{activeTask.number}</span>
                 <strong>{taskStatusLabel(activeTask.status)}</strong>
               </div>
+              {activeTaskGithubResource && onOpenGithubResource && (
+                <button
+                  type="button"
+                  className="task-card-github"
+                  title={`Open ${activeTaskGithubResource.kind === "pull" ? "pull request" : "issue"} #${activeTaskGithubResource.number} in the GitHub tab: author, merged pull requests and code lines`}
+                  onClick={() => onOpenGithubResource(activeTask.channel_id, activeTaskGithubResource)}
+                >
+                  <Github size={14} aria-hidden="true" />
+                  <span>{activeTaskGithubResource.kind === "pull" ? "PR" : "Issue"} #{activeTaskGithubResource.number} in GitHub tab</span>
+                </button>
+              )}
               <input
                 value={taskTitleDrafts[activeTask.id] ?? activeTask.title}
                 onChange={(event) => setTaskTitleDraft(activeTask, event.target.value)}

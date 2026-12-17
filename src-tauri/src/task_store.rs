@@ -133,6 +133,13 @@ pub(crate) async fn load_tasks(pool: &SqlitePool) -> CommandResult<Vec<Task>> {
             c.name as channel_name,
             t.assignee_agent_id as assignee_id,
             a.display_name as assignee_name,
+            (
+                select r.resource_url
+                from github_resource_threads r
+                where r.thread_root_id = t.message_id
+                order by r.created_at
+                limit 1
+            ) as github_url,
             t.created_at,
             t.updated_at
         from tasks t
@@ -158,6 +165,7 @@ pub(crate) async fn load_tasks(pool: &SqlitePool) -> CommandResult<Vec<Task>> {
             channel_name: row.get("channel_name"),
             assignee_id: row.get("assignee_id"),
             assignee_name: row.get("assignee_name"),
+            github_url: row.get("github_url"),
             created_at: row.get("created_at"),
             updated_at: row.get("updated_at"),
         })

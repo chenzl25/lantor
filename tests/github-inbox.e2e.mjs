@@ -66,7 +66,8 @@ const overview = () => ({ account: { login: "octo", host: "github.com" },
   binding: { channel_id: channelId, repository_id: "R_1", name_with_owner: "org/repo", url: "https://github.com/org/repo", local_path: "",
     account_login: "octo", review_login: "octo", review_queue_synced_at: new Date().toISOString(),
     issue_queue_synced_at: new Date().toISOString(), created_at: createdAt, updated_at: createdAt },
-  review_requests: [pullRequest(105, "Assigned pull request"), pullRequest(107, "A quiet pull request")],
+  review_requests: [pullRequest(105, "Assigned pull request"), pullRequest(107, "A quiet pull request"),
+    ...(state.extraPullRequests ?? [])],
   issues: [issue(106, "Spill files leak")] });
 
 /** `linked`: the channel is bound to org/repo and counts the inbox's unread threads. */
@@ -787,6 +788,47 @@ async function runLinked(engine, name, contextOptions) {
 
 // Long repository names on a large window: the panel grows with the window,
 // and each repository button stays inside the rail with its count showing.
+// A review task's thread links back to its pull request in the channel's
+// GitHub tab, where the author's organization, pull request count and diff
+// size are, even when the current filter hides that pull request.
+async function runTaskGithubLink(engine, name, contextOptions) {
+  resetState({ linked: true });
+  state.tasks = [{ id: id(900), number: 7, message_id: root.id, channel_id: channelId, title: "Review org/repo#101",
+    status: "in_review", version: 1, channel_name: "repo", assignee_id: agent.id, assignee_name: "Speed",
+    github_url: "https://github.com/org/repo/pull/101", created_at: createdAt, updated_at: createdAt }];
+  // Not waiting for the owner's review, so the default filter hides it.
+  state.extraPullRequests = [pullRequest(101, "Make the spilling sort an external merge sort", {
+    is_review_requested: false, linked_thread_root_id: root.id, linked_task_id: id(900), linked_task_number: 7,
+    linked_task_status: "in_review", linked_assignee_id: agent.id, linked_assignee_name: "Speed" })];
+  const browser = await engine.launch();
+  try {
+    const context = await browser.newContext({ serviceWorkers: "block", ...contextOptions });
+    const page = await context.newPage(); page.setDefaultTimeout(8000);
+    const errors = []; page.on("pageerror", error => errors.push(error.message));
+    await page.goto(origin);
+    const panel = await openInbox(page, Boolean(contextOptions.isMobile));
+    await panel.locator('.github-inbox-row[data-thread-id="101"]').getByRole("button", { name: "Open thread" }).click();
+    await panel.waitFor({ state: "detached" });
+    const link = page.locator(".thread-task-card .task-card-github");
+    await link.filter({ hasText: "PR #101 in GitHub tab" }).waitFor();
+    assert.match(await link.getAttribute("title"), /^Open pull request #101 in the GitHub tab/, `${name}: link tooltip`);
+    await link.click();
+    const pullsTab = page.getByRole("tab", { name: /^Pull requests/ });
+    await page.locator('.github-pull-list .github-inbox-row.selected[data-number="101"]').waitFor();
+    assert.equal(await pullsTab.getAttribute("aria-selected"), "true", `${name}: opens Pull requests`);
+    const linkedFilter = page.getByRole("group", { name: "Filter pull requests" }).getByRole("button", { name: /^Linked/ });
+    assert.equal(await linkedFilter.getAttribute("aria-pressed"), "true", `${name}: falls back to the Linked filter`);
+    const row = page.locator('.github-pull-list .github-inbox-row[data-number="101"]');
+    await row.locator(".github-inbox-author-org", { hasText: "Acme Corp" }).waitFor();
+    await row.locator(".github-inbox-pr-count", { hasText: "14 PRs" }).waitFor();
+    assert.deepEqual(errors, []);
+    console.log(`ok - ${name}: review task links to its pull request`);
+  } finally {
+    await browser.close();
+    state.extraPullRequests = null;
+  }
+}
+
 async function runLongNames(engine, name) {
   resetState();
   state.github_inbox.items.push(notification("107", "mention", false, {
@@ -998,6 +1040,8 @@ try {
   await runLinked(chromium, "chromium desktop", { viewport: { width: 1280, height: 820 } });
   await runLinked(webkit, "webkit desktop", { viewport: { width: 1280, height: 820 } });
   await runLinked(webkit, "webkit iphone", { ...devices["iPhone 13"] });
+  await runTaskGithubLink(chromium, "chromium desktop", { viewport: { width: 1280, height: 820 } });
+  await runTaskGithubLink(webkit, "webkit iphone", { ...devices["iPhone 13"] });
   await runCacheAndSwr(chromium, "chromium desktop", { viewport: { width: 1280, height: 820 } });
   await runCacheAndSwr(webkit, "webkit iphone", { ...devices["iPhone 13"] });
   await runRepositoryPreferences(chromium, "chromium desktop", { viewport: { width: 1280, height: 820 } });

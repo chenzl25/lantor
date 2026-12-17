@@ -177,6 +177,16 @@ export function parseGithubIssueUrl(href: string | undefined): GithubIssueLink |
   return { nameWithOwner: `${match[1]}/${match[2]}`, number: Number(match[3]) };
 }
 
+export type GithubResourceTarget = { kind: "pull" | "issue"; number: number };
+
+/** The kind and number of a GitHub pull request or issue page. */
+export function githubResourceFromUrl(href: string | null | undefined): GithubResourceTarget | null {
+  const link = parseGithubIssueUrl(href ?? undefined);
+  if (!link || !href) return null;
+  // https://github.com/<owner>/<repo>/(pull|issues)/<number>
+  return { kind: href.split("/")[5] === "pull" ? "pull" : "issue", number: link.number };
+}
+
 export function githubReferenceKey(link: GithubIssueLink) {
   return `${link.nameWithOwner.toLowerCase()}#${link.number}`;
 }
