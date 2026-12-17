@@ -302,6 +302,51 @@ test("diff stats format PR additions, deletions, and changed files while omittin
   assert.equal(githubDiffStats(detailFixture({ kind: "issue", additions: 10, deletions: 2 })), null);
 });
 
+test("diff stats split out test, lockfile and generated lines as code counts", () => {
+  const breakdown = {
+    files: 9,
+    test_files: 2,
+    test_additions: 90,
+    test_deletions: 2,
+    generated_files: 1,
+    generated_additions: 22,
+    generated_deletions: 6,
+  };
+  const split = githubDiffStats(detailFixture({
+    additions: 412, deletions: 38, changed_files: 9, diff_breakdown: breakdown,
+  }));
+  assert.deepEqual(split?.code, {
+    additions: 300,
+    deletions: 30,
+    additionsLabel: "+300",
+    deletionsLabel: "-30",
+    approximate: false,
+  });
+  assert.equal(split?.additionsLabel, "+412");
+  assert.equal(
+    split?.title,
+    "+412 / -38 lines across 9 files\n"
+      + "Code (without tests, lockfiles and generated files): +300 / -30\n"
+      + "Tests: +90 / -2 in 2 files\n"
+      + "Lockfiles and generated: +22 / -6 in 1 file",
+  );
+
+  const partial = githubDiffStats(detailFixture({
+    additions: 412, deletions: 38, changed_files: 240, diff_breakdown: { ...breakdown, files: 100 },
+  }));
+  assert.equal(partial?.code?.approximate, true);
+  assert.match(partial?.title ?? "", /Split from the first 100 of 240 files; the rest count as code$/);
+
+  const codeOnly = githubDiffStats(detailFixture({
+    additions: 50,
+    deletions: 4,
+    changed_files: 2,
+    diff_breakdown: { ...breakdown, files: 2, test_files: 0, test_additions: 0, test_deletions: 0, generated_files: 0, generated_additions: 0, generated_deletions: 0 },
+  }));
+  assert.equal(codeOnly?.code, null);
+  assert.equal(codeOnly?.title, "+50 / -4 lines across 2 files");
+});
+
 test("review badge distinguishes changes requested, approvals, and open PRs awaiting review", () => {
   const approved = githubReviewBadge(detailFixture({
     review_decision: "APPROVED",

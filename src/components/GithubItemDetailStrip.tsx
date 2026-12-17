@@ -187,6 +187,15 @@ export function GithubDiffMeta({
         <span className="github-inbox-diff-add">{diff.additionsLabel}</span>
         <span className="github-inbox-diff-del">{diff.deletionsLabel}</span>
       </span>
+      {diff.code && (
+        <span className="github-inbox-diff-code">
+          <span className="github-inbox-diff-code-label">
+            {diff.code.approximate ? "code ≈" : "code"}
+          </span>
+          <span className="github-inbox-diff-add">{diff.code.additionsLabel}</span>
+          <span className="github-inbox-diff-del">{diff.code.deletionsLabel}</span>
+        </span>
+      )}
       {diff.filesLabel && (
         <span className="github-inbox-diff-files">
           {stacked ? diff.filesLabel : diff.compactFilesLabel}

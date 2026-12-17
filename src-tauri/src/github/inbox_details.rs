@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{Row, SqlitePool};
 
+use super::changed_files::{diff_breakdown, GithubDiffBreakdown};
 use super::{parse_json, run_github_graphql_partial};
 use crate::{
     app::{to_string, CommandResult},
@@ -38,7 +39,7 @@ const AUTHOR_STATS_BATCH_SIZE: usize = 5;
 const MAX_AUTHOR_STATS_PER_REQUEST: usize = 20;
 const MISSING_KIND: &str = "missing";
 /// Bump when cached detail rows need a one-time background backfill for new fields.
-const DETAIL_SCHEMA_VERSION: i64 = 5;
+const DETAIL_SCHEMA_VERSION: i64 = 6;
 pub(crate) const DETAILS_UPDATED_REASON: &str = "github_inbox_details_updated";
 
 /// Deduplicates concurrent background revalidations / pre-warms for the same item.
@@ -114,6 +115,9 @@ pub(crate) struct GithubInboxDetail {
     pub(crate) additions: Option<i64>,
     pub(crate) deletions: Option<i64>,
     pub(crate) changed_files: Option<i64>,
+    /// Test and generated lines among the listed files, for pull requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) diff_breakdown: Option<GithubDiffBreakdown>,
     #[serde(default)]
     pub(crate) head_sha: String,
     /// `APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`, or empty.
@@ -164,6 +168,7 @@ struct StoredDetail {
     additions: Option<i64>,
     deletions: Option<i64>,
     changed_files: Option<i64>,
+    diff_breakdown: Option<GithubDiffBreakdown>,
     head_sha: String,
     review_decision: String,
     approvers: Vec<GithubActorSummary>,
@@ -339,6 +344,7 @@ fn build_inbox_detail(
         additions: detail.additions,
         deletions: detail.deletions,
         changed_files: detail.changed_files,
+        diff_breakdown: detail.diff_breakdown,
         head_sha: detail.head_sha,
         review_decision: detail.review_decision,
         approvers: detail.approvers,
@@ -783,7 +789,7 @@ async fn load_cached_details(
             repository_key, number, kind, name_with_owner, state, is_draft,
             author_login, author_avatar_url, author_association,
             author_org, author_org_source, author_org_avatar_url, author_orgs_json, detail_schema_version,
-            additions, deletions, changed_files, head_sha,
+            additions, deletions, changed_files, diff_breakdown_json, head_sha,
             review_decision,
             approvers_json, changes_requested_by_json, reactions_json,
             comments_count, reviews_count, last_comment_at, last_comment_author,
@@ -826,6 +832,8 @@ async fn load_cached_details(
                 additions: row.get("additions"),
                 deletions: row.get("deletions"),
                 changed_files: row.get("changed_files"),
+                diff_breakdown: serde_json::from_str(row.get::<&str, _>("diff_breakdown_json"))
+                    .ok(),
                 head_sha: row.get("head_sha"),
                 review_decision: row.get("review_decision"),
                 approvers: serde_json::from_str(row.get::<&str, _>("approvers_json"))
@@ -892,6 +900,7 @@ async fn store_details(
                     additions: None,
                     deletions: None,
                     changed_files: None,
+                    diff_breakdown: None,
                     head_sha: String::new(),
                     review_decision: String::new(),
                     approvers: Vec::new(),
@@ -915,6 +924,10 @@ async fn store_details(
         let changes_json =
             serde_json::to_string(&detail.changes_requested_by).map_err(to_string)?;
         let reactions_json = serde_json::to_string(&detail.reactions).map_err(to_string)?;
+        let diff_breakdown_json = match &detail.diff_breakdown {
+            Some(breakdown) => serde_json::to_string(breakdown).map_err(to_string)?,
+            None => String::new(),
+        };
         sqlx::query(
             r#"
             insert into github_inbox_detail_cache (
@@ -926,7 +939,7 @@ async fn store_details(
                 approvers_json, changes_requested_by_json, reactions_json,
                 comments_count, reviews_count, last_comment_at, last_comment_author,
                 last_activity_kind, last_activity_at, last_activity_author,
-                github_updated_at, fetched_at, head_sha
+                github_updated_at, fetched_at, head_sha, diff_breakdown_json
             )
             values (
                 $1, $2, $3, $4, $5, $6,
@@ -937,7 +950,7 @@ async fn store_details(
                 $19, $20, $21,
                 $22, $23, $24, $25,
                 $26, $27, $28,
-                $29, $30, $31
+                $29, $30, $31, $32
             )
             on conflict (repository_key, number) do update set
                 kind = excluded.kind,
@@ -955,6 +968,7 @@ async fn store_details(
                 additions = excluded.additions,
                 deletions = excluded.deletions,
                 changed_files = excluded.changed_files,
+                diff_breakdown_json = excluded.diff_breakdown_json,
                 head_sha = excluded.head_sha,
                 review_decision = excluded.review_decision,
                 approvers_json = excluded.approvers_json,
@@ -1002,6 +1016,7 @@ async fn store_details(
         .bind(&detail.updated_at)
         .bind(&fetched_at)
         .bind(&detail.head_sha)
+        .bind(diff_breakdown_json)
         .execute(&mut *tx)
         .await
         .map_err(to_string)?;
@@ -1216,6 +1231,7 @@ fn detail_batch_query(numbers: &[i64]) -> String {
             ... on PullRequest {{
                 number state isDraft updatedAt authorAssociation reviewDecision
                 headRefOid additions deletions changedFiles
+                files(first: 100) {{ nodes {{ path additions deletions }} }}
                 headRepositoryOwner {{ __typename login avatarUrl(size: 32) }}
                 author {{
                     login avatarUrl(size: 64)
@@ -1491,6 +1507,19 @@ struct TimelineConnection {
 }
 
 #[derive(Deserialize)]
+struct ChangedFileNode {
+    path: String,
+    additions: i64,
+    deletions: i64,
+}
+
+#[derive(Deserialize)]
+struct ChangedFilesConnection {
+    #[serde(default)]
+    nodes: Vec<Option<ChangedFileNode>>,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DetailNode {
     #[serde(rename = "__typename")]
@@ -1518,6 +1547,8 @@ struct DetailNode {
     deletions: Option<i64>,
     #[serde(default)]
     changed_files: Option<i64>,
+    #[serde(default)]
+    files: Option<ChangedFilesConnection>,
     #[serde(default)]
     latest_opinionated_reviews: Option<OpinionatedReviews>,
     #[serde(default)]
@@ -2128,6 +2159,15 @@ fn stored_detail(node: DetailNode, name_with_owner: &str) -> Option<StoredDetail
         additions: (kind == "pull").then_some(node.additions).flatten(),
         deletions: (kind == "pull").then_some(node.deletions).flatten(),
         changed_files: (kind == "pull").then_some(node.changed_files).flatten(),
+        diff_breakdown: node.files.filter(|_| kind == "pull").map(|files| {
+            diff_breakdown(
+                files
+                    .nodes
+                    .iter()
+                    .flatten()
+                    .map(|file| (file.path.as_str(), file.additions, file.deletions)),
+            )
+        }),
         head_sha: if kind == "pull" {
             node.head_ref_oid
         } else {

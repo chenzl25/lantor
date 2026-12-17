@@ -16,6 +16,7 @@ use crate::{
     ui_notifications::{enqueue_ui_event_in_tx, UiEvent},
 };
 
+mod changed_files;
 mod comparisons;
 mod inbox;
 mod inbox_details;

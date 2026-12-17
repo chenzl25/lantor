@@ -546,6 +546,8 @@ export type GithubInboxDetail = {
   additions?: number | null;
   deletions?: number | null;
   changed_files?: number | null;
+  /** Test and generated lines among the files GitHub listed; absent for issues and older cache rows. */
+  diff_breakdown?: GithubDiffBreakdown | null;
   /** Latest head commit OID for pull requests (`headRefOid`); empty for issues or older cache rows. */
   head_sha?: string;
   review_decision: string;
@@ -562,6 +564,18 @@ export type GithubInboxDetail = {
   updated_at: string;
   /** True when served from local SQLite cache past TTL or behind newer activity. */
   stale?: boolean;
+};
+
+export type GithubDiffBreakdown = {
+  /** Files these counts cover; fewer than `changed_files` when GitHub listed only the first page. */
+  files: number;
+  test_files: number;
+  test_additions: number;
+  test_deletions: number;
+  /** Lockfiles and generated sources. */
+  generated_files: number;
+  generated_additions: number;
+  generated_deletions: number;
 };
 
 export type GithubInboxDetailLookup = {
