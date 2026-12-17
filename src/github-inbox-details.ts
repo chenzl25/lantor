@@ -10,6 +10,7 @@ import { type RefObject, useCallback, useEffect, useState, useSyncExternalStore 
 import { apiInvoke } from "./apiClient";
 import type {
   GithubActorSummary,
+  GithubDiffBreakdown,
   GithubInboxDetail,
   GithubInboxDetailLookup,
   GithubInboxItem,
@@ -150,6 +151,20 @@ function stringArraysEqual(
   return true;
 }
 
+function diffBreakdownsEqual(
+  left: GithubDiffBreakdown | null | undefined,
+  right: GithubDiffBreakdown | null | undefined,
+) {
+  if (!left || !right) return !left === !right;
+  return left.files === right.files
+    && left.test_files === right.test_files
+    && left.test_additions === right.test_additions
+    && left.test_deletions === right.test_deletions
+    && left.generated_files === right.generated_files
+    && left.generated_additions === right.generated_additions
+    && left.generated_deletions === right.generated_deletions;
+}
+
 function detailsEqual(left: GithubInboxDetail | null, right: GithubInboxDetail | null) {
   if (left === right) return true;
   if (!left || !right) return false;
@@ -168,6 +183,7 @@ function detailsEqual(left: GithubInboxDetail | null, right: GithubInboxDetail |
     || (left.additions ?? null) !== (right.additions ?? null)
     || (left.deletions ?? null) !== (right.deletions ?? null)
     || (left.changed_files ?? null) !== (right.changed_files ?? null)
+    || !diffBreakdownsEqual(left.diff_breakdown, right.diff_breakdown)
     || (left.head_sha ?? "") !== (right.head_sha ?? "")
     || left.review_decision !== right.review_decision
     || left.comments_count !== right.comments_count
@@ -978,8 +994,27 @@ export type GithubDiffStats = {
   deletionsLabel: string;
   filesLabel: string | null;
   compactFilesLabel: string | null;
+  /** Lines outside tests, lockfiles and generated files, when any were found. */
+  code: GithubCodeDiffStats | null;
   title: string;
 };
+
+export type GithubCodeDiffStats = {
+  additions: number;
+  deletions: number;
+  additionsLabel: string;
+  deletionsLabel: string;
+  /** True when GitHub listed only some of the files, so the split is partial. */
+  approximate: boolean;
+};
+
+function lineSpan(additions: number, deletions: number) {
+  return `+${additions.toLocaleString("en-US")} / -${deletions.toLocaleString("en-US")}`;
+}
+
+function fileCount(count: number) {
+  return `${count.toLocaleString("en-US")} ${count === 1 ? "file" : "files"}`;
+}
 
 function formatDiffLineCount(count: number): string {
   const safe = Math.max(0, Math.round(count));
@@ -1002,9 +1037,43 @@ export function githubDiffStats(detail: GithubInboxDetail): GithubDiffStats | nu
   const compactFilesLabel = changedFiles === null ? null : `${changedFiles}f`;
   const exactAdditions = additions.toLocaleString("en-US");
   const exactDeletions = deletions.toLocaleString("en-US");
-  const title = filesLabel
+  const titleLines = [filesLabel
     ? `+${exactAdditions} / -${exactDeletions} lines across ${filesLabel}`
-    : `+${exactAdditions} / -${exactDeletions} lines`;
+    : `+${exactAdditions} / -${exactDeletions} lines`];
+  const breakdown = detail.diff_breakdown;
+  let code: GithubCodeDiffStats | null = null;
+  if (breakdown) {
+    const testLines = breakdown.test_additions + breakdown.test_deletions;
+    const generatedLines = breakdown.generated_additions + breakdown.generated_deletions;
+    if (testLines + generatedLines > 0) {
+      const codeAdditions = Math.max(
+        0,
+        additions - breakdown.test_additions - breakdown.generated_additions,
+      );
+      const codeDeletions = Math.max(
+        0,
+        deletions - breakdown.test_deletions - breakdown.generated_deletions,
+      );
+      const approximate = changedFiles !== null && breakdown.files < changedFiles;
+      code = {
+        additions: codeAdditions,
+        deletions: codeDeletions,
+        additionsLabel: `+${formatDiffLineCount(codeAdditions)}`,
+        deletionsLabel: `-${formatDiffLineCount(codeDeletions)}`,
+        approximate,
+      };
+      titleLines.push(`Code (without tests, lockfiles and generated files): ${lineSpan(codeAdditions, codeDeletions)}`);
+      if (testLines > 0) {
+        titleLines.push(`Tests: ${lineSpan(breakdown.test_additions, breakdown.test_deletions)} in ${fileCount(breakdown.test_files)}`);
+      }
+      if (generatedLines > 0) {
+        titleLines.push(`Lockfiles and generated: ${lineSpan(breakdown.generated_additions, breakdown.generated_deletions)} in ${fileCount(breakdown.generated_files)}`);
+      }
+      if (approximate && changedFiles !== null) {
+        titleLines.push(`Split from the first ${breakdown.files.toLocaleString("en-US")} of ${fileCount(changedFiles)}; the rest count as code`);
+      }
+    }
+  }
   return {
     additions,
     deletions,
@@ -1013,7 +1082,8 @@ export function githubDiffStats(detail: GithubInboxDetail): GithubDiffStats | nu
     deletionsLabel: `-${formatDiffLineCount(deletions)}`,
     filesLabel,
     compactFilesLabel,
-    title,
+    code,
+    title: titleLines.join("\n"),
   };
 }
 

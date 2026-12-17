@@ -17259,6 +17259,24 @@ body.resizing-column * {
   color: var(--status-danger);
 }
 
+.github-inbox-diff-code {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  max-width: 100%;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--type-size-caption);
+  font-weight: var(--type-weight-regular);
+  font-variant-numeric: tabular-nums;
+  line-height: 17px;
+}
+
+.github-inbox-diff-code-label {
+  color: var(--ink-muted);
+  font-family: var(--font-sans);
+}
+
 .github-inbox-diff-files {
   color: var(--ink-muted);
   font-size: var(--type-size-caption);

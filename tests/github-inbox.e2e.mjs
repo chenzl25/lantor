@@ -116,6 +116,10 @@ const detailFixtures = () => ({
     author_org: "Acme Corp", author_org_source: "company", author_orgs: ["org", "acme-hq"],
     author_pr_count: 14, author_merged_pr_count: 11,
     additions: 412, deletions: 38, changed_files: 9, head_sha: "new22223333",
+    diff_breakdown: {
+      files: 9, test_files: 2, test_additions: 90, test_deletions: 2,
+      generated_files: 1, generated_additions: 22, generated_deletions: 6,
+    },
     review_decision: "APPROVED",
     approvers: [
       { login: "bob", avatar_url: avatarDataUrl("B") },
@@ -370,6 +374,14 @@ async function run(engine, name, contextOptions) {
     await row101.locator(".github-inbox-diff-add", { hasText: "+412" }).waitFor();
     await row101.locator(".github-inbox-diff-del", { hasText: "-38" }).waitFor();
     await row101.locator(".github-inbox-diff-files", { hasText: "9 files" }).waitFor();
+    const code101 = row101.locator(".github-inbox-diff-code");
+    await code101.locator(".github-inbox-diff-add", { hasText: "+300" }).waitFor();
+    await code101.locator(".github-inbox-diff-del", { hasText: "-30" }).waitFor();
+    assert.match(
+      await row101.locator(".github-inbox-diff").getAttribute("title") ?? "",
+      /Tests: \+90 \/ -2 in 2 files/,
+      `${name}: diff tooltip splits out test lines`,
+    );
     await row101.locator(".github-inbox-review-badge.approved", { hasText: "2 approved" }).waitFor();
     await row101.locator(".github-inbox-reaction", { hasText: "👍" }).filter({ hasText: "3" }).waitFor();
     await row101.locator(".github-inbox-activity", { hasText: "@carol" }).waitFor();
@@ -384,6 +396,7 @@ async function run(engine, name, contextOptions) {
     await row105.locator(".github-inbox-pr-count.first-time", { hasText: "1st PR" }).waitFor();
     await row105.locator(".github-inbox-diff-add", { hasText: "+1,136" }).waitFor();
     await row105.locator(".github-inbox-diff-del", { hasText: "-96" }).waitFor();
+    assert.equal(await row105.locator(".github-inbox-diff-code").count(), 0, `${name}: no code line without a split`);
     await row105.locator(".github-inbox-review-badge.changes", { hasText: "Changes requested" }).waitFor();
     // Desktop renders aligned table columns under a sticky header; phones hide
     // the header and stack cleanly without horizontal overflow.

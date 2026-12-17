@@ -20,6 +20,11 @@ const DETAIL_BATCH_FIXTURE: &str = r#"{
             "additions": 412,
             "deletions": 38,
             "changedFiles": 9,
+            "files": {"nodes": [
+                {"path": "src/queue.rs", "additions": 300, "deletions": 30},
+                {"path": "src/tests/queue.rs", "additions": 90, "deletions": 2},
+                {"path": "Cargo.lock", "additions": 22, "deletions": 6}
+            ]},
             "author": {
                 "login": "alice",
                 "avatarUrl": "https://avatars.githubusercontent.com/u/1?s=64",
@@ -135,6 +140,16 @@ async fn lookup_fetches_details_and_author_pr_counts_with_caching() {
     assert_eq!(pr.additions, Some(412));
     assert_eq!(pr.deletions, Some(38));
     assert_eq!(pr.changed_files, Some(9));
+    let breakdown = GithubDiffBreakdown {
+        files: 3,
+        test_files: 1,
+        test_additions: 90,
+        test_deletions: 2,
+        generated_files: 1,
+        generated_additions: 22,
+        generated_deletions: 6,
+    };
+    assert_eq!(pr.diff_breakdown.as_ref(), Some(&breakdown));
     assert_eq!(pr.head_sha, "deadbeef1234567890");
     assert_eq!(pr.review_decision, "APPROVED");
     assert_eq!(pr.approvers.len(), 2);
@@ -156,6 +171,7 @@ async fn lookup_fetches_details_and_author_pr_counts_with_caching() {
     assert_eq!(issue.additions, None);
     assert_eq!(issue.deletions, None);
     assert_eq!(issue.changed_files, None);
+    assert_eq!(issue.diff_breakdown, None);
     assert_eq!(issue.head_sha, "");
     assert_eq!(issue.reactions.len(), 1);
     assert_eq!(issue.last_comment_author, "alice");
@@ -186,6 +202,7 @@ async fn lookup_fetches_details_and_author_pr_counts_with_caching() {
     assert_eq!(cached.items[0].additions, Some(412));
     assert_eq!(cached.items[0].deletions, Some(38));
     assert_eq!(cached.items[0].changed_files, Some(9));
+    assert_eq!(cached.items[0].diff_breakdown.as_ref(), Some(&breakdown));
     assert_eq!(cached.items[0].head_sha, "deadbeef1234567890");
 
     // Newer notification updated_at invalidates the PR even within 10 minutes,

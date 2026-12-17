@@ -81,7 +81,9 @@ panes and phones. Each row shows the thread's state icon (in GitHub's colors
 once the pull request or issue state is known from cached detail or
 `useGithubReferenceItem`), its title, reference, and channel link in the first
 column, aligned metadata columns for pull request line additions/deletions and
-changed file count, author/organization/PR count, review decision and reactions,
+changed file count (with a muted `code +x -y` line when tests, lockfiles or
+generated files make up part of the diff; see Code lines under [Data path](#data-path)),
+author/organization/PR count, review decision and reactions,
 and latest comments/pushes, followed by 28px solid/outlined Lantor action
 buttons (`Re-review`, `Open thread`, `Review with agent`, or `Investigate`) and relative update time with reason. Clicking inside
 the `Lantor` column never triggers the row's external GitHub navigation. Unread
@@ -179,6 +181,17 @@ and `github_author_repo_pr_cache`):
   its tooltip) and is searchable in the channel PR/issue search boxes. Existing
   SQLite rows with an older `detail_schema_version` render immediately via SWR
   and backfill once in the background.
+
+- Code lines: the same GraphQL batch lists each pull request's first 100
+  changed files with their line counts, and `github/changed_files.rs` sorts
+  them by path into tests (test directories such as `tests/` and `testdata/`,
+  and test file names such as `test_*.py`, `*_test.go`, `*.test.ts`, `*.slt`),
+  lockfiles and generated sources (`Cargo.lock`, `go.sum`, `*.min.js`,
+  protobuf output), and code. The cache keeps the test and generated sums
+  (`diff_breakdown_json`); the Diff column shows code as the pull request's
+  totals minus them, marked `≈` when GitHub listed fewer files than changed,
+  and its tooltip gives the split. Tests written inside a source file, such as
+  a Rust `#[cfg(test)]` module, count as code.
 
 - `load_github_inbox` and `load_github_review_queue` inline already-cached
   details straight from SQLite (no network calls) so opening notifications or a
