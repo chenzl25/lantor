@@ -1065,6 +1065,8 @@ async fn supervisor_start_agent(
             let available_agents = load_channel_agent_roster(pool, channel_id, agent_id).await?;
             let github_reference_lines =
                 crate::github::load_agent_github_reference_lines(pool, channel_id).await?;
+            let topic_title_hint =
+                crate::topics::load_thread_topic_prompt_line(pool, thread_root_id).await?;
             let agent_profile_hint = avatar
                 .as_deref()
                 .map(str::trim)
@@ -1088,6 +1090,7 @@ async fn supervisor_start_agent(
                         &github_reference_lines,
                         task_number,
                         thread_root_id,
+                        topic_title_hint.as_deref(),
                         &available_agents,
                         agent_profile_hint.as_deref(),
                     )
@@ -1100,6 +1103,7 @@ async fn supervisor_start_agent(
                         &github_reference_lines,
                         task_number,
                         thread_root_id,
+                        topic_title_hint.as_deref(),
                         &available_agents,
                         agent_profile_hint.as_deref(),
                     )

@@ -92,6 +92,7 @@ fn pull_request_reviews_lead_with_what_the_pr_does() {
         &[],
         None,
         None,
+        None,
         &[],
         None,
     );
@@ -156,6 +157,7 @@ fn streaming_prompt_does_not_repeat_standing_contract() {
         &[],
         None,
         Some(Uuid::nil()),
+        None,
         &[],
         None,
     );
@@ -180,6 +182,7 @@ fn standalone_prompt_keeps_standing_and_finish_contract() {
         &[],
         None,
         Some(Uuid::nil()),
+        None,
         &[],
         None,
     );
@@ -200,6 +203,7 @@ fn streaming_work_item_prompt_omits_repeated_standing_context() {
         &[],
         None,
         Some(Uuid::nil()),
+        None,
         &["@peer".to_owned()],
         None,
     );
@@ -224,6 +228,7 @@ fn work_item_prompt_includes_agent_profile_hint_when_present() {
         &[],
         None,
         Some(Uuid::nil()),
+        None,
         &[],
         Some("Pick a stable DiceBear avatar if the profile is empty."),
     );
@@ -246,6 +251,7 @@ fn work_item_prompt_names_github_repositories_after_the_channel() {
         &github,
         None,
         None,
+        None,
         &[],
         None,
     );
@@ -254,6 +260,37 @@ fn work_item_prompt_names_github_repositories_after_the_channel() {
         "channel: #lantor-dev\ngithub_repo: chenzl25/lantor (a bare #123 here links to it)\ngithub_names: lantor=chenzl25/lantor, rw=risingwavelabs/risingwave\n"
     ));
     assert!(claude_system_prompt("arch").contains("names from `github_names` in the turn header"));
+}
+
+#[test]
+fn work_item_prompt_includes_topic_title_hint_and_contract() {
+    let root_id = Uuid::nil();
+    let prompt = build_streaming_work_item_prompt(
+        Uuid::nil(),
+        "Handle inbox",
+        "Latest user message: check this screenshot",
+        Some("lantor-dev"),
+        &[],
+        None,
+        Some(root_id),
+        Some(
+            r#"none (emit one `LANTOR_EVENT {"type":"topic_title","title":"<short summary>"}` when you reply)"#,
+        ),
+        &[],
+        None,
+    );
+
+    assert!(prompt.contains(&format!(
+        "thread_root_id: {root_id}\ntopic_title: none (emit one `LANTOR_EVENT {{\"type\":\"topic_title\",\"title\":\"<short summary>\"}}` when you reply)\n"
+    )));
+    for standing in [
+        claude_system_prompt("tester"),
+        codex_developer_instructions("tester"),
+        antigravity_standing_prompt("tester"),
+    ] {
+        assert!(standing.contains(r#"LANTOR_EVENT {"type":"topic_title""#));
+        assert!(standing.contains("never try to change an owner-set title"));
+    }
 }
 
 #[test]

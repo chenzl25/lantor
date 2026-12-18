@@ -187,6 +187,7 @@ export type ThreadParticipant = Pick<Message, "sender_role" | "sender_name" | "s
 export type ThreadTopicState = {
   thread_root_id: string;
   title: string;
+  title_source?: "owner" | "ai" | "" | string;
   pinned: boolean;
   archived_at: string | null;
   updated_at: string;
@@ -199,6 +200,7 @@ export type ActiveTopic = {
   channel_kind: "channel" | "dm" | string;
   title: string;
   custom_title: boolean;
+  title_source?: "owner" | "ai" | "" | string;
   root_preview: string;
   latest_preview: string;
   latest_sender_name: string;
