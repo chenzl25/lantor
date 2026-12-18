@@ -8,10 +8,10 @@ use crate::models::{ActiveTopic, ThreadParticipant, ThreadTopicState};
 use crate::ui_notifications::{enqueue_ui_event_in_tx, UiEvent};
 
 const MAX_ACTIVE_TOPICS: usize = 200;
-const ACTIVE_CANDIDATE_WINDOW_DAYS: i64 = 14;
+const ACTIVE_CANDIDATE_WINDOW_DAYS: i64 = 7;
 const ARCHIVED_CANDIDATE_WINDOW_DAYS: i64 = 60;
-const MULTI_TURN_DECAY_HOURS: i64 = 5 * 24;
-const SINGLE_REPLY_DECAY_HOURS: i64 = 24;
+const MULTI_TURN_DECAY_HOURS: i64 = 48;
+const SINGLE_REPLY_DECAY_HOURS: i64 = 12;
 const MAX_TOPIC_PARTICIPANTS: usize = 5;
 
 #[derive(Debug, Default, Deserialize)]
@@ -109,7 +109,6 @@ fn classify_is_archived(
     latest_activity_at: DateTime<Utc>,
     open_decision_count: i32,
     has_active_work: bool,
-    agent_unread_count: i32,
     github_url: Option<&str>,
     github_state: Option<&str>,
     task_id: Option<Uuid>,
@@ -130,19 +129,13 @@ fn classify_is_archived(
     if github_closed {
         return true;
     }
-    if agent_unread_count > 0 {
-        return false;
-    }
-    if github_url.is_some() {
-        return false;
-    }
-    if task_id.is_some() && task_status != Some("done") {
-        return false;
-    }
     let age = now.signed_duration_since(latest_activity_at);
     if reply_count >= 2 {
         age > Duration::hours(MULTI_TURN_DECAY_HOURS)
-    } else if reply_count == 1 {
+    } else if reply_count == 1
+        || github_url.is_some()
+        || (task_id.is_some() && task_status != Some("done"))
+    {
         age > Duration::hours(SINGLE_REPLY_DECAY_HOURS)
     } else {
         true
@@ -439,7 +432,6 @@ pub(crate) async fn load_active_topics_at(
             latest_activity_at,
             open_decision_count,
             has_active_work,
-            agent_unread_count,
             github_url.as_deref(),
             github_state.as_deref(),
             task_id,
@@ -532,9 +524,10 @@ pub(crate) async fn update_thread_topic_in_pool(
             m.id,
             m.thread_root_id,
             coalesce(
-                (select max(r.created_at) from messages r where r.thread_root_id = m.id),
+                (select max(r.created_at) from messages r where r.thread_root_id = m.id and r.sender_role <> 'system' and r.delivery_state <> 'streaming'),
                 m.created_at
-            ) as latest_at
+            ) as latest_at,
+            (select count(*) from messages r where r.thread_root_id = m.id and r.sender_role <> 'system' and r.delivery_state <> 'streaming') as reply_count
         from messages m
         where m.id = $1
         "#,
@@ -551,6 +544,7 @@ pub(crate) async fn update_thread_topic_in_pool(
         return Err("topic target must be a thread root message".to_owned());
     }
     let latest_at: DateTime<Utc> = root_row.get("latest_at");
+    let reply_count: i64 = root_row.get("reply_count");
 
     let existing = sqlx::query(
         "select title, pinned, archived_at from thread_topics where thread_root_id = $1",
@@ -568,9 +562,11 @@ pub(crate) async fn update_thread_topic_in_pool(
         .as_ref()
         .map(|row| row.get::<i64, _>("pinned") != 0)
         .unwrap_or(false);
-    let mut archived_at: Option<DateTime<Utc>> =
+    let existing_archived_at: Option<DateTime<Utc>> =
         existing.as_ref().and_then(|row| row.get("archived_at"));
+    let mut archived_at = existing_archived_at;
 
+    let now = Utc::now();
     if let Some(next_title) = patch.title {
         title = next_title.trim().chars().take(160).collect();
     }
@@ -583,14 +579,25 @@ pub(crate) async fn update_thread_topic_in_pool(
     if let Some(next_archived) = patch.archived {
         if next_archived {
             pinned = false;
-            let now = Utc::now();
             archived_at = Some(if latest_at > now { latest_at } else { now });
         } else {
             archived_at = None;
+            // Restoring an auto-decayed (or aged-out) topic needs a pin so it
+            // stays in Active instead of immediately decaying back into Archive.
+            if patch.pinned.is_none() {
+                let decay_hours = if reply_count >= 2 {
+                    MULTI_TURN_DECAY_HOURS
+                } else {
+                    SINGLE_REPLY_DECAY_HOURS
+                };
+                let decayed = existing_archived_at.is_none()
+                    || now.signed_duration_since(latest_at) > Duration::hours(decay_hours);
+                if decayed {
+                    pinned = true;
+                }
+            }
         }
     }
-
-    let now = Utc::now();
     sqlx::query(
         r#"
         insert into thread_topics (thread_root_id, title, pinned, archived_at, updated_at)
@@ -671,40 +678,47 @@ mod tests {
         .await
         .unwrap();
 
-        // 1. Multi-turn chat thread from 2 days ago -> active (< 5 days).
+        // 1. Multi-turn chat thread from 36 hours ago -> active (<= 48h).
         let recent_root = Uuid::new_v4();
-        let two_days_ago = now - Duration::days(2);
+        let thirty_six_hours_ago = now - Duration::hours(36);
         sqlx::query("insert into messages (id, channel_id, sender_name, sender_role, body, created_at) values ($1, $2, 'Dylan', 'owner', 'Design active topics workspace', $3)")
-            .bind(recent_root).bind(channel_id).bind(two_days_ago)
+            .bind(recent_root).bind(channel_id).bind(thirty_six_hours_ago)
             .execute(&pool).await.unwrap();
         for offset in [1_i64, 2] {
             sqlx::query("insert into messages (id, channel_id, thread_root_id, sender_agent_id, sender_name, sender_role, body, created_at) values ($1, $2, $3, $4, 'Arch', 'agent', 'Reply', $5)")
                 .bind(Uuid::new_v4()).bind(channel_id).bind(recent_root).bind(agent_id)
-                .bind(two_days_ago + Duration::minutes(offset))
+                .bind(thirty_six_hours_ago + Duration::minutes(offset))
                 .execute(&pool).await.unwrap();
         }
 
-        // 2. Single-reply quick question from 2 days ago -> decayed (> 24h).
+        // 2. Single-reply quick question from 14 hours ago -> decayed (> 12h).
         let quick_root = Uuid::new_v4();
+        let fourteen_hours_ago = now - Duration::hours(14);
         sqlx::query("insert into messages (id, channel_id, sender_name, sender_role, body, created_at) values ($1, $2, 'Dylan', 'owner', 'Quick syntax question', $3)")
-            .bind(quick_root).bind(channel_id).bind(two_days_ago)
+            .bind(quick_root).bind(channel_id).bind(fourteen_hours_ago)
             .execute(&pool).await.unwrap();
         sqlx::query("insert into messages (id, channel_id, thread_root_id, sender_agent_id, sender_name, sender_role, body, created_at) values ($1, $2, $3, $4, 'Arch', 'agent', 'Answer', $5)")
             .bind(Uuid::new_v4()).bind(channel_id).bind(quick_root).bind(agent_id)
-            .bind(two_days_ago + Duration::minutes(1))
+            .bind(fourteen_hours_ago + Duration::minutes(1))
             .execute(&pool).await.unwrap();
 
-        // 3. Old GitHub PR review thread (10 days ago) whose legacy task was marked 'done',
-        //    but PR is STILL OPEN in GitHub cache -> stays active!
+        // 3. Recent open GitHub PR review thread (20h ago, 2 replies) whose legacy task
+        //    was marked 'done' -> stays active (<= 48h).
         let open_pr_root = Uuid::new_v4();
-        let ten_days_ago = now - Duration::days(10);
+        let twenty_hours_ago = now - Duration::hours(20);
         sqlx::query("insert into messages (id, channel_id, sender_name, sender_role, body, is_task, created_at) values ($1, $2, 'Dylan', 'owner', 'Review PR #72015', true, $3)")
-            .bind(open_pr_root).bind(channel_id).bind(ten_days_ago)
+            .bind(open_pr_root).bind(channel_id).bind(twenty_hours_ago)
             .execute(&pool).await.unwrap();
+        for offset in [1_i64, 2] {
+            sqlx::query("insert into messages (id, channel_id, thread_root_id, sender_agent_id, sender_name, sender_role, body, created_at) values ($1, $2, $3, $4, 'Arch', 'agent', 'Review reply', $5)")
+                .bind(Uuid::new_v4()).bind(channel_id).bind(open_pr_root).bind(agent_id)
+                .bind(twenty_hours_ago + Duration::minutes(offset))
+                .execute(&pool).await.unwrap();
+        }
         let open_pr_task_id: Uuid = sqlx::query_scalar(
             "insert into tasks (message_id, channel_id, title, status, assignee_agent_id, version, created_at, updated_at) values ($1, $2, 'Review vllm-project/vllm#72015: Rust Frontend LoRA', 'done', $3, 1, $4, $4) returning id",
         )
-        .bind(open_pr_root).bind(channel_id).bind(agent_id).bind(ten_days_ago)
+        .bind(open_pr_root).bind(channel_id).bind(agent_id).bind(twenty_hours_ago)
         .fetch_one(&pool).await.unwrap();
         sqlx::query(
             "insert into github_resource_threads (channel_id, repository_id, resource_kind, resource_number, resource_url, thread_root_id, task_id, head_sha) values ($1, 'repo-1', 'pull_request', 72015, 'https://github.com/vllm-project/vllm/pull/72015', $2, $3, 'abc')",
@@ -717,7 +731,47 @@ mod tests {
         .bind(now)
         .execute(&pool).await.unwrap();
 
-        // 4. Merged GitHub PR review thread -> auto-archived even if recent!
+        // 4. Stale open GitHub PR thread (50h ago, no active work/decision/pin) -> decayed (> 48h).
+        let stale_pr_root = Uuid::new_v4();
+        let fifty_hours_ago = now - Duration::hours(50);
+        sqlx::query("insert into messages (id, channel_id, sender_name, sender_role, body, is_task, created_at) values ($1, $2, 'Dylan', 'owner', 'Review PR #70001', true, $3)")
+            .bind(stale_pr_root).bind(channel_id).bind(fifty_hours_ago)
+            .execute(&pool).await.unwrap();
+        for offset in [1_i64, 2] {
+            sqlx::query("insert into messages (id, channel_id, thread_root_id, sender_agent_id, sender_name, sender_role, body, created_at) values ($1, $2, $3, $4, 'Arch', 'agent', 'Old review reply', $5)")
+                .bind(Uuid::new_v4()).bind(channel_id).bind(stale_pr_root).bind(agent_id)
+                .bind(fifty_hours_ago + Duration::minutes(offset))
+                .execute(&pool).await.unwrap();
+        }
+        sqlx::query(
+            "insert into github_resource_threads (channel_id, repository_id, resource_kind, resource_number, resource_url, thread_root_id, head_sha) values ($1, 'repo-1', 'pull_request', 70001, 'https://github.com/vllm-project/vllm/pull/70001', $2, 'old')",
+        )
+        .bind(channel_id).bind(stale_pr_root)
+        .execute(&pool).await.unwrap();
+        sqlx::query(
+            "insert into github_reference_state_cache (repository_key, number, kind, name_with_owner, title, url, state, state_reason, is_draft, checks_status, github_updated_at, fetched_at) values ('vllm-project/vllm', 70001, 'pull', 'vllm-project/vllm', 'Stale Open PR', 'https://github.com/vllm-project/vllm/pull/70001', 'open', '', 0, 'success', $1, $1)",
+        )
+        .bind(now)
+        .execute(&pool).await.unwrap();
+
+        // 5. Stale legacy unclosed task (50h ago, status = 'in_progress') -> decayed (> 48h).
+        let stale_task_root = Uuid::new_v4();
+        sqlx::query("insert into messages (id, channel_id, sender_name, sender_role, body, is_task, created_at) values ($1, $2, 'Dylan', 'owner', 'Legacy unfinished task', true, $3)")
+            .bind(stale_task_root).bind(channel_id).bind(fifty_hours_ago)
+            .execute(&pool).await.unwrap();
+        for offset in [1_i64, 2] {
+            sqlx::query("insert into messages (id, channel_id, thread_root_id, sender_agent_id, sender_name, sender_role, body, created_at) values ($1, $2, $3, $4, 'Arch', 'agent', 'Old task reply', $5)")
+                .bind(Uuid::new_v4()).bind(channel_id).bind(stale_task_root).bind(agent_id)
+                .bind(fifty_hours_ago + Duration::minutes(offset))
+                .execute(&pool).await.unwrap();
+        }
+        sqlx::query(
+            "insert into tasks (message_id, channel_id, title, status, assignee_agent_id, version, created_at, updated_at) values ($1, $2, 'Legacy unfinished task', 'in_progress', $3, 1, $4, $4)",
+        )
+        .bind(stale_task_root).bind(channel_id).bind(agent_id).bind(fifty_hours_ago)
+        .execute(&pool).await.unwrap();
+
+        // 6. Merged GitHub PR review thread -> auto-archived even if recent!
         let merged_pr_root = Uuid::new_v4();
         sqlx::query("insert into messages (id, channel_id, sender_name, sender_role, body, is_task, created_at) values ($1, $2, 'Dylan', 'owner', 'Review PR #74264', true, $3)")
             .bind(merged_pr_root).bind(channel_id).bind(now - Duration::hours(2))
@@ -733,13 +787,24 @@ mod tests {
         .bind(now)
         .execute(&pool).await.unwrap();
 
+        // 7. Stale thread (> 48h) with active running work -> stays active!
+        let live_stale_root = Uuid::new_v4();
+        sqlx::query("insert into messages (id, channel_id, sender_name, sender_role, body, created_at) values ($1, $2, 'Dylan', 'owner', 'Long running investigation', $3)")
+            .bind(live_stale_root).bind(channel_id).bind(fifty_hours_ago)
+            .execute(&pool).await.unwrap();
+        sqlx::query(
+            "insert into agent_work_items (agent_id, channel_id, thread_root_id, title, status, context) values ($1, $2, $3, 'Investigating', 'running', '')",
+        )
+        .bind(agent_id).bind(channel_id).bind(live_stale_root)
+        .execute(&pool).await.unwrap();
+
         let active = load_active_topics_at(&pool, Some(channel_id), false, now)
             .await
             .unwrap();
         let active_ids: Vec<Uuid> = active.iter().map(|t| t.thread_root_id).collect();
-        assert_eq!(active_ids, vec![recent_root, open_pr_root]);
-        assert_eq!(active[1].title, "Rust Frontend LoRA");
-        assert_eq!(active[1].github_state.as_deref(), Some("open"));
+        assert_eq!(active_ids, vec![open_pr_root, recent_root, live_stale_root]);
+        assert_eq!(active[0].title, "Rust Frontend LoRA");
+        assert_eq!(active[0].github_state.as_deref(), Some("open"));
 
         // Pinning the decayed quick thread brings it to the top with a custom title.
         update_thread_topic_in_pool(
@@ -779,6 +844,35 @@ mod tests {
             .iter()
             .any(|t| t.thread_root_id == recent_root));
 
+        // Restoring an auto-decayed topic brings it back to Active (pinned).
+        let restored = update_thread_topic_in_pool(
+            &pool,
+            stale_task_root,
+            UpdateThreadTopicPatch {
+                title: None,
+                pinned: None,
+                archived: Some(false),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(restored.pinned);
+
+        // Posting a fresh reply on stale_pr_root reawakens it back into Active automatically.
+        sqlx::query("insert into messages (id, channel_id, thread_root_id, sender_agent_id, sender_name, sender_role, body, created_at) values ($1, $2, $3, $4, 'Arch', 'agent', 'New follow-up', $5)")
+            .bind(Uuid::new_v4()).bind(channel_id).bind(stale_pr_root).bind(agent_id)
+            .bind(now - Duration::minutes(5))
+            .execute(&pool).await.unwrap();
+        let after_reawaken = load_active_topics_at(&pool, Some(channel_id), false, now)
+            .await
+            .unwrap();
+        assert!(after_reawaken
+            .iter()
+            .any(|t| t.thread_root_id == stale_pr_root));
+        assert!(after_reawaken
+            .iter()
+            .any(|t| t.thread_root_id == stale_task_root && t.pinned));
+
         let with_archived = load_active_topics_at(&pool, Some(channel_id), true, now)
             .await
             .unwrap();
@@ -788,6 +882,53 @@ mod tests {
         assert!(with_archived
             .iter()
             .any(|t| t.thread_root_id == merged_pr_root && t.is_archived));
+        drop_test_schema(pool, schema).await;
+    }
+
+    #[tokio::test]
+    async fn stale_unread_thread_decays_out_of_active_after_48h() {
+        let Some((pool, schema)) = test_pool().await else {
+            return;
+        };
+        let now = Utc::now();
+        let channel_id = Uuid::new_v4();
+        sqlx::query("insert into channels (id, name, description, kind) values ($1, 'lantor-dev', '', 'channel')")
+            .bind(channel_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let agent_id = Uuid::new_v4();
+        sqlx::query("insert into agents (id, handle, display_name, role) values ($1, 'neon', 'Neon', 'agent')")
+            .bind(agent_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // No channel_read_state row => agent replies remain unread (agent_unread_count > 0).
+        let stale_unread_root = Uuid::new_v4();
+        let three_days_ago = now - Duration::days(3);
+        sqlx::query("insert into messages (id, channel_id, sender_name, sender_role, body, created_at) values ($1, $2, 'Dylan', 'owner', 'Old unread thread', $3)")
+            .bind(stale_unread_root).bind(channel_id).bind(three_days_ago)
+            .execute(&pool).await.unwrap();
+        for offset in [1_i64, 2] {
+            sqlx::query("insert into messages (id, channel_id, thread_root_id, sender_agent_id, sender_name, sender_role, body, created_at) values ($1, $2, $3, $4, 'Neon', 'agent', 'Unread reply', $5)")
+                .bind(Uuid::new_v4()).bind(channel_id).bind(stale_unread_root).bind(agent_id)
+                .bind(three_days_ago + Duration::minutes(offset))
+                .execute(&pool).await.unwrap();
+        }
+
+        let active = load_active_topics_at(&pool, Some(channel_id), false, now)
+            .await
+            .unwrap();
+        assert!(active.is_empty(), "stale thread with old unread count must decay out of Active");
+
+        let archived = load_active_topics_at(&pool, Some(channel_id), true, now)
+            .await
+            .unwrap();
+        assert_eq!(archived.len(), 1);
+        assert_eq!(archived[0].thread_root_id, stale_unread_root);
+        assert!(archived[0].agent_unread_count > 0);
+        assert!(archived[0].is_archived);
         drop_test_schema(pool, schema).await;
     }
 

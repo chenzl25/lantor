@@ -29,11 +29,20 @@ export type TopicFilterCriteria = {
 };
 
 const ACTIVE_WORK_STATUSES = new Set(["queued", "running", "cancelling"]);
+export const MULTI_TURN_TOPIC_DECAY_MS = 48 * 60 * 60 * 1000;
+export const SINGLE_REPLY_TOPIC_DECAY_MS = 12 * 60 * 60 * 1000;
 
 function timestampMs(value: string | null | undefined): number {
   if (!value) return 0;
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function isDecayedByActivity(replyCount: number, latestAt: string, nowMs: number): boolean {
+  const latestMs = timestampMs(latestAt);
+  if (latestMs <= 0) return true;
+  const limitMs = replyCount >= 2 ? MULTI_TURN_TOPIC_DECAY_MS : SINGLE_REPLY_TOPIC_DECAY_MS;
+  return nowMs - latestMs > limitMs;
 }
 
 export function isOpenGithubTopic(topic: Pick<ActiveTopic, "github_url" | "github_state">): boolean {
@@ -127,12 +136,17 @@ export function enrichActiveTopics(input: {
     const legacyTask = !topic.github_url
       ? ((topic.task_id ? tasksById.get(topic.task_id) : undefined) ?? tasksByRoot.get(topic.thread_root_id) ?? null)
       : null;
-    const hasLiveAttention = workingAgents.length > 0 || openDecisions.length > 0 || liveUnreadCount > 0;
+    const hasLiveAttention = workingAgents.length > 0 || openDecisions.length > 0;
     const archivedCutoffMs = timestampMs(topic.archived_at);
-    const manuallyArchived = Boolean(topic.archived_at) && !topic.pinned && timestampMs(liveLatestAt) <= archivedCutoffMs;
+    const liveLatestMs = timestampMs(liveLatestAt);
+    const topicLatestMs = timestampMs(topic.latest_activity_at);
+    const manuallyArchived = Boolean(topic.archived_at) && !topic.pinned && liveLatestMs <= archivedCutoffMs;
+    const githubState = topic.github_state?.toLowerCase();
+    const githubClosed = githubState === "merged" || githubState === "closed";
+    const reawakenedByLiveReply = !githubClosed && liveLatestMs > topicLatestMs && liveReplyCount >= 1;
     const isArchived = manuallyArchived
       ? true
-      : topic.pinned || hasLiveAttention
+      : topic.pinned || hasLiveAttention || reawakenedByLiveReply
         ? false
         : topic.is_archived;
 
@@ -260,7 +274,9 @@ export function fallbackTopicsFromBootstrap(input: {
   tasks: readonly Task[];
   threadActivities: readonly ThreadActivity[];
   messages: readonly Message[];
+  nowMs?: number;
 }): ActiveTopic[] {
+  const nowMs = input.nowMs ?? Date.now();
   const channelsById = new Map(input.channels.map((channel) => [channel.id, channel]));
   const activitiesByRoot = new Map(
     input.threadActivities.map((activity) => [activity.thread_root_id, activity]),
@@ -275,6 +291,8 @@ export function fallbackTopicsFromBootstrap(input: {
     seenRoots.add(task.message_id);
     const activity = activitiesByRoot.get(task.message_id);
     const root = messagesById.get(task.message_id);
+    const replyCount = activity?.reply_count ?? 0;
+    const latestAt = activity?.latest_activity_at ?? task.updated_at;
     topics.push({
       thread_root_id: task.message_id,
       channel_id: task.channel_id,
@@ -286,15 +304,15 @@ export function fallbackTopicsFromBootstrap(input: {
       latest_preview: "",
       latest_sender_name: task.assignee_name ?? root?.sender_name ?? "",
       latest_sender_role: "agent",
-      reply_count: activity?.reply_count ?? 0,
+      reply_count: replyCount,
       agent_unread_count: activity?.agent_unread_count ?? 0,
       open_decision_count: 0,
       has_active_work: false,
       created_at: task.created_at,
-      latest_activity_at: activity?.latest_activity_at ?? task.updated_at,
+      latest_activity_at: latestAt,
       pinned: false,
       archived_at: null,
-      is_archived: task.status === "done",
+      is_archived: task.status === "done" || isDecayedByActivity(replyCount, latestAt, nowMs),
       participants: activity?.participants ?? [],
       github_url: task.github_url ?? null,
       github_kind: null,
@@ -316,6 +334,7 @@ export function fallbackTopicsFromBootstrap(input: {
     if (!channel) continue;
     const root = messagesById.get(activity.thread_root_id);
     const firstLine = root?.body.split("\n").map((s) => s.trim()).find(Boolean) ?? "Active thread";
+    const replyCount = activity.reply_count ?? 0;
     topics.push({
       thread_root_id: activity.thread_root_id,
       channel_id: activity.channel_id,
@@ -327,7 +346,7 @@ export function fallbackTopicsFromBootstrap(input: {
       latest_preview: "",
       latest_sender_name: root?.sender_name ?? "",
       latest_sender_role: root?.sender_role ?? "owner",
-      reply_count: activity.reply_count ?? 0,
+      reply_count: replyCount,
       agent_unread_count: activity.agent_unread_count ?? 0,
       open_decision_count: 0,
       has_active_work: false,
@@ -335,7 +354,7 @@ export function fallbackTopicsFromBootstrap(input: {
       latest_activity_at: activity.latest_activity_at,
       pinned: false,
       archived_at: null,
-      is_archived: false,
+      is_archived: replyCount === 0 || isDecayedByActivity(replyCount, activity.latest_activity_at, nowMs),
       participants: activity.participants ?? [],
       github_url: null,
       github_kind: null,
