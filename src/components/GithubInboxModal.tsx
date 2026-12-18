@@ -70,6 +70,12 @@ import type {
 import { formatRelativeTime, formatTime } from "../ui-utils";
 import { DialogHeader } from "./DialogHeader";
 import { DialogSurface } from "./DialogSurface";
+import {
+  GithubLookupCard,
+  invalidateGithubResourceLookup,
+  useGithubResourceLookup,
+} from "./GithubLookupCard";
+import { parseGithubLookupInput } from "../github-lookup";
 import { GithubInboxRow, GithubInboxTableHeader } from "./GithubInboxRow";
 import { GithubReviewDialog, type GithubReviewTarget } from "./GithubReviewDialog";
 
@@ -253,6 +259,29 @@ export function GithubInboxModal({
   }, [contextForItem, detailVersion, lookupVersion, openOnly, trimmedQuery, typeFilter, unreadScopedItems]);
 
   const highlightTerms = useMemo(() => githubInboxSearchHighlightTerms(trimmedQuery), [trimmedQuery]);
+  const parsedLookupTarget = useMemo(
+    () =>
+      parseGithubLookupInput(trimmedQuery, {
+        references,
+        defaultRepository: repository || null,
+        boundRepositories,
+      }),
+    [boundRepositories, references, repository, trimmedQuery],
+  );
+  const lookupSuppressed = useMemo(() => {
+    if (!parsedLookupTarget) return true;
+    return visibleItems.some(
+      (item) =>
+        item.number === parsedLookupTarget.number &&
+        item.repository.toLowerCase() === parsedLookupTarget.repository.toLowerCase(),
+    );
+  }, [parsedLookupTarget, visibleItems]);
+  const resourceLookup = useGithubResourceLookup(parsedLookupTarget, {
+    suppressed: lookupSuppressed,
+  });
+  const hasLookupCard = Boolean(
+    resourceLookup.target && (resourceLookup.loading || resourceLookup.result || resourceLookup.error),
+  );
   const hasTransientFilter = Boolean(
     filter !== "participating" || repository || unreadOnly || openOnly || typeFilter !== "all" || includeHiddenForSearch,
   );
@@ -565,6 +594,24 @@ export function GithubInboxModal({
     }
   }
 
+  async function rereviewLookupPull(
+    targetChannelId: string,
+    repo: string,
+    pullNumber: number,
+  ) {
+    if (rereviewingThreadId !== null) return;
+    setRereviewingThreadId(`lookup:${repo}#${pullNumber}`);
+    setActionError(null);
+    try {
+      invalidateGithubResourceLookup(repo, pullNumber);
+      await onRereviewPullRequest(targetChannelId, pullNumber, repo);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setRereviewingThreadId(null);
+    }
+  }
+
   function showAllSearchMatches() {
     setFilter("participating");
     setRepository("");
@@ -775,11 +822,17 @@ export function GithubInboxModal({
                 type="search"
                 value={searchQuery}
                 onChange={(event) => setSearchQuery(event.target.value)}
-                placeholder="Search title, #number, @author, org, repo…"
+                placeholder="Search notifications or paste PR/issue URL (e.g. vllm#71360)…"
                 aria-label="Search GitHub notifications"
                 enterKeyHint="search"
                 autoComplete="off"
                 spellCheck={false}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && resourceLookup.target) {
+                    event.preventDefault();
+                    resourceLookup.lookupNow();
+                  }
+                }}
               />
               {searchQuery ? (
                 <button
@@ -1048,7 +1101,34 @@ export function GithubInboxModal({
               </div>
             )}
 
+            <GithubLookupCard
+              state={resourceLookup}
+              canReviewInChannel={(targetChannelId) => reviewAgents(targetChannelId).length > 0}
+              rereviewing={
+                resourceLookup.result?.pull_request != null &&
+                rereviewingThreadId ===
+                  `lookup:${resourceLookup.result.repository}#${resourceLookup.result.pull_request.number}`
+              }
+              onOpenUrl={onOpenUrl}
+              onOpenThread={onOpenThread}
+              onReviewPullRequest={(targetChannelId, repo, pr) => {
+                setReview({
+                  channelId: targetChannelId,
+                  target: {
+                    repository: repo,
+                    number: pr.number,
+                    title: pr.title,
+                    authorLogin: pr.author_login,
+                  },
+                });
+              }}
+              onRereviewPullRequest={(targetChannelId, repo, pr) =>
+                void rereviewLookupPull(targetChannelId, repo, pr.number)
+              }
+            />
+
             {visibleItems.length === 0 ? (
+              hasLookupCard ? null : (
               <div className="search-empty github-inbox-empty">
                 <Github size={34} />
                 {!inbox?.enabled || (refreshing && items.length === 0) ? (
@@ -1170,6 +1250,7 @@ export function GithubInboxModal({
                   </>
                 )}
               </div>
+              )
             ) : (
               <>
                 <div className="github-inbox-list">
@@ -1223,9 +1304,10 @@ export function GithubInboxModal({
       <GithubReviewDialog
         target={review?.target ?? null}
         agents={review ? reviewAgents(review.channelId) : []}
-        onStart={(agentId, focus) =>
-          onCreateReviewTask(review!.channelId, review!.target.number, agentId, focus)
-        }
+        onStart={(agentId, focus) => {
+          invalidateGithubResourceLookup(review!.target.repository, review!.target.number);
+          return onCreateReviewTask(review!.channelId, review!.target.number, agentId, focus);
+        }}
         onClose={() => setReview(null)}
       />
     </DialogSurface>

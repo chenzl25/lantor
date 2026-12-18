@@ -29,6 +29,7 @@ import type {
   GithubIssueTaskResult,
   GithubRepositoryBinding,
   GithubRereviewTaskResult,
+  GithubResourceLookupResult,
   GithubReviewTaskResult,
   LaunchAgentStatus,
   Message,
@@ -312,6 +313,14 @@ export type ApiContract = {
     };
     result: GithubIssueDetail;
   };
+  lookup_github_resource: {
+    args: {
+      channelId?: string | null;
+      repository?: string | null;
+      number: number;
+    };
+    result: GithubResourceLookupResult;
+  };
   bind_github_repository: {
     args: {
       channelId: string;
@@ -535,6 +544,7 @@ const API_COMMAND_NAMES = {
   refresh_github_issue_queue: true,
   mark_github_review_attention_read: true,
   load_github_issue_detail: true,
+  lookup_github_resource: true,
   bind_github_repository: true,
   create_github_review_task: true,
   rereview_github_pull_request: true,

@@ -46,8 +46,9 @@ use crate::application::{
         self as github_commands, BindGithubRepositoryRequest, CreateGithubIssueTaskRequest,
         CreateGithubReviewTaskRequest, GithubChannelRequest, GithubInboxRepositoryRequest,
         GithubInboxThreadRequest, GithubIssueRequest, LookupGithubInboxDetailsRequest,
-        LookupGithubReferencesRequest, RereviewGithubPullRequestRequest,
-        SetGithubReferenceAliasRequest, UpdateGithubInboxPreferencesRequest,
+        LookupGithubReferencesRequest, LookupGithubResourceRequest,
+        RereviewGithubPullRequestRequest, SetGithubReferenceAliasRequest,
+        UpdateGithubInboxPreferencesRequest,
     },
     inbox::{self as inbox_commands, InboxItemsRequest, MarkChannelReadRequest},
     messages::{
@@ -384,6 +385,10 @@ fn api_router(state: Arc<WebState>) -> Router {
         .route(
             "/api/load_github_issue_detail",
             post(api_load_github_issue_detail).layer(CompressionLayer::new()),
+        )
+        .route(
+            "/api/lookup_github_resource",
+            post(api_lookup_github_resource).layer(CompressionLayer::new()),
         )
         .route(
             "/api/bind_github_repository",
@@ -1025,6 +1030,16 @@ async fn api_load_github_issue_detail(
     Json(request): Json<GithubIssueRequest>,
 ) -> Result<impl IntoResponse, Response> {
     github_commands::load_github_issue_detail(&state.pool, request)
+        .await
+        .map(Json)
+        .map_err(api_error)
+}
+
+async fn api_lookup_github_resource(
+    State(state): State<Arc<WebState>>,
+    Json(request): Json<LookupGithubResourceRequest>,
+) -> Result<impl IntoResponse, Response> {
+    github_commands::lookup_github_resource(&state.pool, request)
         .await
         .map(Json)
         .map_err(api_error)

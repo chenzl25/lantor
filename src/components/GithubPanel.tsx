@@ -83,6 +83,12 @@ import type {
 import { GithubInboxRow } from "./GithubInboxRow";
 import { GithubIssueDrawer } from "./GithubIssueDrawer";
 import {
+  GithubLookupCard,
+  invalidateGithubResourceLookup,
+  useGithubResourceLookup,
+} from "./GithubLookupCard";
+import { parseGithubLookupInput } from "../github-lookup";
+import {
   GithubIssueTableRow,
   GithubPullTableRow,
   GithubTableHeader,
@@ -112,6 +118,14 @@ type GithubPanelProps = {
   onMarkInboxRead: (threadId: string) => Promise<void>;
   onMarkInboxDone: (threadId: string) => Promise<void>;
   onMarkRepositoryRead: (repository: string) => Promise<void>;
+  reviewAgentsForChannel?: (channelId: string) => Agent[];
+  onCreateReviewTaskInChannel?: (
+    channelId: string,
+    pullNumber: number,
+    agentId: string,
+    focus?: string,
+  ) => Promise<GithubReviewTaskResult>;
+  onOpenAnyThread?: (threadRootId: string) => void;
 };
 
 /** What the panel takes from the GitHub inbox, passed through the conversation. */
@@ -125,6 +139,9 @@ export type GithubPanelInboxProps = Pick<
   | "onMarkInboxRead"
   | "onMarkInboxDone"
   | "onMarkRepositoryRead"
+  | "reviewAgentsForChannel"
+  | "onCreateReviewTaskInChannel"
+  | "onOpenAnyThread"
 >;
 
 type GithubResource = "pulls" | "issues";
@@ -219,6 +236,9 @@ export function GithubPanel({
   onMarkInboxRead,
   onMarkInboxDone,
   onMarkRepositoryRead,
+  reviewAgentsForChannel,
+  onCreateReviewTaskInChannel,
+  onOpenAnyThread,
 }: GithubPanelProps) {
   const [overview, setOverview] = useState<GithubChannelOverview | null>(
     () => getCachedGithubOverview(channel.id),
@@ -235,7 +255,14 @@ export function GithubPanel({
   const [bindingBusy, setBindingBusy] = useState(false);
   const [bindingError, setBindingError] = useState<string | null>(null);
   const [reviewTarget, setReviewTarget] = useState<
-    { number: number; title: string; authorLogin: string | null; authorOrg?: string | null } | null
+    {
+      channelId: string;
+      repository: string;
+      number: number;
+      title: string;
+      authorLogin: string | null;
+      authorOrg?: string | null;
+    } | null
   >(null);
   const [markingAllRead, setMarkingAllRead] = useState(false);
   const [refreshingInbox, setRefreshingInbox] = useState(false);
@@ -519,15 +546,37 @@ export function GithubPanel({
   }
 
   function chooseReviewAgent(pullRequest: GithubPullRequest) {
-    const detail = boundRepository
-      ? getGithubInboxDetail(githubInboxDetailKey(boundRepository, pullRequest.number))
-      : null;
+    if (!boundRepository) return;
+    const detail = getGithubInboxDetail(githubInboxDetailKey(boundRepository, pullRequest.number));
     setReviewTarget({
+      channelId: channel.id,
+      repository: boundRepository,
       number: pullRequest.number,
       title: pullRequest.title,
       authorLogin: pullRequest.author_login,
       authorOrg: detail?.author_org || null,
     });
+  }
+
+  function focusPullLookupInput() {
+    setActiveResource("pulls");
+    window.requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    });
+  }
+
+  function agentsForTargetChannel(targetChannelId: string): Agent[] {
+    if (targetChannelId === channel.id) return agents;
+    return reviewAgentsForChannel ? reviewAgentsForChannel(targetChannelId) : [];
+  }
+
+  function openResolvedThread(threadRootId: string, targetChannelId: string | null) {
+    if (targetChannelId && targetChannelId !== channel.id && onOpenAnyThread) {
+      onOpenAnyThread(threadRootId);
+      return;
+    }
+    onOpenThread(threadRootId);
   }
 
   /** The notification about a pull request or issue, if the inbox has one. */
@@ -587,6 +636,7 @@ export function GithubPanel({
       const repository = notificationItem?.repository ?? boundRepository;
       if (repository) {
         updateGithubInboxDetailHeadSha(repository, pullNumber, result.head_sha);
+        invalidateGithubResourceLookup(repository, pullNumber);
       }
       if (targetChannelId === channel.id) {
         setOverview((current) => {
@@ -841,6 +891,46 @@ export function GithubPanel({
     ? Math.max(0, allMatchingNotifications.length - filteredNotifications.length)
     : 0;
 
+  const activeLookupQuery = activeResource === "pulls"
+    ? trimmedPullRequestSearch
+    : activeResource === "issues"
+      ? trimmedIssueSearch
+      : trimmedNotificationSearch;
+  const parsedLookupTarget = useMemo(
+    () =>
+      parseGithubLookupInput(activeLookupQuery, {
+        references,
+        channelId: channel.id,
+        defaultRepository: boundRepository,
+        preferredKind: activeResource === "pulls" ? "pull" : activeResource === "issues" ? "issue" : null,
+      }),
+    [activeLookupQuery, activeResource, boundRepository, channel.id, references],
+  );
+  const lookupSuppressed = useMemo(() => {
+    if (!parsedLookupTarget) return true;
+    const sameBoundRepo =
+      Boolean(boundRepository) &&
+      parsedLookupTarget.repository.toLowerCase() === boundRepository!.toLowerCase();
+    if (activeResource === "pulls") {
+      return sameBoundRepo && filteredPullRequests.some((pr) => pr.number === parsedLookupTarget.number);
+    }
+    if (activeResource === "issues") {
+      return sameBoundRepo && filteredIssues.some((issue) => issue.number === parsedLookupTarget.number);
+    }
+    return filteredNotifications.some(
+      (item) =>
+        item.number === parsedLookupTarget.number &&
+        item.repository.toLowerCase() === parsedLookupTarget.repository.toLowerCase(),
+    );
+  }, [activeResource, boundRepository, filteredIssues, filteredNotifications, filteredPullRequests, parsedLookupTarget]);
+  const resourceLookup = useGithubResourceLookup(parsedLookupTarget, {
+    channelId: channel.id,
+    suppressed: lookupSuppressed,
+  });
+  const hasLookupCard = Boolean(
+    resourceLookup.target && (resourceLookup.loading || resourceLookup.result || resourceLookup.error),
+  );
+
   const activeRowKeys = useMemo(() => {
     if (activeResource === "pulls") return filteredPullRequests.map((pr) => `pull:${pr.number}`);
     if (activeResource === "issues") return filteredIssues.map((issue) => `issue:${issue.number}`);
@@ -1092,6 +1182,17 @@ export function GithubPanel({
               </span>
             </div>
             <div className="github-toolbar-actions">
+              {agents.length > 0 && (
+                <button
+                  type="button"
+                  className="github-toolbar-review-pr"
+                  onClick={focusPullLookupInput}
+                  title="Review any pull request by URL or #number"
+                >
+                  <GitPullRequest size={15} />
+                  Review PR
+                </button>
+              )}
               <button
                 type="button"
                 disabled={showingNotifications ? refreshingInbox : Boolean(refreshingResource)}
@@ -1162,9 +1263,15 @@ export function GithubPanel({
                     type="search"
                     value={notificationSearch}
                     onChange={(event) => setNotificationSearch(event.target.value)}
-                    placeholder="Search title, #number, @author, org, review:, is:open…"
+                    placeholder="Search notifications or paste PR/issue URL (e.g. #71360)…"
                     aria-label="Search GitHub notifications"
                     enterKeyHint="search"
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && resourceLookup.target) {
+                        event.preventDefault();
+                        resourceLookup.lookupNow();
+                      }
+                    }}
                   />
                   {notificationSearch ? (
                     <button
@@ -1251,13 +1358,44 @@ export function GithubPanel({
                   {notificationError ?? inbox?.error}
                 </div>
               )}
+              <GithubLookupCard
+                state={resourceLookup}
+                canReviewInChannel={(targetChannelId) => agentsForTargetChannel(targetChannelId).length > 0}
+                rereviewing={
+                  resourceLookup.result?.pull_request != null &&
+                  rereviewingPullNumber === resourceLookup.result.pull_request.number
+                }
+                onOpenUrl={(url) => void openGithubUrl(url)}
+                onOpenThread={(threadRootId) =>
+                  openResolvedThread(threadRootId, resourceLookup.result?.channel_id ?? null)
+                }
+                onReviewPullRequest={(targetChannelId, repo, pr) => {
+                  setReviewTarget({
+                    channelId: targetChannelId,
+                    repository: repo,
+                    number: pr.number,
+                    title: pr.title,
+                    authorLogin: pr.author_login,
+                  });
+                }}
+                onRereviewPullRequest={(targetChannelId, _repo, pr) =>
+                  void rereviewPullByNumber(pr.number, targetChannelId)
+                }
+                onInspectIssue={(targetChannelId, issue) => {
+                  if (targetChannelId === channel.id) openIssue(issue);
+                  else void openGithubUrl(issue.url);
+                }}
+              />
               {notifications.length === 0 ? (
+                hasLookupCard ? null : (
                 <div className="empty-state compact github-empty-state">
                   <Bell size={32} />
                   <h2>No notifications</h2>
                   <p>Review requests, mentions and replies on {binding.name_with_owner} show up here.</p>
                 </div>
+                )
               ) : filteredNotifications.length === 0 ? (
+                hasLookupCard ? null : (
                 <div className="empty-state compact github-empty-state">
                   <Bell size={32} />
                   <h2>No matching notifications</h2>
@@ -1306,6 +1444,7 @@ export function GithubPanel({
                     )}
                   </div>
                 </div>
+                )
               ) : (
                 <>
                   <div className="github-notification-list github-inbox-list">
@@ -1339,6 +1478,8 @@ export function GithubPanel({
                           }}
                           onReview={reviewable
                             ? (target, authorLogin, authorOrg) => setReviewTarget({
+                                channelId: channel.id,
+                                repository: target.repository,
                                 number: target.number!,
                                 title: target.title,
                                 authorLogin: authorLogin ?? null,
@@ -1387,9 +1528,15 @@ export function GithubPanel({
                     type="search"
                     value={pullRequestSearch}
                     onChange={(event) => setPullRequestSearch(event.target.value)}
-                    placeholder="Search title, #number, @author, org, review:, checks:, is:draft…"
+                    placeholder="Search PRs or paste PR URL / #number (e.g. #71360)…"
                     aria-label="Search GitHub pull requests"
                     enterKeyHint="search"
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && resourceLookup.target) {
+                        event.preventDefault();
+                        resourceLookup.lookupNow();
+                      }
+                    }}
                   />
                   {pullRequestSearch ? (
                     <button
@@ -1446,6 +1593,34 @@ export function GithubPanel({
               </div>
 
               {error && <div className="github-inline-error" role="alert">{error}</div>}
+              <GithubLookupCard
+                state={resourceLookup}
+                canReviewInChannel={(targetChannelId) => agentsForTargetChannel(targetChannelId).length > 0}
+                rereviewing={
+                  resourceLookup.result?.pull_request != null &&
+                  rereviewingPullNumber === resourceLookup.result.pull_request.number
+                }
+                onOpenUrl={(url) => void openGithubUrl(url)}
+                onOpenThread={(threadRootId) =>
+                  openResolvedThread(threadRootId, resourceLookup.result?.channel_id ?? null)
+                }
+                onReviewPullRequest={(targetChannelId, repo, pr) => {
+                  setReviewTarget({
+                    channelId: targetChannelId,
+                    repository: repo,
+                    number: pr.number,
+                    title: pr.title,
+                    authorLogin: pr.author_login,
+                  });
+                }}
+                onRereviewPullRequest={(targetChannelId, _repo, pr) =>
+                  void rereviewPullByNumber(pr.number, targetChannelId)
+                }
+                onInspectIssue={(targetChannelId, issue) => {
+                  if (targetChannelId === channel.id) openIssue(issue);
+                  else void openGithubUrl(issue.url);
+                }}
+              />
               {overview.review_requests.length === 0 &&
               refreshing &&
               !binding.review_queue_synced_at ? (
@@ -1455,15 +1630,18 @@ export function GithubPanel({
                   <p>Fetching your PRs for the first time…</p>
                 </div>
               ) : overview.review_requests.length === 0 ? (
+                hasLookupCard ? null : (
                 <div className="empty-state compact github-empty-state">
                   <GitPullRequest size={32} />
                   <h2>No open PRs</h2>
                   <p>
                     No open pull requests are currently authored by or requesting review from @
-                    {binding.review_login}.
+                    {binding.review_login}. Paste any PR URL or #number above to review it with an agent.
                   </p>
                 </div>
+                )
               ) : filteredPullRequests.length === 0 ? (
+                hasLookupCard ? null : (
                 <div className="empty-state compact github-empty-state">
                   <GitPullRequest size={32} />
                   <h2>{trimmedPullRequestSearch ? "No matching PRs" : "No open PRs"}</h2>
@@ -1506,6 +1684,7 @@ export function GithubPanel({
                     )}
                   </div>
                 </div>
+                )
               ) : (
                 <>
                   <div className="github-pull-list github-inbox-list">
@@ -1555,9 +1734,15 @@ export function GithubPanel({
                     type="search"
                     value={issueSearch}
                     onChange={(event) => setIssueSearch(event.target.value)}
-                    placeholder="Search title, #number, @author, org, label:, assignee:, is:linked…"
+                    placeholder="Search issues or paste issue URL / #number…"
                     aria-label="Search GitHub issues"
                     enterKeyHint="search"
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && resourceLookup.target) {
+                        event.preventDefault();
+                        resourceLookup.lookupNow();
+                      }
+                    }}
                   />
                   {issueSearch ? (
                     <button
@@ -1615,6 +1800,34 @@ export function GithubPanel({
               </div>
 
               {error && <div className="github-inline-error" role="alert">{error}</div>}
+              <GithubLookupCard
+                state={resourceLookup}
+                canReviewInChannel={(targetChannelId) => agentsForTargetChannel(targetChannelId).length > 0}
+                rereviewing={
+                  resourceLookup.result?.pull_request != null &&
+                  rereviewingPullNumber === resourceLookup.result.pull_request.number
+                }
+                onOpenUrl={(url) => void openGithubUrl(url)}
+                onOpenThread={(threadRootId) =>
+                  openResolvedThread(threadRootId, resourceLookup.result?.channel_id ?? null)
+                }
+                onReviewPullRequest={(targetChannelId, repo, pr) => {
+                  setReviewTarget({
+                    channelId: targetChannelId,
+                    repository: repo,
+                    number: pr.number,
+                    title: pr.title,
+                    authorLogin: pr.author_login,
+                  });
+                }}
+                onRereviewPullRequest={(targetChannelId, _repo, pr) =>
+                  void rereviewPullByNumber(pr.number, targetChannelId)
+                }
+                onInspectIssue={(targetChannelId, issue) => {
+                  if (targetChannelId === channel.id) openIssue(issue);
+                  else void openGithubUrl(issue.url);
+                }}
+              />
               {overview.issues.length === 0 &&
               refreshing &&
               !binding.issue_queue_synced_at ? (
@@ -1624,6 +1837,7 @@ export function GithubPanel({
                   <p>Issues show up after the first update.</p>
                 </div>
               ) : filteredIssues.length === 0 ? (
+                hasLookupCard ? null : (
                 <div className="empty-state compact github-empty-state">
                   <CircleDot size={32} />
                   <h2>{trimmedIssueSearch ? "No matching issues" : "No open issues"}</h2>
@@ -1668,6 +1882,7 @@ export function GithubPanel({
                     )}
                   </div>
                 </div>
+                )
               ) : (
                 <>
                   <div className="github-issue-list github-inbox-list" data-layout="issues">
@@ -1810,11 +2025,30 @@ export function GithubPanel({
       </Modal>
 
       <GithubReviewDialog
-        target={reviewTarget && binding
-          ? { repository: binding.name_with_owner, ...reviewTarget }
+        target={reviewTarget
+          ? {
+              repository: reviewTarget.repository,
+              number: reviewTarget.number,
+              title: reviewTarget.title,
+              authorLogin: reviewTarget.authorLogin,
+              authorOrg: reviewTarget.authorOrg,
+            }
           : null}
-        agents={agents}
-        onStart={(agentId, focus) => onCreateReviewTask(reviewTarget!.number, agentId, focus)}
+        agents={reviewTarget ? agentsForTargetChannel(reviewTarget.channelId) : agents}
+        onStart={async (agentId, focus) => {
+          if (!reviewTarget) return;
+          invalidateGithubResourceLookup(reviewTarget.repository, reviewTarget.number);
+          if (reviewTarget.channelId !== channel.id && onCreateReviewTaskInChannel) {
+            return onCreateReviewTaskInChannel(
+              reviewTarget.channelId,
+              reviewTarget.number,
+              agentId,
+              focus,
+            );
+          }
+          invalidateCachedGithubOverview(channel.id);
+          return onCreateReviewTask(reviewTarget.number, agentId, focus);
+        }}
         onClose={() => setReviewTarget(null)}
       />
     </div>

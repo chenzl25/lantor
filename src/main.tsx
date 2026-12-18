@@ -5745,6 +5745,7 @@ function App() {
       agentId,
       ...(trimmedFocus ? { focus: trimmedFocus } : {}),
     });
+    invalidateCachedGithubOverview(channel.id);
     dispatchNavigation({ type: "goToChannel", channelId: channel.id, tab: "chat" });
     revealThread(result.thread_root_id, channel.id);
     setFocusedMessageId(result.thread_root_id);
@@ -5758,6 +5759,7 @@ function App() {
       issueNumber,
       agentId,
     });
+    invalidateCachedGithubOverview(channel.id);
     dispatchNavigation({ type: "goToChannel", channelId: channel.id, tab: "chat" });
     revealThread(result.thread_root_id, channel.id);
     setFocusedMessageId(result.thread_root_id);
@@ -6691,6 +6693,9 @@ function App() {
           onMarkInboxRead: markGithubInboxRead,
           onMarkInboxDone: markGithubInboxDone,
           onMarkRepositoryRead: markGithubInboxRepositoryRead,
+          reviewAgentsForChannel: channelTaskAgents,
+          onCreateReviewTaskInChannel: createGithubInboxReviewTask,
+          onOpenAnyThread: openGithubInboxThread,
         }}
         setDraft={setDraft}
         addDraftAttachments={(files) => appendDraftAttachments(files, "root")}
