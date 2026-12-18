@@ -83,6 +83,11 @@ import {
   buildOwnerMentionHandles,
   countActivityFeedUnread,
 } from "./activity-feed";
+import {
+  enrichActiveTopics,
+  fallbackTopicsFromBootstrap,
+  type EnrichedTopic,
+} from "./topics";
 import { OwnerProfileModal, ownerProfileToForm, type OwnerProfileForm } from "./components/OwnerProfileModal";
 import { DEFAULT_WATCHED_APPS } from "./components/AgentTools";
 import { SavedMessagesModal } from "./components/SavedMessagesModal";
@@ -103,6 +108,9 @@ const AgentDetailDrawer = lazy(() =>
 );
 const ActivityFeedModal = lazy(() =>
   import("./components/ActivityFeedModal").then((module) => ({ default: module.ActivityFeedModal })),
+);
+const TopicsModal = lazy(() =>
+  import("./components/TopicsModal").then((module) => ({ default: module.TopicsModal })),
 );
 const ArtifactReader = lazy(() =>
   import("./components/ArtifactReader").then((module) => ({ default: module.ArtifactReader })),
@@ -191,6 +199,7 @@ import {
   DraftAttachment,
   EMPTY_AGENT_FORM,
   ActivityFeedItem,
+  ActiveTopic,
   Message,
   MessageAttachment,
   normalizeAntigravityReasoningEffortForModel,
@@ -945,6 +954,7 @@ function App() {
   const createAgentOpenedFromMobileHomeRef = useRef(false);
   const showSearchModal = activeAppModal === "search";
   const showActivityFeedModal = activeAppModal === "activity";
+  const showTopicsModal = activeAppModal === "topics";
   const showSavedModal = activeAppModal === "saved";
   const showNeedsYouModal = activeAppModal === "needs";
   const showGithubInboxModal = activeAppModal === "github";
@@ -1079,6 +1089,10 @@ function App() {
   const [threadUnreadCounts, setThreadUnreadCounts] = useState<Record<string, number>>({});
   const [dismissedActivityFeedItems, setDismissedActivityFeedItems] = useState<Record<string, string>>({});
   const [readActivityFeedItems, setReadActivityFeedItems] = useState<Record<string, string>>({});
+  const [rawActiveTopics, setRawActiveTopics] = useState<ActiveTopic[] | null>(null);
+  const [topicsLoading, setTopicsLoading] = useState(false);
+  const topicsIncludeArchivedRef = useRef(false);
+  const topicsRequestRef = useRef(0);
   const [locallyUnfollowedThreadIds, setLocallyUnfollowedThreadIds] = useState<Set<string>>(() => new Set());
   const [loadingOlderChannelIds, setLoadingOlderChannelIds] = useState<Set<string>>(() => new Set());
   const [exhaustedOlderChannelIds, setExhaustedOlderChannelIds] = useState<Set<string>>(() => new Set());
@@ -2360,12 +2374,22 @@ function App() {
           if (event.reason === "github_inbox_details_updated") {
             notifyGithubInboxDetailsUpdated();
           }
+          if (
+            event.reason === "thread_topic_updated"
+            || event.reason === "github_review_task_created"
+            || event.reason === "github_issue_task_created"
+            || event.reason === "github_inbox_updated"
+          ) {
+            void refreshActiveTopics(topicsIncludeArchivedRef.current, true);
+          }
           const scopes = scopesForRefresh(event.reason);
           if (scopes) {
-            requestUiState(
-              scopes,
-              event.reason === "agent_updated" ? { invalidateAgentDetails: true } : undefined,
-            );
+            if (scopes.length > 0) {
+              requestUiState(
+                scopes,
+                event.reason === "agent_updated" ? { invalidateAgentDetails: true } : undefined,
+              );
+            }
           }
           else requestRefresh(`Failed to recover ${APP_DISPLAY_NAME} state (${event.reason ?? "unknown event"})`);
           continue;
@@ -3117,6 +3141,7 @@ function App() {
     showCreateAgentModal,
     showCreateChannelModal,
     showActivityFeedModal,
+    showTopicsModal,
     showOwnerProfileModal,
     showSettingsModal,
     pinpointSession,
@@ -3309,6 +3334,7 @@ function App() {
     showCreateAgentModal ||
     showCreateChannelModal ||
     showActivityFeedModal ||
+    showTopicsModal ||
     Boolean(artifactViewer) ||
     showOwnerProfileModal ||
     showSettingsModal ||
@@ -3734,6 +3760,130 @@ function App() {
     dismissedActivityFeedItems,
     readActivityFeedItems,
   ]);
+
+  async function refreshActiveTopics(includeArchived = topicsIncludeArchivedRef.current, silent = false) {
+    if (includeArchived) topicsIncludeArchivedRef.current = true;
+    const requestId = topicsRequestRef.current + 1;
+    topicsRequestRef.current = requestId;
+    if (!silent) setTopicsLoading(true);
+    try {
+      const list = await apiInvoke("load_active_topics", {
+        channelId: null,
+        includeArchived: topicsIncludeArchivedRef.current,
+      });
+      if (topicsRequestRef.current !== requestId) return;
+      if (Array.isArray(list)) {
+        setRawActiveTopics(list);
+      }
+    } catch (err) {
+      if (topicsRequestRef.current !== requestId) return;
+      if (!silent) console.error("Failed to load active topics", err);
+    } finally {
+      if (topicsRequestRef.current === requestId && !silent) setTopicsLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!bootReady || !data) return;
+    const timer = window.setTimeout(() => {
+      void refreshActiveTopics(topicsIncludeArchivedRef.current, true);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [bootReady]);
+
+  useEffect(() => {
+    if (!bootReady || !data) return;
+    if (activeTab === "tasks" || showTopicsModal) {
+      void refreshActiveTopics(topicsIncludeArchivedRef.current, rawActiveTopics !== null);
+    }
+  }, [activeTab, showTopicsModal, activeChannelId, bootReady]);
+
+  const enrichedTopics = useMemo(() => {
+    if (!data) return [];
+    const baseTopics = rawActiveTopics ?? fallbackTopicsFromBootstrap({
+      channels: data.channels,
+      tasks: data.tasks,
+      threadActivities: data.thread_activities,
+      messages: visibleMessages,
+    });
+    return enrichActiveTopics({
+      topics: baseTopics,
+      agents: data.agents,
+      workItems: data.agent_work_items,
+      decisions: data.decisions ?? [],
+      threadActivities: data.thread_activities,
+      tasks: data.tasks,
+    });
+  }, [
+    data?.channels,
+    data?.tasks,
+    data?.thread_activities,
+    data?.agents,
+    data?.agent_work_items,
+    data?.decisions,
+    visibleMessages,
+    rawActiveTopics,
+  ]);
+
+  const activeTopicsCount = useMemo(
+    () => enrichedTopics.filter((topic) => !topic.is_archived).length,
+    [enrichedTopics],
+  );
+
+  const activeTopicByThreadId = useMemo(
+    () => new Map(enrichedTopics.map((topic) => [topic.thread_root_id, topic])),
+    [enrichedTopics],
+  );
+
+  async function updateThreadTopic(
+    threadRootId: string,
+    patch: { title?: string | null; pinned?: boolean | null; archived?: boolean | null },
+  ) {
+    setRawActiveTopics((current) => {
+      if (!current) return current;
+      const nowIso = new Date().toISOString();
+      return current.map((topic) => {
+        if (topic.thread_root_id !== threadRootId) return topic;
+        const nextPinned = patch.pinned !== undefined && patch.pinned !== null ? patch.pinned : (patch.archived ? false : topic.pinned);
+        const nextArchived = patch.archived !== undefined && patch.archived !== null
+          ? patch.archived
+          : (patch.pinned ? false : topic.is_archived);
+        const nextTitle = patch.title !== undefined && patch.title !== null && patch.title.trim()
+          ? patch.title.trim()
+          : topic.title;
+        return {
+          ...topic,
+          title: nextTitle,
+          custom_title: patch.title !== undefined && patch.title !== null ? Boolean(patch.title.trim()) : topic.custom_title,
+          pinned: nextPinned,
+          archived_at: nextArchived ? nowIso : null,
+          is_archived: nextArchived,
+        };
+      });
+    });
+    try {
+      await apiInvoke("update_thread_topic", {
+        threadRootId,
+        ...(patch.title !== undefined ? { title: patch.title } : {}),
+        ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
+        ...(patch.archived !== undefined ? { archived: patch.archived } : {}),
+      });
+      await refreshActiveTopics(topicsIncludeArchivedRef.current, true);
+    } catch (err) {
+      setAppError(errorMessage(err, "Couldn’t update topic"));
+      void refreshActiveTopics(topicsIncludeArchivedRef.current, true);
+    }
+  }
+
+  async function openTopicItem(topic: EnrichedTopic) {
+    if (showTopicsModal) dismissAppModal("topics");
+    try {
+      await revealMessageById(topic.thread_root_id);
+    } catch (err) {
+      setAppError(errorMessage(err, "Couldn’t open topic"));
+      console.error(err);
+    }
+  }
 
   const savedMessageIds = useMemo(() => {
     return new Set(data?.saved_messages.map((item) => item.message_id) ?? []);
@@ -4671,6 +4821,12 @@ function App() {
       hydrateActivityFeedMessages(),
       reloadUiState(["thread_activities", "read_inbox_items", "dismissed_inbox_items"]),
     ]).catch((err) => setAppError(errorMessage(err, "Couldn’t open this")));
+  }
+
+  function openTopicsModal() {
+    setMobileSidebarFocus("home");
+    dispatchNavigation({ type: "openPanel", modal: "topics" });
+    void refreshActiveTopics(topicsIncludeArchivedRef.current, false);
   }
 
   function openSavedModal() {
@@ -6194,12 +6350,14 @@ function App() {
   const workspaceCounts = {
     needs: needsYou.count,
     activity: activityFeedUnreadCount,
+    topics: activeTopicsCount,
     saved: savedUnreadCount,
     github: githubInboxUnread,
   };
   const openWorkspaceView = (view: WorkspaceViewId) => {
     if (view === "needs") openNeedsYouModal();
     else if (view === "activity") openActivityFeedModal();
+    else if (view === "topics") openTopicsModal();
     else if (view === "saved") openSavedModal();
     else openGithubInboxModal();
   };
@@ -6232,11 +6390,13 @@ function App() {
         data={data}
         channel={channel}
         activityFeedUnreadCount={activityFeedUnreadCount}
+        activeTopicsCount={activeTopicsCount}
         savedUnreadCount={savedUnreadCount}
         githubUnreadCount={githubInboxUnread}
         needsYouCount={needsYou.count}
         openSearch={openSearchModal}
         openActivityFeed={openActivityFeedModal}
+        openTopics={openTopicsModal}
         openSaved={openSavedModal}
         openGithub={openGithubInboxModal}
         openNeedsYou={openNeedsYouModal}
@@ -6330,6 +6490,33 @@ function App() {
             onDismissItems={dismissActivityFeedItems}
             onMarkAllRead={markAllActivityFeedRead}
             onClose={() => closeAppModal("activity", () => dismissAppModal("activity"))}
+          />
+        </Suspense>
+      )}
+
+      {showTopicsModal && (
+        <Suspense fallback={null}>
+          <TopicsModal
+            open={showTopicsModal}
+            desktopBack={renderWorkspaceBack(() => closeAppModal("topics", () => dismissAppModal("topics")))}
+            desktopNavigation={renderWorkspaceNavigation("topics")}
+            mobileNavigation={mobileBottomNavigation}
+            topics={enrichedTopics}
+            channels={data.channels}
+            agents={data.agents}
+            loading={topicsLoading}
+            onOpenTopic={(topic) => { void openTopicItem(topic); }}
+            onOpenGithubResource={(targetChannelId, resource) => {
+              dismissAppModal("topics");
+              openGithubResourceInChannel(targetChannelId, resource);
+            }}
+            onTogglePin={(topic) => { void updateThreadTopic(topic.thread_root_id, { pinned: !topic.pinned }); }}
+            onToggleArchive={(topic) => { void updateThreadTopic(topic.thread_root_id, { archived: !topic.is_archived }); }}
+            onRenameTopic={(topic, title) => { void updateThreadTopic(topic.thread_root_id, { title }); }}
+            onRequestArchiveLoaded={() => { void refreshActiveTopics(true, false); }}
+            onUpdateTaskStatus={updateTaskStatus}
+            onAssignTask={claimTask}
+            onClose={() => closeAppModal("topics", () => dismissAppModal("topics"))}
           />
         </Suspense>
       )}
@@ -6460,6 +6647,14 @@ function App() {
         threadUnreadCounts={threadUnreadCounts}
         threadReplySummaries={threadReplySummaries}
         visibleTasks={visibleTasks}
+        channelTopics={enrichedTopics}
+        topicsLoading={topicsLoading}
+        onOpenTopic={(topic) => { void openTopicItem(topic); }}
+        onOpenGithubResource={openGithubResourceInChannel}
+        onTogglePinTopic={(topic) => { void updateThreadTopic(topic.thread_root_id, { pinned: !topic.pinned }); }}
+        onToggleArchiveTopic={(topic) => { void updateThreadTopic(topic.thread_root_id, { archived: !topic.is_archived }); }}
+        onRenameTopic={(topic, title) => { void updateThreadTopic(topic.thread_root_id, { title }); }}
+        onRequestArchiveTopics={() => { void refreshActiveTopics(true, false); }}
         draft={draft}
         draftAttachments={draftAttachments}
         taskTitleDrafts={taskTitleDrafts}
@@ -6571,6 +6766,9 @@ function App() {
           agentWorkItems={data.agent_work_items}
           activeRoot={activeRoot}
           activeTask={activeTask}
+          activeTopic={activeRoot ? activeTopicByThreadId.get(activeRoot.id) ?? null : null}
+          onTogglePinTopic={(threadRootId, pinned) => { void updateThreadTopic(threadRootId, { pinned }); }}
+          onToggleArchiveTopic={(threadRootId, archived) => { void updateThreadTopic(threadRootId, { archived }); }}
           replies={replies}
           replyCount={typeof activeThreadReplyStart === "number" && activeThreadId
             ? Math.max(threadActivitiesByRoot.get(activeThreadId)?.reply_count ?? 0, replies.length)

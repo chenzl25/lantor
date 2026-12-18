@@ -52,6 +52,27 @@ test("needs-you collects open decisions, reviews, and stalled tasks", () => {
   assert.equal(result.count, 4, "badge counts decisions and reviews, not stalled tasks");
 });
 
+test("needs-you excludes GitHub-linked review tasks while keeping open decisions", () => {
+  const ghReviewTask: Task = {
+    ...task(99, "in_review", 4),
+    github_url: "https://github.com/vllm-project/vllm/pull/75219",
+  };
+  const ghStalledTask: Task = {
+    ...task(100, "in_progress", 200),
+    github_url: "https://github.com/vllm-project/vllm/pull/74988",
+  };
+  const result = deriveNeedsYou(
+    [decision("gh-decision", "open", 1)],
+    [ghReviewTask, ghStalledTask, task(1, "in_review", 5)],
+    [],
+    NOW,
+  );
+  assert.deepEqual(result.decisions.map((item) => item.id), ["gh-decision"]);
+  assert.deepEqual(result.reviews.map((item) => item.task.number), [1]);
+  assert.deepEqual(result.stalled, []);
+  assert.equal(result.count, 2);
+});
+
 test("needs-you tolerates bootstraps without decisions", () => {
   const result = deriveNeedsYou(undefined, [], [], NOW);
   assert.equal(result.count, 0);

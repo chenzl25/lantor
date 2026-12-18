@@ -457,7 +457,16 @@ pub(crate) async fn mark_task_after_work_item_finished(
 ) -> CommandResult<()> {
     let task_row = sqlx::query(
         r#"
-        select t.id, t.number, t.title, t.status
+        select
+            t.id,
+            t.number,
+            t.title,
+            t.status,
+            exists (
+                select 1
+                from github_resource_threads grt
+                where grt.task_id = t.id or grt.thread_root_id = t.message_id
+            ) as is_github_thread
         from agent_work_items w
         join tasks t on t.id = w.task_id
         where w.id = $1
@@ -474,8 +483,14 @@ pub(crate) async fn mark_task_after_work_item_finished(
     let task_number: i64 = task_row.get("number");
     let title: String = task_row.get("title");
     let current_status: String = task_row.get("status");
+    let is_github_thread: bool = task_row.get("is_github_thread");
 
-    if work_status == "done" && matches!(current_status.as_str(), "todo" | "in_progress") {
+    // GitHub PR/Issue review threads follow GitHub's PR/Issue lifecycle rather
+    // than flipping into local `in_review` after the first agent reply.
+    if work_status == "done"
+        && !is_github_thread
+        && matches!(current_status.as_str(), "todo" | "in_progress")
+    {
         let mut transaction = pool.begin().await.map_err(to_string)?;
         sqlx::query(
             r#"

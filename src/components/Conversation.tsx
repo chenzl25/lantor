@@ -3,10 +3,9 @@ import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
-  Flag,
   Github,
   Hash,
-  LayoutList,
+  Layers,
   MessageSquare,
   Paperclip,
   Send,
@@ -34,6 +33,8 @@ import { isCompactFollowupMessage } from "../message-grouping";
 import { messageToMarkdown } from "../message-share";
 import { appendMessageReferenceToken, messageReferenceToken, parseMessageReferences, removeMessageReferenceToken, withoutMessageReferenceTokens, type MessageReferenceKind, type ResolvedMessageReference } from "../message-references";
 import { Agent, AgentActivity, AgentRun, AgentWorkItem, AntigravitySlashCommand, Artifact, Channel, DraftAttachment, GithubIssueTaskResult, GithubReviewTaskResult, Message, OwnerProfile, Task, ThreadReplySummary } from "../types";
+import type { GithubResourceTarget } from "../github-references";
+import type { EnrichedTopic } from "../topics";
 import { formatTime, isSameCalendarDay, visibleAgentDescription, visibleChannelDescription } from "../ui-utils";
 import { ActivityProgressDock, activeProgressByAgent, indexProgress, type ActiveAgentProgress } from "./ActivityProgressDock";
 import { AgentAvatar, AgentAvatarWithProfile } from "./AgentAvatar";
@@ -43,7 +44,7 @@ import type { GithubPanelInboxProps } from "./GithubPanel";
 import { MessageActionMenu } from "./MessageActionMenu";
 import { MessageRow, type MessageRowActions, type MessageRowAction } from "./MessageRow";
 import { MessageReferencePreview, type MessageReferencePreviewItem } from "./MessageReferencePreview";
-import { TaskBoard } from "./TaskBoard";
+import { TopicsPanel } from "./TopicsPanel";
 
 const GithubPanel = lazy(() => import("./GithubPanel").then((module) => ({ default: module.GithubPanel })));
 const WikiPanel = lazy(() => import("./WikiPanel").then((module) => ({ default: module.WikiPanel })));
@@ -71,6 +72,14 @@ type ConversationProps = {
   threadUnreadCounts: Record<string, number>;
   threadReplySummaries: Record<string, ThreadReplySummary>;
   visibleTasks: Task[];
+  channelTopics: EnrichedTopic[];
+  topicsLoading?: boolean;
+  onOpenTopic: (topic: EnrichedTopic) => void;
+  onOpenGithubResource?: (channelId: string, resource: GithubResourceTarget) => void;
+  onTogglePinTopic: (topic: EnrichedTopic) => void;
+  onToggleArchiveTopic: (topic: EnrichedTopic) => void;
+  onRenameTopic: (topic: EnrichedTopic, title: string) => void;
+  onRequestArchiveTopics?: () => void;
   draft: string;
   draftAttachments: DraftAttachment[];
   taskTitleDrafts: Record<string, string>;
@@ -149,6 +158,14 @@ export function Conversation({
   threadUnreadCounts,
   threadReplySummaries,
   visibleTasks,
+  channelTopics,
+  topicsLoading = false,
+  onOpenTopic,
+  onOpenGithubResource,
+  onTogglePinTopic,
+  onToggleArchiveTopic,
+  onRenameTopic,
+  onRequestArchiveTopics,
   draft,
   draftAttachments,
   taskTitleDrafts,
@@ -519,7 +536,7 @@ export function Conversation({
         {!isDm && (
           <>
             <button className={activeTab === "tasks" ? "active" : ""} onClick={() => setActiveTab("tasks")}>
-              <LayoutList size={16} /> Tasks
+              <Layers size={16} /> Topics
             </button>
             <button
               className={`${activeTab === "github" ? "active" : ""} ${channel?.github_unread_count ? "has-unread" : ""}`}
@@ -651,9 +668,24 @@ export function Conversation({
           )}
         </div>
       ) : activeTab === "tasks" ? (
-        <TaskBoard key={channelId} tasks={visibleTasks} agents={agents} assigneeOptions={taskAssigneeOptions}
-          titleDrafts={taskTitleDrafts} onTitleChange={setTaskTitleDraft} onTitleSave={saveTaskTitle}
-          onAssign={claimTask} onStatusChange={updateTaskStatus} onOpen={openTask} />
+        <TopicsPanel
+          key={channelId}
+          mode="channel"
+          channelId={channel?.id ?? null}
+          topics={channelTopics}
+          channels={channels}
+          agents={agents}
+          assigneeOptions={taskAssigneeOptions}
+          loading={topicsLoading}
+          onOpenTopic={onOpenTopic}
+          onOpenGithubResource={onOpenGithubResource}
+          onTogglePin={onTogglePinTopic}
+          onToggleArchive={onToggleArchiveTopic}
+          onRenameTopic={onRenameTopic}
+          onRequestArchiveLoaded={onRequestArchiveTopics}
+          onUpdateTaskStatus={updateTaskStatus}
+          onAssignTask={claimTask}
+        />
       ) : activeTab === "wiki" ? (
         channel ? (
           <Suspense fallback={null}>
@@ -780,12 +812,10 @@ function ConversationComposer({
   removeDraftAttachment,
   sendRootMessage,
 }: ConversationComposerProps) {
-  const [sendAsTask, setSendAsTask] = useState(false);
   const [isComposerDragOver, setIsComposerDragOver] = useState(false);
   const composerDragDepthRef = useRef(0);
   const composerCompositionRef = useRef(false);
   const ignoreComposerCompositionEndRef = useRef(false);
-  const taskToggleHandledAtRef = useRef(0);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const shouldUseShortPlaceholder = useMobileViewport();
@@ -824,10 +854,6 @@ function ConversationComposer({
   const referencePreviewItems = useMemo(() => resolveReferencePreviewItems(text), [resolveReferencePreviewItems, text]);
 
   useEffect(() => {
-    if (isDm) setSendAsTask(false);
-  }, [isDm]);
-
-  useEffect(() => {
     composerDragDepthRef.current = 0;
     setIsComposerDragOver(false);
     closeMentionPicker();
@@ -842,29 +868,6 @@ function ConversationComposer({
     }
   }
 
-  function handleTaskToggleMouseDown(event: ReactMouseEvent<HTMLElement>) {
-    if (Date.now() - taskToggleHandledAtRef.current < 600) return;
-    preserveComposerFocus(event);
-    if (!channel) return;
-    taskToggleHandledAtRef.current = Date.now();
-    setSendAsTask((current) => !current);
-  }
-
-  function handleTaskTogglePointerDown(event: ReactPointerEvent<HTMLButtonElement>) {
-    if (event.pointerType === "mouse") return;
-    if (!channel) return;
-    event.preventDefault();
-    event.stopPropagation();
-    taskToggleHandledAtRef.current = Date.now();
-    setSendAsTask((current) => !current);
-  }
-
-  function handleTaskToggleClick() {
-    if (!channel) return;
-    if (Date.now() - taskToggleHandledAtRef.current < 600) return;
-    setSendAsTask((current) => !current);
-  }
-
   function submitComposer() {
     const body = textareaRef.current?.value ?? text;
     if (!channel || (!body.trim() && draftAttachments.length === 0)) return;
@@ -872,7 +875,7 @@ function ConversationComposer({
     composerCompositionRef.current = false;
     markCommitted("");
     if (textareaRef.current) textareaRef.current.value = "";
-    sendRootMessage(isDm ? false : sendAsTask, body, draftAttachments);
+    sendRootMessage(false, body, draftAttachments);
     closeMentionPicker();
     closeSlashPicker();
     focusComposer();
@@ -1089,26 +1092,10 @@ function ConversationComposer({
         >
           <Paperclip size={16} />
         </button>
-        {!isDm && (
-          <button
-            type="button"
-            className={`task-toggle ${sendAsTask ? "active" : ""}`}
-            title={sendAsTask ? "Send as message" : "Send as task"}
-            aria-label={sendAsTask ? "Send as message" : "Send as task"}
-            aria-pressed={sendAsTask}
-            disabled={!channel}
-            onPointerDown={handleTaskTogglePointerDown}
-            onMouseDown={handleTaskToggleMouseDown}
-            onClick={handleTaskToggleClick}
-          >
-            <Flag size={15} />
-            <span>Task</span>
-          </button>
-        )}
         <button
           className="send"
-          title={sendAsTask && !isDm ? "Create task" : "Send message"}
-          aria-label={sendAsTask && !isDm ? "Create task" : "Send message"}
+          title="Send message"
+          aria-label="Send message"
           disabled={!channel || (!text.trim() && draftAttachments.length === 0)}
           onMouseDown={preserveComposerFocus}
           onClick={submitComposer}

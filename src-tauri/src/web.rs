@@ -56,6 +56,7 @@ use crate::application::{
         SearchMessagesRequest, SendMessageRequest, SetMessageSavedRequest,
     },
     tasks::{self as task_commands, UpdateTaskStatusRequest, UpdateTaskTitleRequest},
+    topics::{self as topic_commands, LoadActiveTopicsRequest, UpdateThreadTopicRequest},
     wiki::{
         self as wiki_commands, LoadChannelWikiRequest, PublishChannelWikiRequest,
         SearchChannelWikisRequest,
@@ -291,6 +292,11 @@ fn api_router(state: Arc<WebState>) -> Router {
             "/api/load_activity_messages",
             post(api_load_activity_messages).layer(CompressionLayer::new()),
         )
+        .route(
+            "/api/load_active_topics",
+            post(api_load_active_topics).layer(CompressionLayer::new()),
+        )
+        .route("/api/update_thread_topic", post(api_update_thread_topic))
         .route(
             "/api/search_messages",
             post(api_search_messages).layer(CompressionLayer::new()),
@@ -752,6 +758,26 @@ async fn api_load_activity_messages(
     Json(request): Json<LoadActivityMessagesRequest>,
 ) -> Result<impl IntoResponse, Response> {
     message_commands::load_activity_messages(&state.pool, request)
+        .await
+        .map(Json)
+        .map_err(api_error)
+}
+
+async fn api_load_active_topics(
+    State(state): State<Arc<WebState>>,
+    Json(request): Json<LoadActiveTopicsRequest>,
+) -> Result<impl IntoResponse, Response> {
+    topic_commands::load_topics(&state.pool, request)
+        .await
+        .map(Json)
+        .map_err(api_error)
+}
+
+async fn api_update_thread_topic(
+    State(state): State<Arc<WebState>>,
+    Json(request): Json<UpdateThreadTopicRequest>,
+) -> Result<impl IntoResponse, Response> {
+    topic_commands::update_topic(&state.pool, request)
         .await
         .map(Json)
         .map_err(api_error)

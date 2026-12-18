@@ -348,9 +348,9 @@ try {
       assert.equal(await look(), resting, `${name}: no hover style on a touch screen`);
       await page.mouse.move(0, 0);
     }
-    await page.locator(".tabs button").filter({ hasText: "Tasks" }).tap();
+    await page.locator(".tabs button").filter({ hasText: "Topics" }).tap();
     await page.getByRole("combobox", { name: "Task #1 status", exact: true }).waitFor();
-    assert.deepEqual(await smallControls(page), [], `${name}: Tasks`);
+    assert.deepEqual(await smallControls(page), [], `${name}: Topics`);
     await page.locator(".tabs button").filter({ hasText: "Chat" }).tap();
 
     // 3. The thread's replies are asked for when the finger lands on its reply

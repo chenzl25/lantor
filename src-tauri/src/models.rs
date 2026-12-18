@@ -157,6 +157,52 @@ pub(crate) struct ThreadParticipant {
     pub(crate) sender_agent_id: Option<Uuid>,
 }
 
+/// Persisted user overrides for a thread promoted to or dismissed from Topics.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ThreadTopicState {
+    pub(crate) thread_root_id: Uuid,
+    pub(crate) title: String,
+    pub(crate) pinned: bool,
+    pub(crate) archived_at: Option<DateTime<Utc>>,
+    pub(crate) updated_at: DateTime<Utc>,
+}
+
+/// One active or archived conversation topic surfaced in the Topics workspace.
+#[derive(Debug, Serialize)]
+pub(crate) struct ActiveTopic {
+    pub(crate) thread_root_id: Uuid,
+    pub(crate) channel_id: Uuid,
+    pub(crate) channel_name: String,
+    pub(crate) channel_kind: String,
+    pub(crate) title: String,
+    pub(crate) custom_title: bool,
+    pub(crate) root_preview: String,
+    pub(crate) latest_preview: String,
+    pub(crate) latest_sender_name: String,
+    pub(crate) latest_sender_role: String,
+    pub(crate) reply_count: i64,
+    pub(crate) agent_unread_count: i32,
+    pub(crate) open_decision_count: i32,
+    pub(crate) has_active_work: bool,
+    pub(crate) created_at: DateTime<Utc>,
+    pub(crate) latest_activity_at: DateTime<Utc>,
+    pub(crate) pinned: bool,
+    pub(crate) archived_at: Option<DateTime<Utc>>,
+    pub(crate) is_archived: bool,
+    pub(crate) participants: Vec<ThreadParticipant>,
+    pub(crate) github_url: Option<String>,
+    pub(crate) github_kind: Option<String>,
+    pub(crate) github_number: Option<i64>,
+    pub(crate) github_repository: Option<String>,
+    pub(crate) github_state: Option<String>,
+    pub(crate) github_review_decision: Option<String>,
+    pub(crate) github_checks_status: Option<String>,
+    pub(crate) task_id: Option<Uuid>,
+    pub(crate) task_number: Option<i64>,
+    pub(crate) task_status: Option<String>,
+    pub(crate) task_assignee_id: Option<Uuid>,
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct ChannelMember {
     pub(crate) channel_id: Uuid,
