@@ -11,11 +11,12 @@ use crate::{
         load_existing_github_issue_task, load_existing_github_review_task, load_github_binding,
         load_github_commits_ahead, load_github_issue, load_github_issue_cli,
         load_github_pull_request, load_github_review_task_context,
+        lookup_github_resource as lookup_github_resource_in_pool,
         mark_github_review_attention_read as mark_github_review_attention_read_in_pool,
         refresh_github_channel_overview, refresh_github_issue_overview,
         rereview_github_review_task_record, GithubChannelOverview, GithubIssueDetail,
         GithubIssueTaskResult, GithubRepositoryBinding, GithubRereviewTaskResult,
-        GithubReviewTaskResult,
+        GithubResourceLookupResult, GithubReviewTaskResult,
     },
 };
 
@@ -218,6 +219,30 @@ pub(crate) async fn mark_github_review_attention_read(
     request: GithubChannelRequest,
 ) -> CommandResult<()> {
     mark_github_review_attention_read_in_pool(pool, request.channel_id).await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LookupGithubResourceRequest {
+    #[serde(default)]
+    pub(crate) channel_id: Option<Uuid>,
+    #[serde(default)]
+    pub(crate) repository: Option<String>,
+    pub(crate) number: i64,
+}
+
+pub(crate) async fn lookup_github_resource(
+    pool: &SqlitePool,
+    request: LookupGithubResourceRequest,
+) -> CommandResult<GithubResourceLookupResult> {
+    let _ = github_account().await?;
+    lookup_github_resource_in_pool(
+        pool,
+        request.channel_id,
+        request.repository.as_deref(),
+        request.number,
+    )
+    .await
 }
 
 pub(crate) async fn load_github_issue_detail(

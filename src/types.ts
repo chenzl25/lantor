@@ -461,6 +461,15 @@ export type GithubIssue = {
   linked_assignee_name: string | null;
 };
 
+export type GithubResourceLookupResult = {
+  kind: "pull" | "issue";
+  repository: string;
+  channel_id: string | null;
+  channel_name: string | null;
+  pull_request: GithubPullRequest | null;
+  issue: GithubIssue | null;
+};
+
 export type GithubIssueDetail = {
   number: number;
   title: string;

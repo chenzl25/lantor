@@ -21341,6 +21341,257 @@ body.resizing-column * {
   }
 }
 
+/* ==========================================================================
+   On-demand GitHub PR / Issue lookup card (channel GitHub tab & global Inbox)
+   ========================================================================== */
+
+.github-toolbar-actions button.github-toolbar-review-pr {
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+}
+
+.github-toolbar-actions button.github-toolbar-review-pr:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--line));
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-control-flat));
+}
+
+.github-lookup-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border-subtle));
+  background: var(--surface-elevated);
+}
+
+.github-lookup-card.is-loading {
+  align-items: center;
+  border-color: var(--border-subtle);
+}
+
+.github-lookup-card.is-error {
+  border-color: var(--status-danger-border);
+  background: color-mix(in srgb, var(--status-danger-soft) 45%, var(--surface-elevated));
+}
+
+.github-lookup-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-secondary);
+  font-size: var(--type-size-body);
+}
+
+.github-lookup-loading strong {
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: var(--type-size-meta);
+}
+
+.github-lookup-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.github-lookup-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.github-lookup-origin,
+.github-lookup-state,
+.github-lookup-channel,
+.github-lookup-unbound,
+.github-lookup-checks,
+.github-lookup-stale {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: var(--type-size-caption);
+  font-weight: var(--type-weight-semibold);
+  line-height: 1;
+}
+
+.github-lookup-origin {
+  background: var(--accent-soft);
+  color: var(--accent-soft-ink);
+}
+
+.github-lookup-state.is-open {
+  color: var(--status-success);
+  background: var(--status-success-soft);
+  border: 1px solid var(--status-success-border);
+}
+
+.github-lookup-state.is-draft {
+  color: var(--ink-secondary);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.github-lookup-state.is-merged {
+  color: var(--accent);
+  background: var(--bg-selected-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
+.github-lookup-state.is-closed {
+  color: var(--status-danger);
+  background: var(--status-danger-soft);
+  border: 1px solid var(--status-danger-border);
+}
+
+.github-lookup-ref {
+  font-family: var(--font-mono);
+  font-size: var(--type-size-caption);
+  color: var(--ink-secondary);
+  font-weight: var(--type-weight-semibold);
+}
+
+.github-lookup-channel {
+  background: var(--surface-subtle);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-subtle);
+}
+
+.github-lookup-unbound {
+  background: var(--surface-subtle);
+  color: var(--ink-muted);
+  border: 1px solid var(--border-subtle);
+}
+
+.github-lookup-checks.is-success {
+  color: var(--status-success);
+  background: var(--status-success-soft);
+}
+
+.github-lookup-checks.is-failure {
+  color: var(--status-danger);
+  background: var(--status-danger-soft);
+}
+
+.github-lookup-checks.is-pending,
+.github-lookup-stale {
+  color: var(--status-warning);
+  background: var(--status-warning-soft);
+}
+
+.github-lookup-title {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  color: var(--ink-primary);
+  font-size: var(--type-size-body);
+  font-weight: var(--type-weight-semibold);
+  line-height: 1.38;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.github-lookup-title:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.github-lookup-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  color: var(--ink-muted);
+  font-size: var(--type-size-meta);
+}
+
+.github-lookup-error-text {
+  margin: 0;
+  color: var(--status-danger);
+  font-size: var(--type-size-body);
+  line-height: 1.4;
+}
+
+.github-lookup-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.github-lookup-primary,
+.github-lookup-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 9px;
+  font-size: var(--type-size-meta);
+  font-weight: var(--type-weight-semibold);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.github-lookup-primary {
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.github-lookup-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.github-lookup-secondary {
+  border: 1px solid var(--line);
+  background: var(--bg-control-flat);
+  color: var(--ink-primary);
+}
+
+.github-lookup-secondary:hover:not(:disabled) {
+  border-color: var(--control-border);
+  background: var(--bg-control-hover);
+}
+
+.github-lookup-primary:disabled,
+.github-lookup-secondary:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+@media (max-width: 760px) {
+  .github-lookup-card {
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+  }
+
+  .github-lookup-actions {
+    width: 100%;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .github-lookup-primary,
+  .github-lookup-secondary {
+    min-height: 34px;
+  }
+}
+
 /* iOS zooms the page when a form control under 16px takes focus, and leaves it
    zoomed. Dialogs are portalled outside .app, so they are named too. Keep this
    rule last: a component rule of the same specificity would otherwise win. */

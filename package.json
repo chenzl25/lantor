@@ -40,6 +40,7 @@
     "test:thread-pages": "node tests/thread-pages.e2e.mjs",
     "test:thread-find": "node tests/thread-find.e2e.mjs",
     "test:github-inbox": "node tests/github-inbox.e2e.mjs",
+    "test:github-lookup": "node tests/github-lookup.e2e.mjs",
     "test:touch-bridge": "node tests/touch-bridge.e2e.mjs",
     "test:pinpoint-ui": "node tests/pinpoint-ui.e2e.mjs",
     "test:phone-controls": "node tests/phone-controls.e2e.mjs",

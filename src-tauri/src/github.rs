@@ -20,6 +20,7 @@ mod changed_files;
 mod comparisons;
 mod inbox;
 mod inbox_details;
+mod lookup;
 mod pull_requests;
 mod reference_states;
 mod references;
@@ -29,6 +30,7 @@ pub(crate) use inbox_details::{
     spawn_github_inbox_detail_prewarm, GithubInboxDetail, GithubInboxDetailKey,
     GithubInboxDetailLookup,
 };
+pub(crate) use lookup::{lookup_github_resource, GithubResourceLookupResult};
 pub(crate) use reference_states::{
     lookup_github_reference_states, GithubReferenceKey, GithubReferenceLookup,
 };
@@ -341,7 +343,7 @@ pub(crate) struct GithubIssueDetailCli {
     updated_at: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct GithubPullRequestDetail {
     number: i64,
@@ -351,6 +353,12 @@ pub(crate) struct GithubPullRequestDetail {
     head_ref_oid: String,
     #[serde(default)]
     base_ref_name: String,
+    #[serde(default)]
+    author: Option<GithubActorCli>,
+    #[serde(default)]
+    is_draft: bool,
+    #[serde(default)]
+    updated_at: String,
 }
 
 impl GithubPullRequestDetail {
@@ -1885,7 +1893,7 @@ pub(crate) async fn load_github_pull_request(
         "--repo".to_owned(),
         binding.name_with_owner.clone(),
         "--json".to_owned(),
-        "number,title,url,state,headRefOid,baseRefName".to_owned(),
+        "number,title,url,state,headRefOid,baseRefName,author,isDraft,updatedAt".to_owned(),
     ])
     .await?;
     let pull_request: GithubPullRequestDetail = parse_json(&output, "GitHub pull request")?;
@@ -2284,6 +2292,58 @@ pub(crate) async fn create_github_issue_task_record(
     .execute(&mut *transaction)
     .await
     .map_err(to_string)?;
+    let author_login = issue
+        .author
+        .as_ref()
+        .map(|author| author.login.as_str())
+        .unwrap_or("ghost");
+    let labels_json = serde_json::to_string(&issue.labels).map_err(to_string)?;
+    let assignees: Vec<&str> = issue
+        .assignees
+        .iter()
+        .map(|assignee| assignee.login.as_str())
+        .collect();
+    let assignees_json = serde_json::to_string(&assignees).map_err(to_string)?;
+    let is_related = author_login.eq_ignore_ascii_case(&binding.review_login)
+        || issue
+            .assignees
+            .iter()
+            .any(|assignee| assignee.login.eq_ignore_ascii_case(&binding.review_login));
+    sqlx::query(
+        r#"
+        insert into github_issue_cache (
+            channel_id, repository_id, queue_login, issue_number, title, url,
+            author_login, state, created_at, github_updated_at, comments_count,
+            labels_json, assignees_json, is_related
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0, $11, $12, $13)
+        on conflict(channel_id, repository_id, queue_login, issue_number) do update set
+            title = excluded.title,
+            url = excluded.url,
+            author_login = excluded.author_login,
+            state = excluded.state,
+            github_updated_at = excluded.github_updated_at,
+            labels_json = excluded.labels_json,
+            assignees_json = excluded.assignees_json,
+            cached_at = strftime('%Y-%m-%dT%H:%M:%f+00:00','now')
+        "#,
+    )
+    .bind(channel_id)
+    .bind(&binding.repository_id)
+    .bind(&binding.review_login)
+    .bind(issue.number)
+    .bind(&issue.title)
+    .bind(&issue.url)
+    .bind(author_login)
+    .bind(&issue.state)
+    .bind(&issue.created_at)
+    .bind(&issue.updated_at)
+    .bind(labels_json)
+    .bind(assignees_json)
+    .bind(is_related)
+    .execute(&mut *transaction)
+    .await
+    .map_err(to_string)?;
     let message =
         crate::message_store::load_message_patch_in_tx(&mut transaction, thread_root_id).await?;
     enqueue_ui_event_in_tx(
@@ -2406,6 +2466,54 @@ pub(crate) async fn rereview_github_review_task_record(
     )
     .bind(task_id)
     .bind(&pull_request.url)
+    .bind(&pull_request.head_ref_oid)
+    .execute(&mut *transaction)
+    .await
+    .map_err(to_string)?;
+    let author_login = pull_request
+        .author
+        .as_ref()
+        .map(|author| author.login.as_str())
+        .unwrap_or("");
+    let is_authored = author_login.eq_ignore_ascii_case(&binding.review_login);
+    let updated_at = if pull_request.updated_at.trim().is_empty() {
+        chrono::Utc::now().to_rfc3339()
+    } else {
+        pull_request.updated_at.clone()
+    };
+    sqlx::query(
+        r#"
+        insert into github_review_request_cache (
+            channel_id, repository_id, review_login, pull_number, title, url,
+            author_login, is_draft, state, github_updated_at,
+            is_review_requested, is_authored, head_sha, attention_unread
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0, $11, $12, 0)
+        on conflict(channel_id, repository_id, review_login, pull_number) do update set
+            title = excluded.title,
+            url = excluded.url,
+            author_login = case
+                when excluded.author_login <> '' then excluded.author_login
+                else github_review_request_cache.author_login
+            end,
+            is_draft = excluded.is_draft,
+            state = excluded.state,
+            github_updated_at = excluded.github_updated_at,
+            head_sha = excluded.head_sha,
+            cached_at = strftime('%Y-%m-%dT%H:%M:%f+00:00','now')
+        "#,
+    )
+    .bind(channel_id)
+    .bind(&binding.repository_id)
+    .bind(&binding.review_login)
+    .bind(pull_request.number)
+    .bind(&pull_request.title)
+    .bind(&pull_request.url)
+    .bind(author_login)
+    .bind(pull_request.is_draft)
+    .bind(&pull_request.state)
+    .bind(updated_at)
+    .bind(is_authored)
     .bind(&pull_request.head_ref_oid)
     .execute(&mut *transaction)
     .await
@@ -2575,6 +2683,54 @@ pub(crate) async fn create_github_review_task_record(
     .bind(&pull_request.url)
     .bind(thread_root_id)
     .bind(task_id)
+    .bind(&pull_request.head_ref_oid)
+    .execute(&mut *transaction)
+    .await
+    .map_err(to_string)?;
+    let author_login = pull_request
+        .author
+        .as_ref()
+        .map(|author| author.login.as_str())
+        .unwrap_or("");
+    let is_authored = author_login.eq_ignore_ascii_case(&binding.review_login);
+    let updated_at = if pull_request.updated_at.trim().is_empty() {
+        chrono::Utc::now().to_rfc3339()
+    } else {
+        pull_request.updated_at.clone()
+    };
+    sqlx::query(
+        r#"
+        insert into github_review_request_cache (
+            channel_id, repository_id, review_login, pull_number, title, url,
+            author_login, is_draft, state, github_updated_at,
+            is_review_requested, is_authored, head_sha, attention_unread
+        )
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 0, $11, $12, 0)
+        on conflict(channel_id, repository_id, review_login, pull_number) do update set
+            title = excluded.title,
+            url = excluded.url,
+            author_login = case
+                when excluded.author_login <> '' then excluded.author_login
+                else github_review_request_cache.author_login
+            end,
+            is_draft = excluded.is_draft,
+            state = excluded.state,
+            github_updated_at = excluded.github_updated_at,
+            head_sha = excluded.head_sha,
+            cached_at = strftime('%Y-%m-%dT%H:%M:%f+00:00','now')
+        "#,
+    )
+    .bind(channel_id)
+    .bind(&binding.repository_id)
+    .bind(&binding.review_login)
+    .bind(pull_request.number)
+    .bind(&pull_request.title)
+    .bind(&pull_request.url)
+    .bind(author_login)
+    .bind(pull_request.is_draft)
+    .bind(&pull_request.state)
+    .bind(updated_at)
+    .bind(is_authored)
     .bind(&pull_request.head_ref_oid)
     .execute(&mut *transaction)
     .await
@@ -2841,6 +2997,7 @@ mod tests {
             state: "OPEN".to_owned(),
             head_ref_oid: "0123456789abcdef0123456789abcdef01234567".to_owned(),
             base_ref_name: String::new(),
+            ..Default::default()
         };
         assert_eq!(
             task_body(&binding, &pull_request, None),
@@ -2935,6 +3092,7 @@ mod tests {
             state: "OPEN".to_owned(),
             head_ref_oid: "abc123".to_owned(),
             base_ref_name: String::new(),
+            ..Default::default()
         };
         assert_eq!(
             task_body(&binding, &pull_request, Some("   \n\t  ")),
@@ -2983,6 +3141,7 @@ mod tests {
                 state: "OPEN".to_owned(),
                 head_ref_oid: "abc123".to_owned(),
                 base_ref_name: "main".to_owned(),
+                ..Default::default()
             };
 
             let first = create_github_review_task_record(
@@ -3078,6 +3237,7 @@ mod tests {
                 state: "OPEN".to_owned(),
                 head_ref_oid: "abc123".to_owned(),
                 base_ref_name: "main".to_owned(),
+                ..Default::default()
             };
             let created = create_github_review_task_record(
                 &pool,
