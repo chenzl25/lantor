@@ -1,3 +1,4 @@
+import { dedupeActivityFeedForAll } from "../activity-feed";
 import { DialogHeader } from "./DialogHeader";
 import { DialogSurface } from "./DialogSurface";
 import { ArrowUp, Check, Hash, Inbox, MessageSquare, UserRound, X } from "lucide-react";
@@ -95,20 +96,27 @@ export function ActivityFeedModal({
   } | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const suppressNextClickRef = useRef(false);
-  const unreadCount = displayItems.filter((item) => item.unread).length;
+  const allDisplayItems = useMemo(() => dedupeActivityFeedForAll(displayItems), [displayItems]);
+  const unreadCount = allDisplayItems.filter((item) => item.unread).length;
   const pendingItems = useMemo(() => {
-    const displayedById = new Map(displayItems.map((item) => [item.id, item]));
-    return items.filter((item) => {
+    const scopeItems = filter === "mention"
+      ? items.filter((item) => item.kind === "mention")
+      : dedupeActivityFeedForAll(items);
+    const scopeDisplayed = filter === "mention"
+      ? displayItems.filter((item) => item.kind === "mention")
+      : allDisplayItems;
+    const displayedById = new Map(scopeDisplayed.map((item) => [item.id, item]));
+    return scopeItems.filter((item) => {
       const displayed = displayedById.get(item.id);
       if (!displayed) return true;
       return activityTimestampValue(item) > activityTimestampValue(displayed);
     });
-  }, [displayItems, items]);
+  }, [allDisplayItems, displayItems, filter, items]);
   const filteredItems = useMemo(() => {
-    if (filter === "all") return displayItems;
-    if (filter === "unread") return displayItems.filter((item) => item.unread);
+    if (filter === "all") return allDisplayItems;
+    if (filter === "unread") return allDisplayItems.filter((item) => item.unread);
     return displayItems.filter((item) => item.kind === filter);
-  }, [displayItems, filter]);
+  }, [allDisplayItems, displayItems, filter]);
   const filteredUnreadCount = filteredItems.filter((item) => item.unread).length;
   const visibleItems = useMemo(
     () => filteredItems.slice(0, visibleCount),
@@ -225,7 +233,7 @@ export function ActivityFeedModal({
     <DialogSurface label="Activity" backdropClassName="workspace-backdrop" className="activity-feed-panel workspace-panel activity-panel" onClose={onClose}>
         <DialogHeader
           title="Activity"
-          subtitle={`${displayItems.length} active · ${unreadCount} unread`}
+          subtitle={`${allDisplayItems.length} active · ${unreadCount} unread`}
           leading={desktopBack}
           center={desktopNavigation}
           closeLabel="Close activity"

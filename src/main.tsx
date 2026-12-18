@@ -78,7 +78,11 @@ import { ConfirmModal } from "./components/ConfirmModal";
 import { Conversation } from "./components/Conversation";
 import { CreateChannelModal } from "./components/CreateChannelModal";
 import { MobileBottomNav } from "./components/MobileBottomNav";
-import { buildActivityFeedItems } from "./activity-feed";
+import {
+  buildActivityFeedItems,
+  buildOwnerMentionHandles,
+  countActivityFeedUnread,
+} from "./activity-feed";
 import { OwnerProfileModal, ownerProfileToForm, type OwnerProfileForm } from "./components/OwnerProfileModal";
 import { DEFAULT_WATCHED_APPS } from "./components/AgentTools";
 import { SavedMessagesModal } from "./components/SavedMessagesModal";
@@ -340,7 +344,6 @@ const RUN_TERMINAL_STATUSES = new Set(["exited", "failed", "cancelled", "unknown
 const DEFAULT_OWNER_DISPLAY_NAME = "Me";
 const DEFAULT_OWNER_AVATAR = "dicebear:dylan:owner";
 const DEFAULT_OWNER_DESCRIPTION = "local owner";
-const OWNER_MENTION_HANDLES = ["@Theo", "@Dylan"];
 const ACTIVE_CHANNEL_STORAGE_KEY = "lantor.activeChannelId";
 const CHANNEL_THREAD_MEMORY_STORAGE_KEY = "lantor.channelThreadMemory";
 const THREAD_PANEL_WIDTH_STORAGE_KEY = "lantor.threadPanelWidth";
@@ -1849,8 +1852,12 @@ function App() {
     const requestId = activityFeedRequestRef.current + 1;
     activityFeedRequestRef.current = requestId;
     try {
+      const mentionHandles = buildOwnerMentionHandles(
+        data?.owner_profile?.display_name,
+        data?.agents ?? [],
+      );
       const messages = await apiInvoke("load_activity_messages", {
-        mentionHandles: OWNER_MENTION_HANDLES,
+        mentionHandles,
       });
       if (activityFeedRequestRef.current !== requestId) return;
 
@@ -3669,14 +3676,27 @@ function App() {
     return new Map((data?.thread_activities ?? []).map((activity) => [activity.thread_root_id, activity]));
   }, [data?.thread_activities]);
 
+  const ownerMentionHandles = useMemo(() => {
+    return buildOwnerMentionHandles(data?.owner_profile?.display_name, data?.agents ?? []);
+  }, [data?.owner_profile?.display_name, data?.agents]);
+
   const allActivityFeedItems = useMemo(() => data ? buildActivityFeedItems({
     channels: data.channels,
     agents: data.agents,
     messages: visibleMessages,
     threadActivities: data.thread_activities,
     unfollowedThreadIds: locallyUnfollowedThreadIds,
-    ownerMentionHandles: OWNER_MENTION_HANDLES,
-  }) : [], [data?.channels, data?.agents, data?.thread_activities, visibleMessages, locallyUnfollowedThreadIds]);
+    ownerMentionHandles,
+    readItems: readActivityFeedItems,
+  }) : [], [
+    data?.channels,
+    data?.agents,
+    data?.thread_activities,
+    visibleMessages,
+    locallyUnfollowedThreadIds,
+    ownerMentionHandles,
+    readActivityFeedItems,
+  ]);
 
   const activityFeedItems = useMemo(() => {
     return allActivityFeedItems
@@ -3697,8 +3717,23 @@ function App() {
   }, [allActivityFeedItems, dismissedActivityFeedItems, readActivityFeedItems]);
 
   const activityFeedUnreadCount = useMemo(() => {
-    return activityFeedItems.filter((item) => item.unread).length;
-  }, [activityFeedItems]);
+    if (!data) return 0;
+    return countActivityFeedUnread({
+      channels: data.channels,
+      threadActivities: data.thread_activities,
+      messages: visibleMessages,
+      unfollowedThreadIds: locallyUnfollowedThreadIds,
+      dismissedItems: dismissedActivityFeedItems,
+      readItems: readActivityFeedItems,
+    });
+  }, [
+    data?.channels,
+    data?.thread_activities,
+    visibleMessages,
+    locallyUnfollowedThreadIds,
+    dismissedActivityFeedItems,
+    readActivityFeedItems,
+  ]);
 
   const savedMessageIds = useMemo(() => {
     return new Set(data?.saved_messages.map((item) => item.message_id) ?? []);
@@ -5743,18 +5778,24 @@ function App() {
   async function markActivityFeedItemRead(item: ActivityFeedItem) {
     if (!item.unread) return;
     const dismissedUntil = activityFeedItemCutoff(item);
-    setReadActivityFeedItems((current) => ({ ...current, [item.id]: dismissedUntil }));
+    const isThreadScoped = Boolean(item.threadId);
+    setReadActivityFeedItems((current) => ({
+      ...current,
+      [item.id]: dismissedUntil,
+      ...(isThreadScoped && item.threadId ? { [`thread:${item.threadId}`]: dismissedUntil } : {}),
+    }));
     const operations: Promise<unknown>[] = [persistReadActivityFeedItems([item], dismissedUntil)];
-    if (item.threadId) {
+    if (isThreadScoped && item.threadId) {
       setThreadUnreadCounts((current) => {
         if (!current[item.threadId!]) return current;
         const next = { ...current };
         delete next[item.threadId!];
         return next;
       });
-      operations.push(persistThreadReadMarkers([{ threadId: item.threadId, dismissedUntil }]));
-    }
-    if (item.channelId) {
+      if (item.id !== `thread:${item.threadId}`) {
+        operations.push(persistThreadReadMarkers([{ threadId: item.threadId, dismissedUntil }]));
+      }
+    } else if (item.channelId) {
       setChannelAlertIds((current) => {
         if (!current.has(item.channelId!)) return current;
         const next = new Set(current);
@@ -5764,14 +5805,14 @@ function App() {
       operations.push(apiInvoke("mark_channel_read", { channelId: item.channelId }));
     }
     await Promise.all(operations);
-    await reloadUiState(["read_inbox_items", "dismissed_inbox_items", "channels"]);
+    await reloadUiState(["read_inbox_items", "dismissed_inbox_items", "channels", "thread_activities"]);
   }
 
   async function dismissActivityFeedItem(item: ActivityFeedItem) {
     const dismissedUntil = activityFeedItemCutoff(item);
     setDismissedActivityFeedItems((current) => ({ ...current, [item.dismissId]: dismissedUntil }));
     await persistDismissedActivityFeedItems([item], dismissedUntil);
-    await reloadUiState(["read_inbox_items", "dismissed_inbox_items", "channels"]);
+    await reloadUiState(["read_inbox_items", "dismissed_inbox_items", "channels", "thread_activities"]);
   }
 
   async function dismissActivityFeedItems(items: ActivityFeedItem[]) {
@@ -5792,7 +5833,7 @@ function App() {
       return next;
     });
     await persistDismissedActivityFeedItems(items, (item) => cutoffByDismissId.get(item.dismissId) ?? item.timestamp);
-    await reloadUiState(["read_inbox_items", "dismissed_inbox_items", "channels"]);
+    await reloadUiState(["read_inbox_items", "dismissed_inbox_items", "channels", "thread_activities"]);
   }
 
   async function markAllActivityFeedRead(items: ActivityFeedItem[]) {
@@ -5802,15 +5843,23 @@ function App() {
     setReadActivityFeedItems((current) => {
       const next = { ...current };
       for (const item of markReadItems) {
-        next[item.id] = cutoffByItemId.get(item.id) ?? item.timestamp;
+        const cutoff = cutoffByItemId.get(item.id) ?? item.timestamp;
+        next[item.id] = cutoff;
+        if (item.threadId) next[`thread:${item.threadId}`] = cutoff;
       }
       return next;
     });
+    const channelScopeIds = Array.from(
+      new Set(
+        markReadItems
+          .filter((item) => !item.threadId && Boolean(item.channelId))
+          .map((item) => item.channelId!),
+      ),
+    );
     setChannelAlertIds((current) => {
-      const channelIds = new Set(markReadItems.map((item) => item.channelId).filter((id): id is string => Boolean(id)));
-      if (channelIds.size === 0) return current;
+      if (channelScopeIds.length === 0) return current;
       const next = new Set(current);
-      for (const channelId of channelIds) {
+      for (const channelId of channelScopeIds) {
         next.delete(channelId);
       }
       return next;
@@ -5828,18 +5877,18 @@ function App() {
       persistReadActivityFeedItems(markReadItems, (item) => cutoffByItemId.get(item.id) ?? item.timestamp),
       persistThreadReadMarkers(
         markReadItems
-          .filter((item): item is ActivityFeedItem & { threadId: string } => Boolean(item.threadId))
+          .filter(
+            (item): item is ActivityFeedItem & { threadId: string } =>
+              Boolean(item.threadId) && item.id !== `thread:${item.threadId}`,
+          )
           .map((item) => ({
             threadId: item.threadId,
             dismissedUntil: cutoffByItemId.get(item.id) ?? item.timestamp,
           })),
       ),
-      ...Array.from(
-        new Set(markReadItems.map((item) => item.channelId).filter((id): id is string => Boolean(id))),
-        (channelId) => apiInvoke("mark_channel_read", { channelId }),
-      ),
+      ...channelScopeIds.map((channelId) => apiInvoke("mark_channel_read", { channelId })),
     ]);
-    await reloadUiState(["read_inbox_items", "dismissed_inbox_items", "channels"]);
+    await reloadUiState(["read_inbox_items", "dismissed_inbox_items", "channels", "thread_activities"]);
   }
 
   function startSidebarResize(event: ReactPointerEvent<HTMLButtonElement>) {

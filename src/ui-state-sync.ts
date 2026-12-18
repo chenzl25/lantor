@@ -55,7 +55,7 @@ function mergeScopedThreadActivities(
 export function scopesForRefresh(reason?: string): UiStateScope[] | null {
   if (!reason || reason === "event_replay_gap") return null;
   if (reason === "message") return ["channels", "thread_activities", "tasks"];
-  if (reason === "channel_read") return ["channels"];
+  if (reason === "channel_read") return ["channels", "thread_activities"];
   if (reason === "saved_message_updated") return ["saved_messages"];
   if (reason === "owner_profile_updated") return ["owner_profile"];
   if (reason.startsWith("owner_inbox_")) return ["dismissed_inbox_items", "read_inbox_items", "channels", "thread_activities"];

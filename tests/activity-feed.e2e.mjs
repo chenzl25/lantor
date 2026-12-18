@@ -20,9 +20,11 @@ const message = (n, role, body, extra = {}) => ({ id: id(n), seq: n, channel_id:
   task_number: null, task_status: null, attachments: [], artifacts: [], created_at: at(n), updated_at: at(n), ...extra });
 const root = message(10, "system", "Reminder thread root");
 const reply = message(20, "Architecture steward", "Agent investigation complete", { thread_root_id: root.id });
+const secondRoot = message(22, "owner", "Second thread root in same channel");
+const secondReply = message(24, "agent", "Second thread agent result", { thread_root_id: secondRoot.id });
 const readRoot = message(60, "system", "Task thread root", { channel_id: readChannelId, is_task: true });
 const readReply = message(61, "agent", "Previously read agent result", { channel_id: readChannelId, thread_root_id: readRoot.id });
-const initialMessages = [root, reply,
+const initialMessages = [root, reply, secondRoot, secondReply,
   message(30, "system", "Reminder: @Dylan system mention", { thread_root_id: root.id }),
   message(40, "owner", "Owner follow-up", { thread_root_id: root.id }),
   message(45, "system", "System-only task notification", { channel_id: systemId, is_task: true }),
@@ -30,14 +32,16 @@ const initialMessages = [root, reply,
   message(51, "system", "DM system notification", { channel_id: dmId }), readRoot, readReply,
   message(62, "system", "New reminder after read agent result", { channel_id: readChannelId, thread_root_id: readRoot.id })];
 const initialChannels = [
-  { id: channelId, name: "agent-results", unread_count: 2, agent_unread_count: 1 },
-  { id: dmId, name: "dm:arch", kind: "dm", dm_agent_id: agent.id, unread_count: 2, agent_unread_count: 1 },
-  { id: systemId, name: "system-only", unread_count: 1, agent_unread_count: 0 },
-  { id: readChannelId, name: "read-results", unread_count: 1, agent_unread_count: 0 },
+  { id: channelId, name: "agent-results", unread_count: 3, agent_unread_count: 2, latest_message_at: at(40) },
+  { id: dmId, name: "dm:arch", kind: "dm", dm_agent_id: agent.id, unread_count: 2, agent_unread_count: 1, latest_message_at: at(51) },
+  { id: systemId, name: "system-only", unread_count: 1, agent_unread_count: 0, latest_message_at: at(45) },
+  { id: readChannelId, name: "read-results", unread_count: 1, agent_unread_count: 0, latest_message_at: at(62) },
 ].map(c => ({ kind: "channel", dm_agent_id: null, description: "", github_unread_count: 0, github_review_synced_at: null, ...c }));
 const initialActivities = [
   { thread_root_id: root.id, channel_id: channelId, reply_count: 3, unread_count: 2, agent_unread_count: 1,
     first_unread_agent_message_id: reply.id, latest_message_id: id(40), latest_activity_at: at(40) },
+  { thread_root_id: secondRoot.id, channel_id: channelId, reply_count: 1, unread_count: 1, agent_unread_count: 1,
+    first_unread_agent_message_id: secondReply.id, latest_message_id: secondReply.id, latest_activity_at: at(24) },
   { thread_root_id: readRoot.id, channel_id: readChannelId, reply_count: 2, unread_count: 1, agent_unread_count: 0,
     first_unread_agent_message_id: null, latest_message_id: id(62), latest_activity_at: at(62) },
 ];
@@ -51,7 +55,7 @@ const initialState = { db_url: "synthetic://activity", web_base_url: null, owner
   agent_runs: [], agent_work_items: [], agent_activities: [], supervisor: { pid: null, status: "stopped", updated_at: null },
   launch_agent: { label: "", plist_path: "", installed: false, loaded: false }, ui_event_cursor: 0 };
 // Agent replies counted in the channel's unread totals that no receipt has covered yet.
-let state, messages, cursor = 0, emulateThreadReceipts = false, receiptableReplies = 0;
+let state, messages, cursor = 0, publishThreadReceiptRefresh = false;
 const clients = new Set(), requests = [];
 const until = async (check, message) => {
   for (const end = Date.now() + 5_000; Date.now() < end; await new Promise(done => setTimeout(done, 50))) {
@@ -80,29 +84,30 @@ const api = createServer(async (req, res) => {
   switch (url.pathname) {
     case "/api/bootstrap": result = { ...state, ui_event_cursor: cursor }; break;
     case "/api/load_channel_previews": result = []; break;
-    case "/api/load_activity_messages": result = messages.filter(m => !["owner", "system"].includes(m.sender_role) || [root.id, readRoot.id].includes(m.id)); break;
+    case "/api/load_activity_messages": result = messages.filter(m => !["owner", "system"].includes(m.sender_role) || [root.id, secondRoot.id, readRoot.id].includes(m.id)); break;
     case "/api/load_message": result = messages.find(m => m.id === args.messageId); break;
     case "/api/load_channel_messages": result = { messages: [], next_before_seq: null, has_more: false }; break;
     case "/api/load_thread_page": result = { messages: messages.filter(m => m.id === args.threadRootId || m.thread_root_id === args.threadRootId), next_before_seq: null, has_more: false }; break;
     case "/api/load_ui_state": result = Object.fromEntries(args.scopes.map(scope => [scope, state[scope]])); break;
     case "/api/replay_ui_events": result = { cursor, replayGap: false, events: [] }; break;
-    case "/api/mark_inbox_items_read":
+    case "/api/mark_inbox_items_read": {
       for (const item of args.items) state.read_inbox_items[item.itemId] = item.dismissedUntil;
-      if (emulateThreadReceipts) {
-        // Like the backend: a thread receipt clears replies up to its cutoff and refreshes read state.
-        const covered = a => args.items.some(item => item.itemId === `thread:${a.thread_root_id}`
-          && Date.parse(item.dismissedUntil) >= Date.parse(a.latest_activity_at));
-        // The channel totals drop the receipted replies too.
-        for (const a of state.thread_activities.filter(covered)) {
-          state.channels = state.channels.map(c => c.id === a.channel_id ? { ...c,
-            unread_count: c.unread_count - receiptableReplies, agent_unread_count: c.agent_unread_count - receiptableReplies } : c);
-          receiptableReplies = 0;
-        }
-        state.thread_activities = state.thread_activities.map(a => covered(a)
-          ? { ...a, unread_count: 0, agent_unread_count: 0, first_unread_agent_message_id: null } : a);
+      // Like the backend (channels.rs): a thread receipt clears replies up to its cutoff
+      // from both thread_activities and the parent channel's unread totals.
+      const covered = a => args.items.some(item => item.itemId === `thread:${a.thread_root_id}`
+        && Date.parse(item.dismissedUntil) >= Date.parse(a.latest_activity_at));
+      for (const a of state.thread_activities.filter(covered)) {
+        state.channels = state.channels.map(c => c.id === a.channel_id ? { ...c,
+          unread_count: Math.max(0, c.unread_count - a.unread_count),
+          agent_unread_count: Math.max(0, c.agent_unread_count - a.agent_unread_count) } : c);
+      }
+      state.thread_activities = state.thread_activities.map(a => covered(a)
+        ? { ...a, unread_count: 0, agent_unread_count: 0, first_unread_agent_message_id: null } : a);
+      if (publishThreadReceiptRefresh) {
         setTimeout(() => publish({ type: "refresh", reason: "owner_inbox_read" }), 0);
       }
       break;
+    }
     case "/api/mark_channel_read":
       state.channels = state.channels.map(c => c.id === args.channelId ? { ...c, unread_count: 0, agent_unread_count: 0 } : c);
       state.thread_activities = state.thread_activities.map(a => a.channel_id === args.channelId
@@ -115,31 +120,56 @@ await new Promise(done => api.listen(0, "127.0.0.1", done));
 let browser;
 try {
   for (const [name, engine, width] of [["desktop", chromium, 1440], ["mobile", webkit, 390]]) {
-    state = structuredClone(initialState); messages = structuredClone(initialMessages); requests.length = 0; emulateThreadReceipts = false;
-    receiptableReplies = 0;
+    state = structuredClone(initialState); messages = structuredClone(initialMessages); requests.length = 0; publishThreadReceiptRefresh = false;
     browser = await engine.launch();
     const page = await browser.newPage({ serviceWorkers: "block", viewport: { width, height: 900 } });
     page.setDefaultTimeout(10_000);
     const errors = []; page.on("pageerror", error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${api.address().port}`, { waitUntil: "domcontentloaded" });
-    const trigger = page.locator(width < 760 ? ".mobile-bottom-nav" : ".sidebar").getByRole("button", { name: /^Activity/ });
+    const trigger = page.locator(width < 760 ? ".mobile-bottom-nav" : ".sidebar").getByRole("button", { name: /Activity/ });
+    const triggerBadge = trigger.locator(".unread-badge");
+    // Badge must already be exact before Activity is opened (bootstrap has messages: []).
+    await triggerBadge.waitFor();
+    assert.equal(await triggerBadge.textContent(), "3", "badge counts unhydrated unread threads and DM immediately");
     await trigger.click();
     const dialog = page.getByRole("dialog", { name: "Activity", exact: true });
     const rows = dialog.locator(".activity-feed-row");
     await dialog.getByRole("button", { name: "Open Agent investigation complete", exact: true }).waitFor();
-    assert.equal(await rows.count(), 3, "agent thread/DM/read result only after lazy hydration");
+    assert.equal(await rows.count(), 4, "agent threads/DM/read result only after lazy hydration");
     assert.equal(await rows.filter({ hasText: "Previously read agent result" }).locator(".activity-feed-unread-dot").count(), 0);
     assert.equal(await dialog.getByRole("button", { name: "Tasks", exact: true }).count(), 0);
     assert.equal(await dialog.getByRole("button", { name: "Reminders", exact: true }).count(), 0);
     assert.equal(await rows.filter({ hasText: /Synthetic|Reminder|notification|Owner follow-up/ }).count(), 0);
-    assert.equal(await rows.locator(".activity-feed-unread-dot").count(), 2);
+    assert.equal(await rows.locator(".activity-feed-unread-dot").count(), 3);
     await dialog.getByRole("button", { name: "Mentions", exact: true }).click();
     await dialog.getByText("Nothing new", { exact: true }).waitFor();
     await dialog.getByRole("button", { name: "All", exact: true }).click();
     const target = rows.filter({ hasText: "Agent investigation complete" });
+    const secondTarget = rows.filter({ hasText: "Second thread agent result" });
+    const markSent = requests.length;
     if (width < 760) await dialog.getByRole("button", { name: "Mark all read", exact: true }).click();
     else await target.getByRole("button", { name: "Mark read", exact: true }).click();
     await target.locator(".activity-feed-unread-dot").waitFor({ state: "detached" });
+    if (width >= 760) {
+      assert.equal(
+        requests.slice(markSent).filter(r => r.path === "/api/mark_channel_read").length,
+        0,
+        "marking one thread read must not mark the whole channel read",
+      );
+      assert.equal(
+        await secondTarget.locator(".activity-feed-unread-dot").count(),
+        1,
+        "sibling unread thread in the same channel stays unread",
+      );
+      assert.equal(await triggerBadge.textContent(), "2", "badge decrements by only the single read thread");
+      // Simulating a channel_read refresh clears sibling thread_activities as well.
+      state.channels = state.channels.map(c => c.id === channelId ? { ...c, unread_count: 0, agent_unread_count: 0 } : c);
+      state.thread_activities = state.thread_activities.map(a => a.channel_id === channelId
+        ? { ...a, unread_count: 0, agent_unread_count: 0, first_unread_agent_message_id: null } : a);
+      publish({ type: "refresh", reason: "channel_read" });
+      await secondTarget.locator(".activity-feed-unread-dot").waitFor({ state: "detached" });
+      assert.equal(await triggerBadge.textContent(), "1", "channel_read refreshes thread_activities and clears badge");
+    }
 
     const notification = message(95, "system", "Reminder: @Dylan live noise", { thread_root_id: root.id });
     messages.push(notification);
@@ -176,7 +206,7 @@ try {
       // A focused thread (default on wide desktop) hides the conversation, whose
       // read watermark was the only receipt for replies arriving in the open thread.
       await page.locator(".app.thread-expanded").waitFor();
-      emulateThreadReceipts = true;
+      publishThreadReceiptRefresh = true;
       // Unfollowed, the thread leaves Activity once read, so a channel entry
       // for the same replies would show up in its place.
       const unfollowed = { ...messages.find(m => m.id === root.id), thread_followed: false };
@@ -191,7 +221,6 @@ try {
       // Like the backend, channel totals count thread replies above the watermark.
       state.channels = state.channels.map(c => c.id === channelId
         ? { ...c, unread_count: c.unread_count + 1, agent_unread_count: c.agent_unread_count + 1 } : c);
-      receiptableReplies = 1;
       state.thread_activities = state.thread_activities.map(a => a.thread_root_id === root.id
         ? { ...a, reply_count: a.reply_count + 1, unread_count: 1, agent_unread_count: 1, first_unread_agent_message_id: late.id,
           latest_message_id: late.id, latest_activity_at: late.created_at } : a);
