@@ -3843,13 +3843,16 @@ function App() {
         const nextArchived = patch.archived !== undefined && patch.archived !== null
           ? patch.archived
           : (patch.pinned ? false : topic.is_archived);
-        const nextTitle = patch.title !== undefined && patch.title !== null && patch.title.trim()
-          ? patch.title.trim()
+        const hasTitlePatch = patch.title !== undefined && patch.title !== null;
+        const trimmedTitle = hasTitlePatch ? patch.title!.trim() : "";
+        const nextTitle = hasTitlePatch && trimmedTitle
+          ? trimmedTitle
           : topic.title;
         return {
           ...topic,
           title: nextTitle,
-          custom_title: patch.title !== undefined && patch.title !== null ? Boolean(patch.title.trim()) : topic.custom_title,
+          custom_title: hasTitlePatch ? Boolean(trimmedTitle) : topic.custom_title,
+          title_source: hasTitlePatch ? (trimmedTitle ? "owner" : "") : topic.title_source,
           pinned: nextPinned,
           archived_at: nextArchived ? nowIso : null,
           is_archived: nextArchived,

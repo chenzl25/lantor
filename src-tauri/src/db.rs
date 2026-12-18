@@ -529,6 +529,8 @@ pub(crate) async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         create table if not exists thread_topics (
             thread_root_id blob primary key not null references messages(id) on delete cascade,
             title text not null default '',
+            title_source text not null default '',
+            title_reply_count integer not null default 0,
             pinned integer not null default 0,
             archived_at text,
             updated_at text not null default (strftime('%Y-%m-%dT%H:%M:%f+00:00','now'))
@@ -1293,6 +1295,30 @@ pub(crate) async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         "watched_repositories_json",
         "text not null default '[]'",
     )
+    .await?;
+    ensure_text_column(
+        pool,
+        "thread_topics",
+        "title_source",
+        "text not null default ''",
+    )
+    .await?;
+    ensure_integer_column(
+        pool,
+        "thread_topics",
+        "title_reply_count",
+        "integer not null default 0",
+    )
+    .await?;
+    sqlx::query(
+        r#"
+        update thread_topics
+        set title_source = 'owner'
+        where trim(title) <> ''
+          and title_source = ''
+        "#,
+    )
+    .execute(pool)
     .await?;
     backfill_reminder_recurrence_anchors(pool).await?;
 

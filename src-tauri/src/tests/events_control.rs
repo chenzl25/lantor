@@ -1632,3 +1632,130 @@ async fn reminder_create_event_with_interval_minutes_creates_a_loop() {
     drop_test_schema(pool, schema).await;
     assert!(result.is_ok(), "{:?}", result.err());
 }
+
+#[tokio::test]
+async fn topic_title_control_event_uses_current_thread_and_respects_owner_lock() {
+    let Some((pool, schema)) = test_pool().await else {
+        return;
+    };
+    let result: Result<(), String> = async {
+        let agent_id = insert_test_agent(&pool, "topic-agent").await?;
+        let channel_id = insert_test_channel(&pool, "topics-ctl").await?;
+        let root_id = Uuid::new_v4();
+        sqlx::query(
+            "insert into messages (id, channel_id, sender_name, sender_role, body) values ($1, $2, 'Dylan', 'owner', '@topic-agent check this')",
+        )
+        .bind(root_id)
+        .bind(channel_id)
+        .execute(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+
+        let work_item_id: Uuid = sqlx::query_scalar(
+            r#"
+            insert into agent_work_items (agent_id, channel_id, thread_root_id, title, status, context)
+            values ($1, $2, $3, 'handle thread', 'running', '')
+            returning id
+            "#,
+        )
+        .bind(agent_id)
+        .bind(channel_id)
+        .bind(root_id)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        let run_id: Uuid = sqlx::query_scalar(
+            r#"
+            insert into agent_runs (agent_id, work_item_id, command, status)
+            values ($1, $2, 'claude', 'running')
+            returning id
+            "#,
+        )
+        .bind(agent_id)
+        .bind(work_item_id)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+
+        // 1. Streaming control event without explicit thread_root_id targets current turn's thread.
+        handle_streaming_agent_event_json(
+            &pool,
+            agent_id,
+            run_id,
+            r#"{"type":"topic_title","title":"修复 Topics 标题展示"}"#,
+        )
+        .await?;
+
+        let row = sqlx::query(
+            "select title, title_source from thread_topics where thread_root_id = $1",
+        )
+        .bind(root_id)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        assert_eq!(row.get::<String, _>("title"), "修复 Topics 标题展示");
+        assert_eq!(row.get::<String, _>("title_source"), "ai");
+
+        // 2. Once owner renames, another agent topic_title event is skipped without recording a rejection.
+        crate::topics::update_thread_topic_in_pool(
+            &pool,
+            root_id,
+            crate::topics::UpdateThreadTopicPatch {
+                title: Some("Owner 锁定标题".to_owned()),
+                pinned: None,
+                archived: None,
+            },
+        )
+        .await?;
+        handle_streaming_agent_event_json(
+            &pool,
+            agent_id,
+            run_id,
+            r#"{"type":"topic_title","title":"另一个 AI 标题"}"#,
+        )
+        .await?;
+        let row = sqlx::query(
+            "select title, title_source from thread_topics where thread_root_id = $1",
+        )
+        .bind(root_id)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        assert_eq!(row.get::<String, _>("title"), "Owner 锁定标题");
+        assert_eq!(row.get::<String, _>("title_source"), "owner");
+
+        let rejections: i64 = sqlx::query_scalar(
+            "select count(*) from agent_control_rejections where agent_id = $1",
+        )
+        .bind(agent_id)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        assert_eq!(rejections, 0);
+
+        // 3. Outside a thread turn, omitting thread_root_id is rejected cleanly.
+        let non_thread_run_id: Uuid = sqlx::query_scalar(
+            "insert into agent_runs (agent_id, command, status) values ($1, 'claude', 'running') returning id",
+        )
+        .bind(agent_id)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        let err = handle_agent_event(
+            &pool,
+            agent_id,
+            non_thread_run_id,
+            AgentEvent::TopicTitle {
+                thread_root_id: None,
+                title: "No thread".to_owned(),
+            },
+        )
+        .await
+        .expect_err("missing thread_root_id outside a thread turn should fail");
+        assert!(err.contains("requires thread_root_id"));
+        Ok(())
+    }
+    .await;
+    drop_test_schema(pool, schema).await;
+    assert!(result.is_ok(), "{:?}", result.err());
+}

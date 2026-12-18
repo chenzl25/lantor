@@ -13,6 +13,19 @@ const ARCHIVED_CANDIDATE_WINDOW_DAYS: i64 = 60;
 const MULTI_TURN_DECAY_HOURS: i64 = 48;
 const SINGLE_REPLY_DECAY_HOURS: i64 = 12;
 const MAX_TOPIC_PARTICIPANTS: usize = 5;
+const MAX_AGENT_TOPIC_TITLE_CHARS: usize = 120;
+const AI_TOPIC_TITLE_REFRESH_HINT_REPLIES: i64 = 5;
+const GITHUB_TOPIC_DRIFT_HINT_REPLIES: i64 = 6;
+
+pub(crate) const TOPIC_TITLE_SOURCE_OWNER: &str = "owner";
+pub(crate) const TOPIC_TITLE_SOURCE_AI: &str = "ai";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AgentTopicTitleOutcome {
+    Updated { title: String, reply_count: i64 },
+    Unchanged { title: String },
+    SkippedOwnerLocked { existing_title: String },
+}
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,6 +88,43 @@ fn clean_first_line(body: &str, max_chars: usize) -> String {
         .trim_start_matches(['*', '_', '`', '>', '-', ' '])
         .trim_end_matches(['*', '_', '`', ' ']);
     compact_snippet(stripped, max_chars)
+}
+
+fn normalize_agent_topic_title(raw: &str) -> CommandResult<String> {
+    let mut text = compact_snippet(raw, MAX_AGENT_TOPIC_TITLE_CHARS + 32);
+    loop {
+        let trimmed = text.trim();
+        let unwrapped = if trimmed.len() >= 2
+            && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+                || (trimmed.starts_with('\'') && trimmed.ends_with('\''))
+                || (trimmed.starts_with('`') && trimmed.ends_with('`')))
+        {
+            trimmed[1..trimmed.len() - 1].trim()
+        } else if let Some(rest) = trimmed.strip_prefix("# ") {
+            rest.trim()
+        } else if let Some(rest) = trimmed.strip_prefix("## ") {
+            rest.trim()
+        } else if let Some(rest) = trimmed.strip_prefix("### ") {
+            rest.trim()
+        } else {
+            break;
+        };
+        text = unwrapped.to_owned();
+    }
+    let normalized = compact_snippet(&text, MAX_AGENT_TOPIC_TITLE_CHARS);
+    if normalized.is_empty() {
+        return Err("topic_title requires a non-empty title".to_owned());
+    }
+    Ok(normalized)
+}
+
+fn is_owner_locked_title(title: &str, title_source: &str) -> bool {
+    let has_title = !title.trim().is_empty();
+    if !has_title {
+        return false;
+    }
+    let source = title_source.trim();
+    source.is_empty() || source.eq_ignore_ascii_case(TOPIC_TITLE_SOURCE_OWNER)
 }
 
 fn strip_github_task_prefix(title: &str) -> String {
@@ -166,7 +216,12 @@ pub(crate) async fn load_active_topics_at(
     let rows = sqlx::query(
         r#"
         with candidate_ids as (
-            select thread_root_id as id from thread_topics
+            select thread_root_id as id
+            from thread_topics
+            where pinned <> 0
+               or title_source = 'owner'
+               or archived_at is not null
+               or updated_at >= $2
             union
             select thread_root_id as id from github_resource_threads
             union
@@ -355,6 +410,7 @@ pub(crate) async fn load_active_topics_at(
             latest_msg.sender_role as latest_reply_sender_role,
             tp.participants as participants,
             coalesce(tt.title, '') as topic_title,
+            coalesce(tt.title_source, '') as topic_title_source,
             coalesce(tt.pinned, 0) as pinned,
             tt.archived_at,
             gl.github_url,
@@ -444,7 +500,15 @@ pub(crate) async fn load_active_topics_at(
         }
 
         let topic_title: String = row.get("topic_title");
+        let raw_title_source: String = row.get("topic_title_source");
         let custom_title = !topic_title.trim().is_empty();
+        let title_source = if !custom_title {
+            String::new()
+        } else if raw_title_source.trim().is_empty() {
+            TOPIC_TITLE_SOURCE_OWNER.to_owned()
+        } else {
+            raw_title_source
+        };
         let title = if custom_title {
             compact_snippet(topic_title.trim(), 140)
         } else if let Some(gh_title) = github_title.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -471,6 +535,7 @@ pub(crate) async fn load_active_topics_at(
             channel_kind: row.get("channel_kind"),
             title,
             custom_title,
+            title_source,
             root_preview: compact_snippet(&root_body, 180),
             latest_preview: latest_reply_body
                 .as_deref()
@@ -547,7 +612,7 @@ pub(crate) async fn update_thread_topic_in_pool(
     let reply_count: i64 = root_row.get("reply_count");
 
     let existing = sqlx::query(
-        "select title, pinned, archived_at from thread_topics where thread_root_id = $1",
+        "select title, title_source, title_reply_count, pinned, archived_at from thread_topics where thread_root_id = $1",
     )
     .bind(thread_root_id)
     .fetch_optional(&mut *tx)
@@ -558,6 +623,17 @@ pub(crate) async fn update_thread_topic_in_pool(
         .as_ref()
         .map(|row| row.get("title"))
         .unwrap_or_default();
+    let mut title_source: String = existing
+        .as_ref()
+        .map(|row| row.get("title_source"))
+        .unwrap_or_default();
+    if !title.trim().is_empty() && title_source.trim().is_empty() {
+        title_source = TOPIC_TITLE_SOURCE_OWNER.to_owned();
+    }
+    let mut title_reply_count: i64 = existing
+        .as_ref()
+        .map(|row| row.get("title_reply_count"))
+        .unwrap_or(0);
     let mut pinned: bool = existing
         .as_ref()
         .map(|row| row.get::<i64, _>("pinned") != 0)
@@ -568,7 +644,16 @@ pub(crate) async fn update_thread_topic_in_pool(
 
     let now = Utc::now();
     if let Some(next_title) = patch.title {
-        title = next_title.trim().chars().take(160).collect();
+        let trimmed: String = next_title.trim().chars().take(160).collect();
+        if trimmed.is_empty() {
+            title.clear();
+            title_source.clear();
+            title_reply_count = 0;
+        } else {
+            title = trimmed;
+            title_source = TOPIC_TITLE_SOURCE_OWNER.to_owned();
+            title_reply_count = reply_count;
+        }
     }
     if let Some(next_pinned) = patch.pinned {
         pinned = next_pinned;
@@ -600,10 +685,12 @@ pub(crate) async fn update_thread_topic_in_pool(
     }
     sqlx::query(
         r#"
-        insert into thread_topics (thread_root_id, title, pinned, archived_at, updated_at)
-        values ($1, $2, $3, $4, $5)
+        insert into thread_topics (thread_root_id, title, title_source, title_reply_count, pinned, archived_at, updated_at)
+        values ($1, $2, $3, $4, $5, $6, $7)
         on conflict (thread_root_id) do update set
             title = excluded.title,
+            title_source = excluded.title_source,
+            title_reply_count = excluded.title_reply_count,
             pinned = excluded.pinned,
             archived_at = excluded.archived_at,
             updated_at = excluded.updated_at
@@ -611,6 +698,8 @@ pub(crate) async fn update_thread_topic_in_pool(
     )
     .bind(thread_root_id)
     .bind(&title)
+    .bind(&title_source)
+    .bind(title_reply_count)
     .bind(if pinned { 1_i64 } else { 0_i64 })
     .bind(archived_at)
     .bind(now)
@@ -630,10 +719,250 @@ pub(crate) async fn update_thread_topic_in_pool(
     Ok(ThreadTopicState {
         thread_root_id,
         title,
+        title_source,
         pinned,
         archived_at,
         updated_at: now,
     })
+}
+
+/// Applies an agent-emitted `topic_title` control event for a thread.
+/// Owner-set titles are locked and never overwritten by agents.
+pub(crate) async fn set_agent_topic_title_in_pool(
+    pool: &SqlitePool,
+    thread_root_id: Uuid,
+    raw_title: &str,
+) -> CommandResult<AgentTopicTitleOutcome> {
+    let next_title = normalize_agent_topic_title(raw_title)?;
+
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(to_string)?;
+
+    let root_row = sqlx::query(
+        r#"
+        select
+            m.id,
+            m.thread_root_id,
+            (select count(*) from messages r where r.thread_root_id = m.id and r.sender_role <> 'system' and r.delivery_state <> 'streaming') as reply_count
+        from messages m
+        where m.id = $1
+        "#,
+    )
+    .bind(thread_root_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(to_string)?;
+    let Some(root_row) = root_row else {
+        return Err("thread does not exist".to_owned());
+    };
+    let parent_root: Option<Uuid> = root_row.get("thread_root_id");
+    if parent_root.is_some() {
+        return Err("topic_title target must be a thread root message".to_owned());
+    }
+    let reply_count: i64 = root_row.get("reply_count");
+
+    let existing = sqlx::query(
+        "select title, title_source, pinned, archived_at from thread_topics where thread_root_id = $1",
+    )
+    .bind(thread_root_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(to_string)?;
+
+    let existing_title: String = existing
+        .as_ref()
+        .map(|row| row.get("title"))
+        .unwrap_or_default();
+    let existing_source: String = existing
+        .as_ref()
+        .map(|row| row.get("title_source"))
+        .unwrap_or_default();
+    if is_owner_locked_title(&existing_title, &existing_source) {
+        return Ok(AgentTopicTitleOutcome::SkippedOwnerLocked {
+            existing_title: existing_title.trim().to_owned(),
+        });
+    }
+    if existing_title.trim() == next_title
+        && existing_source.eq_ignore_ascii_case(TOPIC_TITLE_SOURCE_AI)
+    {
+        return Ok(AgentTopicTitleOutcome::Unchanged { title: next_title });
+    }
+
+    let pinned: bool = existing
+        .as_ref()
+        .map(|row| row.get::<i64, _>("pinned") != 0)
+        .unwrap_or(false);
+    let archived_at: Option<DateTime<Utc>> =
+        existing.as_ref().and_then(|row| row.get("archived_at"));
+    let now = Utc::now();
+
+    sqlx::query(
+        r#"
+        insert into thread_topics (thread_root_id, title, title_source, title_reply_count, pinned, archived_at, updated_at)
+        values ($1, $2, $3, $4, $5, $6, $7)
+        on conflict (thread_root_id) do update set
+            title = excluded.title,
+            title_source = excluded.title_source,
+            title_reply_count = excluded.title_reply_count,
+            pinned = excluded.pinned,
+            archived_at = excluded.archived_at,
+            updated_at = excluded.updated_at
+        "#,
+    )
+    .bind(thread_root_id)
+    .bind(&next_title)
+    .bind(TOPIC_TITLE_SOURCE_AI)
+    .bind(reply_count)
+    .bind(if pinned { 1_i64 } else { 0_i64 })
+    .bind(archived_at)
+    .bind(now)
+    .execute(&mut *tx)
+    .await
+    .map_err(to_string)?;
+
+    enqueue_ui_event_in_tx(
+        &mut tx,
+        &UiEvent::Refresh {
+            reason: "thread_topic_updated",
+        },
+    )
+    .await?;
+    tx.commit().await.map_err(to_string)?;
+
+    Ok(AgentTopicTitleOutcome::Updated {
+        title: next_title,
+        reply_count,
+    })
+}
+
+/// Renders a single-line `topic_title:` wake-prompt hint describing the current
+/// thread's topic title state so the active agent can name or refresh it cleanly.
+pub(crate) async fn load_thread_topic_prompt_line(
+    pool: &SqlitePool,
+    thread_root_id: Option<Uuid>,
+) -> CommandResult<Option<String>> {
+    let Some(thread_root_id) = thread_root_id else {
+        return Ok(None);
+    };
+
+    let row = sqlx::query(
+        r#"
+        select
+            coalesce(tt.title, '') as topic_title,
+            coalesce(tt.title_source, '') as topic_title_source,
+            coalesce(tt.title_reply_count, 0) as topic_title_reply_count,
+            (select count(*) from messages r
+             where r.thread_root_id = m.id
+               and r.sender_role <> 'system'
+               and r.delivery_state <> 'streaming') as reply_count,
+            (select
+                coalesce(nullif(rrc.title, ''), nullif(ic.title, ''), nullif(ref.title, ''))
+             from github_resource_threads grt
+             left join channel_github_repositories repo
+               on repo.channel_id = grt.channel_id
+              and repo.repository_id = grt.repository_id
+             left join github_review_request_cache rrc
+               on rrc.channel_id = grt.channel_id
+              and rrc.pull_number = grt.resource_number
+              and grt.resource_kind = 'pull_request'
+             left join github_issue_cache ic
+               on ic.channel_id = grt.channel_id
+              and ic.issue_number = grt.resource_number
+              and grt.resource_kind = 'issue'
+             left join github_reference_state_cache ref
+               on lower(ref.repository_key) = lower(repo.name_with_owner)
+              and ref.number = grt.resource_number
+             where grt.thread_root_id = m.id
+             order by grt.created_at asc
+             limit 1) as github_title,
+            exists(select 1 from github_resource_threads grt where grt.thread_root_id = m.id) as has_github_link,
+            t.title as task_title
+        from messages m
+        left join thread_topics tt on tt.thread_root_id = m.id
+        left join tasks t on t.message_id = m.id
+        where m.id = $1
+          and m.thread_root_id is null
+        "#,
+    )
+    .bind(thread_root_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(to_string)?;
+
+    let Some(row) = row else {
+        return Ok(None);
+    };
+
+    let topic_title: String = row.get("topic_title");
+    let topic_title_source: String = row.get("topic_title_source");
+    let topic_title_reply_count: i64 = row.get("topic_title_reply_count");
+    let reply_count: i64 = row.get("reply_count");
+    let github_title: Option<String> = row.get("github_title");
+    let has_github_link: bool = row.get("has_github_link");
+    let task_title: Option<String> = row.get("task_title");
+
+    let quote = |value: &str| {
+        serde_json::to_string(&compact_snippet(value, 140))
+            .unwrap_or_else(|_| format!("\"{}\"", compact_snippet(value, 140)))
+    };
+
+    if is_owner_locked_title(&topic_title, &topic_title_source) {
+        return Ok(Some(format!(
+            "{} (set by owner; do not change)",
+            quote(&topic_title)
+        )));
+    }
+
+    if !topic_title.trim().is_empty() {
+        let new_replies = reply_count.saturating_sub(topic_title_reply_count);
+        if new_replies >= AI_TOPIC_TITLE_REFRESH_HINT_REPLIES {
+            return Ok(Some(format!(
+                "{} (ai, now reply {reply_count}; emit topic_title only if the topic clearly shifted)",
+                quote(&topic_title)
+            )));
+        }
+        return Ok(Some(format!(
+            "{} (ai; keep unless clearly inaccurate or the topic shifted)",
+            quote(&topic_title)
+        )));
+    }
+
+    let effective_github_title = github_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| compact_snippet(s, 140))
+        .or_else(|| {
+            if has_github_link {
+                task_title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(strip_github_task_prefix)
+            } else {
+                None
+            }
+        });
+
+    if let Some(gh_title) = effective_github_title {
+        if reply_count >= GITHUB_TOPIC_DRIFT_HINT_REPLIES {
+            return Ok(Some(format!(
+                "{} (from GitHub PR/Issue, now reply {reply_count}; keep if still focused on it, or emit topic_title if the thread moved to a different topic)",
+                quote(&gh_title)
+            )));
+        }
+        return Ok(Some(format!(
+            "{} (from GitHub PR/Issue; keep as-is while focused on this item)",
+            quote(&gh_title)
+        )));
+    }
+
+    Ok(Some(
+        r#"none (emit one `LANTOR_EVENT {"type":"topic_title","title":"<short summary>"}` when you reply, unless replying silently or to a brief greeting)"#
+            .to_owned(),
+    ))
 }
 
 #[cfg(test)]
@@ -988,6 +1317,250 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(status, "in_progress");
+        drop_test_schema(pool, schema).await;
+    }
+
+    #[tokio::test]
+    async fn agent_topic_title_respects_owner_lock_pin_preservation_and_prompt_hints() {
+        let Some((pool, schema)) = test_pool().await else {
+            return;
+        };
+        let now = Utc::now();
+        let channel_id = Uuid::new_v4();
+        sqlx::query("insert into channels (id, name, description, kind) values ($1, 'lantor-dev', '', 'channel')")
+            .bind(channel_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let agent_id = Uuid::new_v4();
+        sqlx::query("insert into agents (id, handle, display_name, role) values ($1, 'theo', 'Theo', 'agent')")
+            .bind(agent_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("insert into channel_github_repositories (channel_id, repository_id, name_with_owner, url, account_login, review_login) values ($1, 'repo-1', 'vllm-project/vllm', 'https://github.com/vllm-project/vllm', 'chenzl25', 'chenzl25')")
+            .bind(channel_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // 1. Plain chat thread starts with `topic_title: none (...)`.
+        let root_id = Uuid::new_v4();
+        sqlx::query("insert into messages (id, channel_id, sender_name, sender_role, body, created_at) values ($1, $2, 'Dylan', 'owner', '@Theo 看一下截图', $3)")
+            .bind(root_id).bind(channel_id).bind(now - Duration::minutes(10))
+            .execute(&pool).await.unwrap();
+        let reply_id = Uuid::new_v4();
+        sqlx::query("insert into messages (id, channel_id, thread_root_id, sender_agent_id, sender_name, sender_role, body, created_at) values ($1, $2, $3, $4, 'Theo', 'agent', '好的', $5)")
+            .bind(reply_id).bind(channel_id).bind(root_id).bind(agent_id).bind(now - Duration::minutes(9))
+            .execute(&pool).await.unwrap();
+
+        let initial_hint = super::load_thread_topic_prompt_line(&pool, Some(root_id))
+            .await
+            .unwrap()
+            .expect("hint for root thread");
+        assert!(initial_hint.starts_with("none (emit one"));
+
+        // Rejects empty titles and reply targets.
+        assert!(super::set_agent_topic_title_in_pool(&pool, root_id, "   ")
+            .await
+            .is_err());
+        assert!(
+            super::set_agent_topic_title_in_pool(&pool, reply_id, "Valid")
+                .await
+                .is_err()
+        );
+
+        // Agent sets title (with surrounding quotes/newlines normalized).
+        let set_outcome = super::set_agent_topic_title_in_pool(
+            &pool,
+            root_id,
+            "  \"# 修复 GitHub 列表\nDIFF 列截断\"  ",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            set_outcome,
+            super::AgentTopicTitleOutcome::Updated {
+                title: "修复 GitHub 列表 DIFF 列截断".to_owned(),
+                reply_count: 1,
+            }
+        );
+
+        // Identical title is a clean no-op.
+        let repeat_outcome =
+            super::set_agent_topic_title_in_pool(&pool, root_id, "修复 GitHub 列表 DIFF 列截断")
+                .await
+                .unwrap();
+        assert_eq!(
+            repeat_outcome,
+            super::AgentTopicTitleOutcome::Unchanged {
+                title: "修复 GitHub 列表 DIFF 列截断".to_owned(),
+            }
+        );
+
+        let topics = load_active_topics_at(&pool, Some(channel_id), false, now)
+            .await
+            .unwrap();
+        assert_eq!(topics.len(), 1);
+        assert_eq!(topics[0].title, "修复 GitHub 列表 DIFF 列截断");
+        assert!(topics[0].custom_title);
+        assert_eq!(topics[0].title_source, super::TOPIC_TITLE_SOURCE_AI);
+
+        // Pinning without touching title must keep title_source = "ai".
+        let pinned = update_thread_topic_in_pool(
+            &pool,
+            root_id,
+            UpdateThreadTopicPatch {
+                title: None,
+                pinned: Some(true),
+                archived: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(pinned.title, "修复 GitHub 列表 DIFF 列截断");
+        assert_eq!(pinned.title_source, super::TOPIC_TITLE_SOURCE_AI);
+        assert!(pinned.pinned);
+
+        let ai_hint_recent = super::load_thread_topic_prompt_line(&pool, Some(root_id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            ai_hint_recent.contains("(ai; keep unless clearly inaccurate or the topic shifted)")
+        );
+
+        // After 5+ new replies, hint mentions current reply count and shift condition.
+        for offset in 1..=5_i64 {
+            sqlx::query("insert into messages (id, channel_id, thread_root_id, sender_name, sender_role, body, created_at) values ($1, $2, $3, 'Dylan', 'owner', 'follow up', $4)")
+                .bind(Uuid::new_v4()).bind(channel_id).bind(root_id).bind(now - Duration::minutes(8 - offset))
+                .execute(&pool).await.unwrap();
+        }
+        let ai_hint_shifted = super::load_thread_topic_prompt_line(&pool, Some(root_id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(ai_hint_shifted
+            .contains("(ai, now reply 6; emit topic_title only if the topic clearly shifted)"));
+
+        // Agent can refine an AI title when topic evolves.
+        let refined =
+            super::set_agent_topic_title_in_pool(&pool, root_id, "GitHub 列表列宽与移动端布局修复")
+                .await
+                .unwrap();
+        assert_eq!(
+            refined,
+            super::AgentTopicTitleOutcome::Updated {
+                title: "GitHub 列表列宽与移动端布局修复".to_owned(),
+                reply_count: 6,
+            }
+        );
+
+        // Owner manual rename locks the title against agent overwrites.
+        let owner_state = update_thread_topic_in_pool(
+            &pool,
+            root_id,
+            UpdateThreadTopicPatch {
+                title: Some("我的手动标题".to_owned()),
+                pinned: None,
+                archived: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(owner_state.title_source, super::TOPIC_TITLE_SOURCE_OWNER);
+        let owner_hint = super::load_thread_topic_prompt_line(&pool, Some(root_id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(owner_hint.contains("set by owner; do not change"));
+
+        let blocked = super::set_agent_topic_title_in_pool(&pool, root_id, "AI 试图覆盖")
+            .await
+            .unwrap();
+        assert_eq!(
+            blocked,
+            super::AgentTopicTitleOutcome::SkippedOwnerLocked {
+                existing_title: "我的手动标题".to_owned(),
+            }
+        );
+
+        // Clearing owner title unlocks AI naming again.
+        let cleared = update_thread_topic_in_pool(
+            &pool,
+            root_id,
+            UpdateThreadTopicPatch {
+                title: Some("   ".to_owned()),
+                pinned: None,
+                archived: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(cleared.title.is_empty());
+        assert!(cleared.title_source.is_empty());
+
+        let unlocked = super::set_agent_topic_title_in_pool(&pool, root_id, "重新由 AI 命名")
+            .await
+            .unwrap();
+        assert!(matches!(
+            unlocked,
+            super::AgentTopicTitleOutcome::Updated { .. }
+        ));
+
+        // 2. GitHub PR thread keeps PR title initially, then suggests drift check after 6 replies.
+        let pr_root = Uuid::new_v4();
+        sqlx::query("insert into messages (id, channel_id, sender_name, sender_role, body, created_at) values ($1, $2, 'Dylan', 'owner', 'Review PR #73202', $3)")
+            .bind(pr_root).bind(channel_id).bind(now - Duration::minutes(30))
+            .execute(&pool).await.unwrap();
+        sqlx::query("insert into github_resource_threads (channel_id, repository_id, resource_kind, resource_number, resource_url, thread_root_id, head_sha) values ($1, 'repo-1', 'pull_request', 73202, 'https://github.com/vllm-project/vllm/pull/73202', $2, 'abc')")
+            .bind(channel_id).bind(pr_root)
+            .execute(&pool).await.unwrap();
+        sqlx::query("insert into github_reference_state_cache (repository_key, number, kind, name_with_owner, title, url, state, state_reason, is_draft, checks_status, github_updated_at, fetched_at) values ('vllm-project/vllm', 73202, 'pull', 'vllm-project/vllm', 'Configure dynamo-multimodal by data', 'https://github.com/vllm-project/vllm/pull/73202', 'open', '', 1, 'success', $1, $1)")
+            .bind(now)
+            .execute(&pool).await.unwrap();
+
+        let pr_hint_early = super::load_thread_topic_prompt_line(&pool, Some(pr_root))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(pr_hint_early.contains("Configure dynamo-multimodal by data"));
+        assert!(pr_hint_early.contains("from GitHub PR/Issue; keep as-is"));
+
+        for offset in 1..=6_i64 {
+            sqlx::query("insert into messages (id, channel_id, thread_root_id, sender_name, sender_role, body, created_at) values ($1, $2, $3, 'Dylan', 'owner', 'drift reply', $4)")
+                .bind(Uuid::new_v4()).bind(channel_id).bind(pr_root).bind(now - Duration::minutes(20 - offset))
+                .execute(&pool).await.unwrap();
+        }
+        let pr_hint_drifted = super::load_thread_topic_prompt_line(&pool, Some(pr_root))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(pr_hint_drifted.contains(
+            "now reply 6; keep if still focused on it, or emit topic_title if the thread moved"
+        ));
+
+        // 3. Unpinned AI-titled thread still decays normally after 48h.
+        let old_root = Uuid::new_v4();
+        let old_time = now - Duration::hours(60);
+        sqlx::query("insert into messages (id, channel_id, sender_name, sender_role, body, created_at) values ($1, $2, 'Dylan', 'owner', 'Old chat', $3)")
+            .bind(old_root).bind(channel_id).bind(old_time)
+            .execute(&pool).await.unwrap();
+        for offset in [1_i64, 2] {
+            sqlx::query("insert into messages (id, channel_id, thread_root_id, sender_agent_id, sender_name, sender_role, body, created_at) values ($1, $2, $3, $4, 'Theo', 'agent', 'old reply', $5)")
+                .bind(Uuid::new_v4()).bind(channel_id).bind(old_root).bind(agent_id).bind(old_time + Duration::minutes(offset))
+                .execute(&pool).await.unwrap();
+        }
+        super::set_agent_topic_title_in_pool(&pool, old_root, "旧话题总结")
+            .await
+            .unwrap();
+        let active_after_old = load_active_topics_at(&pool, Some(channel_id), false, now)
+            .await
+            .unwrap();
+        assert!(!active_after_old
+            .iter()
+            .any(|t| t.thread_root_id == old_root));
+
         drop_test_schema(pool, schema).await;
     }
 }

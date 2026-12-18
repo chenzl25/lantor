@@ -157,11 +157,12 @@ pub(crate) struct ThreadParticipant {
     pub(crate) sender_agent_id: Option<Uuid>,
 }
 
-/// Persisted user overrides for a thread promoted to or dismissed from Topics.
+/// Persisted user or AI overrides for a thread promoted to or dismissed from Topics.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ThreadTopicState {
     pub(crate) thread_root_id: Uuid,
     pub(crate) title: String,
+    pub(crate) title_source: String,
     pub(crate) pinned: bool,
     pub(crate) archived_at: Option<DateTime<Utc>>,
     pub(crate) updated_at: DateTime<Utc>,
@@ -176,6 +177,7 @@ pub(crate) struct ActiveTopic {
     pub(crate) channel_kind: String,
     pub(crate) title: String,
     pub(crate) custom_title: bool,
+    pub(crate) title_source: String,
     pub(crate) root_preview: String,
     pub(crate) latest_preview: String,
     pub(crate) latest_sender_name: String,

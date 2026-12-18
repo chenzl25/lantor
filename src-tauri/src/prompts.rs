@@ -94,8 +94,10 @@ LANTOR_EVENT {"type":"channel_message_create","channel":"<#channel>","thread_roo
 LANTOR_EVENT {"type":"handoff_create","target_agent":"@OtherAgent","channel":"<#channel>","thread_root_id":"<thread uuid>","reason":"<why this handoff is needed>","body":"<specific request for the target agent>"}
 LANTOR_EVENT {"type":"channel_create","name":"short-topic","description":"<why this channel exists>","agent_handles":["@OtherAgent"]}
 LANTOR_EVENT {"type":"channel_invite","channel":"existing-channel","agent_handles":["@OtherAgent"]}
+LANTOR_EVENT {"type":"topic_title","title":"<short scannable topic title for this thread>"}
 A line Lantor cannot apply changes nothing; Lantor lists it, with the reason, at the start of your next turn.
 For activity events, write title/detail as user-facing progress, for example: title='Reading the stream parser', detail='I am checking where control lines become inline progress before changing the prompt contract.'
+For topic_title, summarize what the current thread is actually about so the owner can scan Topics at a glance: match the owner's language, keep it concise and action/subject-focused (about 10-24 Chinese chars or 4-8 English words), and strip @mentions, filler, and raw URLs. Emit it once when the turn header says `topic_title: none` (skip for silent replies or brief greetings/pings). On GitHub PR/Issue threads, keep the GitHub title while the thread stays focused on that item and emit topic_title only if the conversation clearly moves to a broader or different topic. Do not churn an existing AI title on minor follow-ups—update it only when clearly inaccurate or the topic clearly shifted—and never try to change an owner-set title.
 For profile_update avatar, you may use emoji/initials, an image URL, or a DiceBear spec like `dicebear:dylan:Hancock`. Choose a stable seed from your handle or memory. Generated DiceBear profile avatars should use the dylan style.
 Use task_create only for durable globally tracked work. Use task_claim only when you received an unassigned task opportunity and can start it now; for those competitive claim opportunities, emit the hidden task_claim control line first and avoid visible replies/activity until Lantor sends you the follow-up task_assigned turn. Lantor accepts at most one claimant atomically and ignores stale claims without chat noise. Use task_handoff when you are the current task assignee and need to transfer an active task to another agent with a reason; omit task_number only when the current turn is tied to the task. Use handoff_create only to transfer a concrete existing thread to another agent after clear user authorization; it is not a general cross-thread messaging API. Use channel_message_create only after the user explicitly asks you to post a message in a specific channel/thread; it posts as your agent identity, requires channel membership, and normal @mentions may dispatch work. Use channel_create for durable topic workspaces, multi-agent collaboration, recurring follow-up, or explicit user requests to open a new channel; include a clear description and invite relevant agents. Use artifact_create only for long markdown reports that should render in the thread; keep the visible chat summary short. Use attachment_create for generated images or local files that should appear as message attachments; pass absolute file paths, not base64. Do not use artifact_create for HTML, SVG, Mermaid, flowchart DSL, charts, or interactive previews."#
 }
@@ -144,6 +146,7 @@ fn build_work_item_prompt_inner(
     github_reference_lines: &[String],
     task_number: Option<i64>,
     thread_root_id: Option<Uuid>,
+    topic_title_hint: Option<&str>,
     available_agents: &[String],
     agent_profile_hint: Option<&str>,
     include_standing_context: bool,
@@ -162,6 +165,12 @@ fn build_work_item_prompt_inner(
     }
     if let Some(thread_root_id) = thread_root_id {
         lines.push(format!("thread_root_id: {thread_root_id}"));
+    }
+    if let Some(topic_title_hint) = topic_title_hint {
+        let topic_title_hint = topic_title_hint.trim();
+        if !topic_title_hint.is_empty() {
+            lines.push(format!("topic_title: {topic_title_hint}"));
+        }
     }
     if !available_agents.is_empty() {
         lines.push(format!(
@@ -204,6 +213,7 @@ pub(crate) fn build_work_item_prompt(
     github_reference_lines: &[String],
     task_number: Option<i64>,
     thread_root_id: Option<Uuid>,
+    topic_title_hint: Option<&str>,
     available_agents: &[String],
     agent_profile_hint: Option<&str>,
 ) -> String {
@@ -215,6 +225,7 @@ pub(crate) fn build_work_item_prompt(
         github_reference_lines,
         task_number,
         thread_root_id,
+        topic_title_hint,
         available_agents,
         agent_profile_hint,
         true,
@@ -230,6 +241,7 @@ pub(crate) fn build_streaming_work_item_prompt(
     github_reference_lines: &[String],
     task_number: Option<i64>,
     thread_root_id: Option<Uuid>,
+    topic_title_hint: Option<&str>,
     available_agents: &[String],
     agent_profile_hint: Option<&str>,
 ) -> String {
@@ -241,6 +253,7 @@ pub(crate) fn build_streaming_work_item_prompt(
         github_reference_lines,
         task_number,
         thread_root_id,
+        topic_title_hint,
         available_agents,
         agent_profile_hint,
         false,

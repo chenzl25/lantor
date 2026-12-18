@@ -34,6 +34,7 @@ use crate::message_store::{
 use crate::run_log::append_run_log;
 use crate::runtime::streaming::mark_run_work_item_silent;
 use crate::task_messages::create_agent_task_thread;
+use crate::topics::{set_agent_topic_title_in_pool, AgentTopicTitleOutcome};
 use crate::ui_notifications::{enqueue_ui_event_in_tx, insert_system_message, UiEvent};
 use crate::usage::record_run_usage;
 use crate::{
@@ -190,6 +191,11 @@ pub(crate) enum AgentEvent {
         message_id: String,
         #[serde(default)]
         reason: Option<String>,
+    },
+    TopicTitle {
+        #[serde(default)]
+        thread_root_id: Option<Uuid>,
+        title: String,
     },
 }
 
@@ -1602,6 +1608,27 @@ pub(crate) async fn handle_agent_event(
             )
             .await?;
             Ok(format!("decision withdrawn: {decision_id}"))
+        }
+        AgentEvent::TopicTitle {
+            thread_root_id,
+            title,
+        } => {
+            let (_, default_thread_root_id, _) =
+                resolve_run_reminder_anchor(pool, agent_id, run_id).await?;
+            let Some(target_thread_root_id) = thread_root_id.or(default_thread_root_id) else {
+                return Err("topic_title requires thread_root_id outside a thread turn".to_owned());
+            };
+            match set_agent_topic_title_in_pool(pool, target_thread_root_id, &title).await? {
+                AgentTopicTitleOutcome::Updated { title, reply_count } => {
+                    Ok(format!("topic title set: {title} (reply #{reply_count})"))
+                }
+                AgentTopicTitleOutcome::Unchanged { title } => {
+                    Ok(format!("topic title unchanged: {title}"))
+                }
+                AgentTopicTitleOutcome::SkippedOwnerLocked { existing_title } => {
+                    Ok(format!("topic title kept (set by owner): {existing_title}"))
+                }
+            }
         }
     }
 }
