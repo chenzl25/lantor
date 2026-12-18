@@ -8358,7 +8358,7 @@ body.resizing-column * {
   position: absolute;
   left: 50%;
   bottom: 12px;
-  z-index: 2;
+  z-index: 5;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -8374,6 +8374,8 @@ body.resizing-column * {
   box-shadow: 0 12px 28px rgba(15, 23, 42, 0.13);
   backdrop-filter: blur(14px);
   transform: translateX(-50%);
+  cursor: pointer;
+  touch-action: manipulation;
 }
 
 .thread-back-to-bottom:hover,

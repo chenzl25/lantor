@@ -220,6 +220,7 @@ export function Conversation({
 }: ConversationProps) {
   const [showChannelActions, setShowChannelActions] = useState(false);
   const [messageMenu, setMessageMenu] = useState<MessageMenuState>(null);
+  const lastBackToBottomPointerAtRef = useRef(0);
   const [expandedChannelMessageIds, setExpandedChannelMessageIds] = useState<Set<string>>(() => new Set());
   const channelActionsRef = useRef<HTMLDivElement | null>(null);
   const isDm = channel?.kind === "dm";
@@ -587,6 +588,7 @@ export function Conversation({
             onScroll={messageScroll.onScroll}
             onWheelCapture={messageScroll.onWheel}
             onPointerDownCapture={messageScroll.onPointerDown}
+            onTouchStartCapture={messageScroll.onTouchStart}
             onTouchMoveCapture={messageScroll.onTouchMove}
             onKeyDownCapture={messageScroll.onKeyDown}
             onLoadCapture={messageScroll.onContentLoad}
@@ -651,7 +653,21 @@ export function Conversation({
           {channel && syncing && <div className="message-list-syncing" role="status">Updating…</div>}
           {channel && messageScroll.restoring && <div className="message-list-restoring" role="status">Back to where you left off…</div>}
           {channel && messageScroll.showBackToBottom && (
-            <button type="button" className="message-list-back-to-bottom" onClick={messageScroll.toBottom}>
+            <button
+              type="button"
+              className="message-list-back-to-bottom"
+              onPointerDown={(event) => {
+                if (event.pointerType === "mouse" && event.button !== 0) return;
+                event.preventDefault();
+                event.stopPropagation();
+                lastBackToBottomPointerAtRef.current = Date.now();
+                messageScroll.toBottom();
+              }}
+              onClick={() => {
+                if (Date.now() - lastBackToBottomPointerAtRef.current < 400) return;
+                messageScroll.toBottom();
+              }}
+            >
               <ArrowDown size={15} />
               {messageScroll.unseenCount > 0
                 ? `${messageScroll.unseenCount} new message${messageScroll.unseenCount === 1 ? "" : "s"}`

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type UIEvent, type WheelEvent, type PointerEvent, type KeyboardEvent, type TouchEvent, type SyntheticEvent } from "react";
 import { captureMessageAnchor, countUnseenRoots, firstUnreadRoot, lastVisibleMessageSeq, readChannelPosition, rememberChannelPosition, type MessageScrollAnchor } from "../channel-reading-position";
 import { observeScrollGeometry } from "../scroll-geometry";
+import { stopScrollMomentum } from "../scroll-momentum";
 import type { Message } from "../types";
 
 export type ChannelReadLocation = { channelId: string; latestRootId: string | null; atLatest: boolean };
@@ -24,7 +25,8 @@ type Controller = {
   viewport: HTMLDivElement;
   changed: () => void;
   scroll: () => void;
-  userScroll: () => void;
+  userScroll: (fromWheel?: boolean) => void;
+  clearJumpGuard: () => void;
   bottom: () => void;
   focus: (id: string) => void;
   resize: () => void;
@@ -34,6 +36,8 @@ type Controller = {
 const RESUME_SYNC_WAIT_MS = 1500;
 // Space kept above the "New messages" divider when it opens at the top.
 const DIVIDER_TOP_GAP = 8;
+// Brief guard after clicking Jump to latest so residual trackpad/touch inertia cannot cancel it.
+const JUMP_TO_BOTTOM_GUARD_MS = 320;
 
 // Own the entire viewport lifecycle here. In particular, an old DOM node,
 // pending frame or history response must never control a new channel's list.
@@ -65,7 +69,7 @@ export function useChannelMessageScroll(options: Options) {
     let unreadSeq: number | null = null, unreadAnchor = false;
     let seen = saved?.seenSeq ?? 0;
     let initial = true, placing = false, disposed = false, inFlight = false;
-    let frame = 0, settleFrame = 0, loadFrame = 0, reportFrame = 0, userUntil = 0;
+    let frame = 0, settleFrame = 0, loadFrame = 0, reportFrame = 0, userUntil = 0, jumpGuardUntil = 0;
     let focusId: string | null = null, lastFocusId: string | null = null;
     let lastReported: ChannelReadLocation | null = null;
     let failedRestore = false;
@@ -267,8 +271,10 @@ export function useChannelMessageScroll(options: Options) {
         schedule();
       } else if (message) setUnreadDividerId(message.id);
     }
-    function userScroll() {
+    function userScroll(fromWheel = false) {
       if (!isLive() || !latest.current.ready) return;
+      if (fromWheel && Date.now() < jumpGuardUntil) return;
+      jumpGuardUntil = 0;
       userUntil = Date.now() + 800;
       preserveSavedPosition = false;
       follow = false; unreadAnchor = false; unreadSeq = null;
@@ -296,16 +302,27 @@ export function useChannelMessageScroll(options: Options) {
       schedule();
     }
     controller.current = {
-      viewport, changed, userScroll, resize: schedule,
+      viewport, changed, userScroll,
+      clearJumpGuard() { jumpGuardUntil = 0; },
+      resize: schedule,
       scroll() {
         if (!isLive() || initial || !latest.current.ready) return;
+        const inJumpGuard = Date.now() < jumpGuardUntil;
         if (placing) {
           // Placement writes emit scroll events too; ignore only those. Other
-          // movement (touch momentum, scrollbar, keys) supersedes placement.
-          // Settling against an anchor captured before it pulls the viewport
-          // back by one frame of scrolling on every frame.
+          // movement (touch momentum, scrollbar, keys) supersedes placement,
+          // except trailing momentum right after an explicit Jump to latest click.
           if (Math.abs(viewport.scrollTop - writtenTop) <= 1) return;
+          if (inJumpGuard && follow) {
+            const bottom = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+            viewport.scrollTop = bottom;
+            writtenTop = viewport.scrollTop;
+            return;
+          }
           cancelAnimationFrame(settleFrame); settleFrame = 0; placing = false;
+        } else if (inJumpGuard && follow && distance() > 1) {
+          place(0);
+          return;
         }
         const movedUp = viewport.scrollTop < metrics.top - 0.5 && viewport.scrollHeight === metrics.height
           && viewport.clientHeight === metrics.clientHeight;
@@ -319,7 +336,16 @@ export function useChannelMessageScroll(options: Options) {
       },
       bottom() {
         cancelFrames(); stopResume(); preserveSavedPosition = false;
-        follow = true; unreadAnchor = false; unreadSeq = null; initial = false; focusId = null; userUntil = 0; schedule();
+        follow = true; unreadAnchor = false; unreadSeq = null; initial = false; focusId = null; userUntil = 0;
+        jumpGuardUntil = Date.now() + JUMP_TO_BOTTOM_GUARD_MS;
+        stopScrollMomentum(viewport);
+        setShowBackToBottom(false);
+        if (inFlight && isVisible()) {
+          const bottom = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+          viewport.scrollTop = bottom;
+          writtenTop = viewport.scrollTop;
+        }
+        place(0);
       },
       focus(id) { userScroll(); focusId = id; follow = false; schedule(); },
     };
@@ -369,7 +395,8 @@ export function useChannelMessageScroll(options: Options) {
     viewportRef, contentRef, restoring: Boolean(options.channelId) && restoring, showBackToBottom,
     unseenCount, unreadDividerId,
     onScroll: (event: UIEvent<HTMLDivElement>) => current(event.currentTarget)?.scroll(),
-    onWheel: (event: WheelEvent<HTMLDivElement>) => { if (event.deltaY < 0) current(event.currentTarget)?.userScroll(); },
+    onWheel: (event: WheelEvent<HTMLDivElement>) => { if (event.deltaY < 0) current(event.currentTarget)?.userScroll(true); },
+    onTouchStart: (event: TouchEvent<HTMLDivElement>) => current(event.currentTarget)?.clearJumpGuard(),
     onTouchMove: (event: TouchEvent<HTMLDivElement>) => current(event.currentTarget)?.userScroll(),
     onPointerDown: (event: PointerEvent<HTMLDivElement>) => {
       const element = event.currentTarget;

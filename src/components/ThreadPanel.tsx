@@ -16,6 +16,7 @@ import { isImeComposing, isInputComposing } from "../input-utils";
 import { mentionableAgentsForChannel } from "../mentions";
 import { copyText } from "../clipboard";
 import { observeScrollGeometry } from "../scroll-geometry";
+import { stopScrollMomentum } from "../scroll-momentum";
 import { isCompactFollowupMessage } from "../message-grouping";
 import { shouldCollapseMessage as shouldCollapseThreadMessage } from "../message-preview";
 import { messageToMarkdown } from "../message-share";
@@ -145,6 +146,7 @@ type ThreadPanelProps = {
   onToggleExpanded: () => void;
   savedMessageIds: Set<string>;
   focusedMessageId: string | null;
+  onClearFocusedMessage?: () => void;
   showImageThumbnails: boolean;
   onToggleMessageSaved: (message: Message, saved: boolean) => void;
   onResizeStart: (event: ReactPointerEvent<HTMLButtonElement>) => void;
@@ -183,6 +185,10 @@ const THREAD_SCROLL_STATE_TTL_MS = 24 * 60 * 60 * 1000;
 const THREAD_SCROLL_STATE_MAX_ENTRIES = 100;
 /** The find bar floats over the top of the thread; a match under it is not in view. */
 const THREAD_FIND_BAR_CLEARANCE = 56;
+/** Multi-pass settle budget so lazy content-visibility and windowed rows reach real height. */
+const THREAD_BOTTOM_SETTLE_PASSES = 8;
+/** Brief guard after clicking Jump to latest so residual trackpad/touch inertia cannot cancel it. */
+const THREAD_JUMP_TO_BOTTOM_GUARD_MS = 320;
 
 function pruneThreadMessageExpansionState(
   entries: Map<string, ThreadMessageExpansionState>,
@@ -253,6 +259,7 @@ export function ThreadPanel({
   onToggleExpanded,
   savedMessageIds,
   focusedMessageId,
+  onClearFocusedMessage,
   showImageThumbnails,
   onToggleMessageSaved,
   onResizeStart,
@@ -271,6 +278,11 @@ export function ThreadPanel({
   const threadScrollContentRef = useRef<HTMLDivElement | null>(null);
   const threadMessageRefs = useRef(new Map<string, HTMLElement>());
   const threadScrollFrameRef = useRef<number | null>(null);
+  const threadBottomSettleFrameRef = useRef<number | null>(null);
+  const threadBottomPlacingRef = useRef(false);
+  const threadBottomWrittenTopRef = useRef<number | null>(null);
+  const threadBottomJumpGuardUntilRef = useRef(0);
+  const lastBackToBottomPointerAtRef = useRef(0);
   const threadGeometryRef = useRef({ scrollHeight: 0, clientHeight: 0 });
   const shouldFollowThreadRef = useRef(true);
   const userThreadScrollUntilRef = useRef(0);
@@ -500,11 +512,12 @@ export function ThreadPanel({
     if (!state) return false;
     shouldFollowThreadRef.current = state.shouldFollow;
     if (state.shouldFollow) {
-      scrollThreadToBottom();
+      scrollThreadToBottom({ immediate: true });
       setShowBackToBottom(false);
       return true;
     }
     cancelPendingThreadBottomScroll();
+    threadBottomJumpGuardUntilRef.current = 0;
     userThreadScrollUntilRef.current = 0;
     const maxScrollTop = Math.max(0, element.scrollHeight - element.clientHeight);
     element.scrollTop = Math.min(state.scrollTop, maxScrollTop);
@@ -529,13 +542,24 @@ export function ThreadPanel({
       window.cancelAnimationFrame(threadScrollFrameRef.current);
       threadScrollFrameRef.current = null;
     }
+    if (threadBottomSettleFrameRef.current !== null) {
+      window.cancelAnimationFrame(threadBottomSettleFrameRef.current);
+      threadBottomSettleFrameRef.current = null;
+    }
+    threadBottomPlacingRef.current = false;
+    threadBottomWrittenTopRef.current = null;
   }
 
   function isUserScrollingThread() {
     return Date.now() < userThreadScrollUntilRef.current;
   }
 
+  function isThreadJumpGuardActive() {
+    return Date.now() < threadBottomJumpGuardUntilRef.current;
+  }
+
   function stopFollowingThread(element = threadScrollRef.current) {
+    threadBottomJumpGuardUntilRef.current = 0;
     userThreadScrollUntilRef.current = Date.now() + 650;
     shouldFollowThreadRef.current = false;
     cancelPendingThreadBottomScroll();
@@ -549,13 +573,77 @@ export function ThreadPanel({
     return event.clientX >= element.getBoundingClientRect().right - scrollbarWidth - 2;
   }
 
-  function scrollThreadToBottom() {
+  function writeThreadScrollBottom(element: HTMLDivElement) {
+    // Always read live geometry at the write boundary: cached ResizeObserver
+    // height can still belong to the 2-reply preview or pre-hydration layout.
+    const bottom = Math.max(0, element.scrollHeight - element.clientHeight);
+    if (Math.abs(element.scrollTop - bottom) > 0.5) {
+      element.scrollTop = bottom;
+    }
+    threadBottomWrittenTopRef.current = element.scrollTop;
+    threadScrollMetricsRef.current = {
+      scrollHeight: element.scrollHeight,
+      scrollTop: element.scrollTop,
+      clientHeight: element.clientHeight,
+    };
+  }
+
+  function settleThreadScrollBottom(pass = 0, stableFrames = 0) {
+    const element = threadScrollRef.current;
+    if (!element || !shouldFollowThreadRef.current) {
+      threadBottomPlacingRef.current = false;
+      threadBottomWrittenTopRef.current = null;
+      return;
+    }
+    threadBottomPlacingRef.current = true;
+    writeThreadScrollBottom(element);
+    if (threadBottomSettleFrameRef.current !== null) {
+      window.cancelAnimationFrame(threadBottomSettleFrameRef.current);
+      threadBottomSettleFrameRef.current = null;
+    }
+    threadBottomSettleFrameRef.current = window.requestAnimationFrame(() => {
+      threadBottomSettleFrameRef.current = null;
+      const current = threadScrollRef.current;
+      if (!current || !shouldFollowThreadRef.current) {
+        threadBottomPlacingRef.current = false;
+        threadBottomWrittenTopRef.current = null;
+        return;
+      }
+      const distance = threadScrollDistanceFromBottom(current);
+      // content-visibility and windowed rows may expand across several frames
+      // once scrolled into view; keep settling until two frames agree at bottom.
+      if (distance > 1 && pass < THREAD_BOTTOM_SETTLE_PASSES) {
+        settleThreadScrollBottom(pass + 1, 0);
+        return;
+      }
+      if (distance <= 1 && stableFrames < 1 && pass < THREAD_BOTTOM_SETTLE_PASSES) {
+        settleThreadScrollBottom(pass + 1, stableFrames + 1);
+        return;
+      }
+      threadBottomPlacingRef.current = false;
+      threadBottomWrittenTopRef.current = null;
+      setShowBackToBottom(false);
+      rememberThreadScrollMetrics(current);
+    });
+  }
+
+  function scrollThreadToBottom(options?: { immediate?: boolean; arrestMomentum?: boolean; guardMs?: number }) {
+    if (options?.guardMs) {
+      threadBottomJumpGuardUntilRef.current = Date.now() + options.guardMs;
+    }
+    if (options?.immediate) {
+      cancelPendingThreadBottomScroll();
+      const element = threadScrollRef.current;
+      if (!element || !shouldFollowThreadRef.current) return;
+      if (options.arrestMomentum) stopScrollMomentum(element);
+      settleThreadScrollBottom(0, 0);
+      return;
+    }
+    threadBottomPlacingRef.current = true;
     if (threadScrollFrameRef.current !== null) return;
     threadScrollFrameRef.current = window.requestAnimationFrame(() => {
       threadScrollFrameRef.current = null;
-      const element = threadScrollRef.current;
-      if (!element || !shouldFollowThreadRef.current) return;
-      element.scrollTop = threadGeometryRef.current.scrollHeight || element.scrollHeight;
+      settleThreadScrollBottom(0, 0);
     });
   }
 
@@ -567,7 +655,43 @@ export function ThreadPanel({
       threadScrollMetricsRef.current.scrollHeight !== element.scrollHeight
       || threadScrollMetricsRef.current.clientHeight !== element.clientHeight;
     const userScrolling = isUserScrollingThread();
+    const inJumpGuard = isThreadJumpGuardActive();
     const reachedScrollEnd = Math.abs(threadScrollDistanceFromBottom(element)) <= 1;
+
+    if (threadBottomPlacingRef.current && shouldFollowThreadRef.current) {
+      const writtenTop = threadBottomWrittenTopRef.current;
+      if (inJumpGuard) {
+        if (!atBottom) writeThreadScrollBottom(element);
+        setShowBackToBottom(false);
+        return;
+      }
+      if (writtenTop !== null && Math.abs(element.scrollTop - writtenTop) <= 1) {
+        threadScrollMetricsRef.current = {
+          scrollHeight: element.scrollHeight,
+          scrollTop: element.scrollTop,
+          clientHeight: element.clientHeight,
+        };
+        setShowBackToBottom(false);
+        return;
+      }
+      if (layoutChanged && !userScrolling) {
+        // Thread page hydration or lazy rows expanded scrollHeight mid-placement;
+        // let the active settle loop finish reaching the new bottom.
+        threadScrollMetricsRef.current = {
+          scrollHeight: element.scrollHeight,
+          scrollTop: element.scrollTop,
+          clientHeight: element.clientHeight,
+        };
+        setShowBackToBottom(false);
+        return;
+      }
+    } else if (inJumpGuard && shouldFollowThreadRef.current && !atBottom) {
+      // A trailing native momentum scroll arrived right after clicking Jump to latest.
+      scrollThreadToBottom({ immediate: true });
+      setShowBackToBottom(false);
+      return;
+    }
+
     let shouldShowBackToBottom = Boolean(activeRoot) && !atBottom && !shouldFollowThreadRef.current;
     if (atBottom && (!userScrolling || reachedScrollEnd)) {
       userThreadScrollUntilRef.current = 0;
@@ -577,6 +701,9 @@ export function ThreadPanel({
       shouldFollowThreadRef.current = false;
       cancelPendingThreadBottomScroll();
       shouldShowBackToBottom = Boolean(activeRoot);
+    } else if (!atBottom && layoutChanged && shouldFollowThreadRef.current && !userScrolling) {
+      shouldShowBackToBottom = false;
+      scrollThreadToBottom();
     } else if (!atBottom && layoutChanged) {
       shouldShowBackToBottom = Boolean(activeRoot);
     }
@@ -631,12 +758,19 @@ export function ThreadPanel({
 
   function handleThreadWheel(event: ReactWheelEvent<HTMLDivElement>) {
     if (event.deltaY >= 0) return;
+    // Ignore residual trackpad inertia right after an explicit Jump to latest click.
+    if (isThreadJumpGuardActive()) return;
     stopFollowingThread();
   }
 
   function handleThreadPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
     if (!isPointerOnThreadScrollbar(event)) return;
     stopFollowingThread(event.currentTarget);
+  }
+
+  function handleThreadTouchStart() {
+    // A deliberate new touch on the scroller ends any active jump-to-bottom guard.
+    threadBottomJumpGuardUntilRef.current = 0;
   }
 
   function handleThreadTouchMove() {
@@ -648,9 +782,31 @@ export function ThreadPanel({
   }
 
   function returnThreadToBottom() {
+    userThreadScrollUntilRef.current = 0;
     shouldFollowThreadRef.current = true;
     setShowBackToBottom(false);
-    scrollThreadToBottom();
+    if (focusedMessageId) {
+      focusedThreadMessageScrollKeyRef.current = `${activeRoot?.id ?? "none"}:${focusedMessageId}`;
+      onClearFocusedMessage?.();
+    }
+    scrollThreadToBottom({
+      immediate: true,
+      arrestMomentum: true,
+      guardMs: THREAD_JUMP_TO_BOTTOM_GUARD_MS,
+    });
+  }
+
+  function handleBackToBottomPointerDown(event: ReactPointerEvent<HTMLButtonElement>) {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    lastBackToBottomPointerAtRef.current = Date.now();
+    returnThreadToBottom();
+  }
+
+  function handleBackToBottomClick() {
+    if (Date.now() - lastBackToBottomPointerAtRef.current < 400) return;
+    returnThreadToBottom();
   }
 
   useEffect(() => {
@@ -701,7 +857,7 @@ export function ThreadPanel({
   }, [expandedThreadMessageIds, pendingCollapsedThreadMessageId]);
 
   useEffect(() => () => {
-    if (threadScrollFrameRef.current !== null) window.cancelAnimationFrame(threadScrollFrameRef.current);
+    cancelPendingThreadBottomScroll();
   }, []);
 
   useEffect(() => {
@@ -719,7 +875,12 @@ export function ThreadPanel({
   }, [activeRoot?.id]);
 
   useLayoutEffect(() => {
+    cancelPendingThreadBottomScroll();
+    threadBottomJumpGuardUntilRef.current = 0;
+    userThreadScrollUntilRef.current = 0;
     threadGeometryRef.current = { scrollHeight: 0, clientHeight: 0 };
+    threadScrollMetricsRef.current = { scrollHeight: 0, scrollTop: 0, clientHeight: 0 };
+    threadScrollAnchorRef.current = null;
     if (!activeRoot?.id) {
       shouldFollowThreadRef.current = true;
       setShowBackToBottom(false);
@@ -728,7 +889,7 @@ export function ThreadPanel({
     if (restoreThreadScrollState(activeRoot.id)) return;
     shouldFollowThreadRef.current = true;
     setShowBackToBottom(false);
-    scrollThreadToBottom();
+    scrollThreadToBottom({ immediate: true });
   }, [activeRoot?.id]);
 
   useLayoutEffect(() => {
@@ -736,7 +897,7 @@ export function ThreadPanel({
     // bottom — otherwise each reply/agent-activity update yanks them back down.
     if (focusedMessageId) return;
     preserveThreadViewport();
-  }, [activeRoot?.id, focusedMessageId, activeRoot?.updated_at, replies.length, lastReply?.id, lastReply?.updated_at, lastReply?.delivery_state]);
+  }, [activeRoot?.id, focusedMessageId, activeRoot?.updated_at, loadedReplyStart, replies.length, lastReply?.id, lastReply?.updated_at, lastReply?.delivery_state]);
 
   const firstReplyId = replies[0]?.id ?? null;
   useLayoutEffect(() => {
@@ -1196,6 +1357,7 @@ export function ThreadPanel({
             onScroll={handleThreadScroll}
             onWheelCapture={handleThreadWheel}
             onPointerDownCapture={handleThreadPointerDown}
+            onTouchStartCapture={handleThreadTouchStart}
             onTouchMoveCapture={handleThreadTouchMove}
             onLoadCapture={handleThreadContentLoad}
           >
@@ -1384,7 +1546,12 @@ export function ThreadPanel({
             </div>
           </div>
           {activeRoot && showBackToBottom && (
-            <button type="button" className="thread-back-to-bottom" onClick={returnThreadToBottom}>
+            <button
+              type="button"
+              className="thread-back-to-bottom"
+              onPointerDown={handleBackToBottomPointerDown}
+              onClick={handleBackToBottomClick}
+            >
               <ArrowDown size={15} />
               Jump to latest
             </button>

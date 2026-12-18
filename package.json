@@ -38,6 +38,7 @@
     "test:mac-unreachable": "node tests/mac-unreachable.e2e.mjs",
     "test:composer-drafts": "node tests/composer-drafts.e2e.mjs",
     "test:thread-pages": "node tests/thread-pages.e2e.mjs",
+    "test:jump-to-latest": "node tests/jump-to-latest.e2e.mjs",
     "test:thread-find": "node tests/thread-find.e2e.mjs",
     "test:github-inbox": "node tests/github-inbox.e2e.mjs",
     "test:github-lookup": "node tests/github-lookup.e2e.mjs",

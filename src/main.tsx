@@ -3873,7 +3873,7 @@ function App() {
   async function openTopicItem(topic: EnrichedTopic) {
     if (showTopicsModal) dismissAppModal("topics");
     try {
-      await revealMessageById(topic.thread_root_id);
+      await revealMessageById(topic.thread_root_id, { focus: false });
     } catch (err) {
       setAppError(errorMessage(err, "Couldn’t open topic"));
       console.error(err);
@@ -4694,18 +4694,21 @@ function App() {
     return target;
   }
 
-  async function revealMessageById(messageId: string) {
+  async function revealMessageById(messageId: string, options?: { focus?: boolean }) {
+    const focus = options?.focus ?? true;
     const target = await loadReferencedMessage(messageId);
     const channelId = target.channel_id;
     const threadId = target.thread_root_id ?? target.id;
     pendingChannelRestoreRef.current.delete(channelId);
-    historyFocusedMessageIdRef.current = target.id;
+    historyFocusedMessageIdRef.current = focus ? target.id : null;
     dispatchNavigation({ type: "showChannel" });
     dispatchNavigation({ type: "goToChannel", channelId, tab: "chat" });
     openThread(threadId, channelId);
     dispatchNavigation({ type: "revealThread" });
     setFocusedMessageId(null);
-    window.requestAnimationFrame(() => setFocusedMessageId(target.id));
+    if (focus) {
+      window.requestAnimationFrame(() => setFocusedMessageId(target.id));
+    }
     return { target, threadId };
   }
 
@@ -4892,7 +4895,6 @@ function App() {
     dismissAppModal("github");
     dispatchNavigation({ type: "goToChannel", channelId, tab: "chat" });
     revealThread(result.thread_root_id, channelId);
-    setFocusedMessageId(result.thread_root_id);
     return result;
   }
 
@@ -4910,7 +4912,6 @@ function App() {
     dismissAppModal("github");
     dispatchNavigation({ type: "goToChannel", channelId, tab: "chat" });
     revealThread(result.thread_root_id, channelId);
-    setFocusedMessageId(result.thread_root_id);
     return result;
   }
 
@@ -4920,7 +4921,7 @@ function App() {
 
   function openGithubInboxThread(threadRootId: string) {
     dismissAppModal("github");
-    void revealMessageById(threadRootId)
+    void revealMessageById(threadRootId, { focus: false })
       .catch((err) => setAppError(errorMessage(err, "Couldn’t open this thread")));
   }
 
@@ -5694,9 +5695,6 @@ function App() {
     dispatchNavigation({ type: "goToChannel", channelId: task.channel_id, tab: "chat" });
     revealThread(task.message_id, task.channel_id);
     setFocusedMessageId(null);
-    window.requestAnimationFrame(() => {
-      setFocusedMessageId(task.message_id);
-    });
   }
 
   async function createGithubReviewTask(pullNumber: number, agentId: string, focus?: string) {
@@ -5711,7 +5709,6 @@ function App() {
     invalidateCachedGithubOverview(channel.id);
     dispatchNavigation({ type: "goToChannel", channelId: channel.id, tab: "chat" });
     revealThread(result.thread_root_id, channel.id);
-    setFocusedMessageId(result.thread_root_id);
     return result;
   }
 
@@ -5725,7 +5722,6 @@ function App() {
     invalidateCachedGithubOverview(channel.id);
     dispatchNavigation({ type: "goToChannel", channelId: channel.id, tab: "chat" });
     revealThread(result.thread_root_id, channel.id);
-    setFocusedMessageId(result.thread_root_id);
     return result;
   }
 
@@ -5736,6 +5732,7 @@ function App() {
       dispatchNavigation({ type: "switchTab", tab: "chat" });
       if (entry.threadRootId) {
         revealThread(entry.threadRootId, entry.channelId);
+        return;
       }
       if (entry.workItem?.source_message_id) {
         void loadReferencedMessage(entry.workItem.source_message_id)
@@ -6771,6 +6768,7 @@ function App() {
           onToggleExpanded={() => setThreadExpanded((current) => !current)}
           savedMessageIds={savedMessageIds}
           focusedMessageId={focusedMessageId}
+          onClearFocusedMessage={() => setFocusedMessageId(null)}
           showImageThumbnails={showImageThumbnails}
           onToggleMessageSaved={setMessageSaved}
           onResizeStart={startThreadResize}
