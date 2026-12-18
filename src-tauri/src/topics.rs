@@ -920,7 +920,10 @@ mod tests {
         let active = load_active_topics_at(&pool, Some(channel_id), false, now)
             .await
             .unwrap();
-        assert!(active.is_empty(), "stale thread with old unread count must decay out of Active");
+        assert!(
+            active.is_empty(),
+            "stale thread with old unread count must decay out of Active"
+        );
 
         let archived = load_active_topics_at(&pool, Some(channel_id), true, now)
             .await
