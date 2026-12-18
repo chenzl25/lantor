@@ -118,10 +118,10 @@ test("a full-screen panel replaces the open one and leaves Home", () => {
 });
 
 test("closing a given panel leaves another panel open", () => {
-  const saved = run(desktop, { type: "openPanel", modal: "saved" });
-  assert.equal(navigationReducer(saved, { type: "closePanel", modal: "needs" }), saved);
-  assert.equal(navigationReducer(saved, { type: "closePanel", modal: "saved" }).activeModal, null);
-  assert.equal(navigationReducer(saved, { type: "closePanel" }).activeModal, null);
+  const topics = run(desktop, { type: "openPanel", modal: "topics" });
+  assert.equal(navigationReducer(topics, { type: "closePanel", modal: "needs" }), topics);
+  assert.equal(navigationReducer(topics, { type: "closePanel", modal: "topics" }).activeModal, null);
+  assert.equal(navigationReducer(topics, { type: "closePanel" }).activeModal, null);
 });
 
 test("restoring a history entry shows its view; the agent's Home origin survives only for the same agent", () => {
@@ -133,7 +133,7 @@ test("restoring a history entry shows its view; the agent's Home origin survives
     selectedAgentId: "b",
     threadRequested: true,
     showMobileSidebar: false,
-    activeModal: "saved",
+    activeModal: "topics",
   } as const;
   assert.deepEqual(navigationReducer(fromHome, { type: "restore", ...entry }), {
     ...entry,

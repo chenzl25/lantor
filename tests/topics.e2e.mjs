@@ -173,7 +173,18 @@ const initialBootstrap = () => ({
     { thread_root_id: prRoot.id, channel_id: vllmChannelId, reply_count: 12, unread_count: 1, agent_unread_count: 1, latest_message_id: prReply.id, latest_activity_at: at(5) },
     { thread_root_id: designRoot.id, channel_id: lantorChannelId, reply_count: 8, unread_count: 0, agent_unread_count: 0, latest_message_id: designReply.id, latest_activity_at: at(20) },
   ],
-  saved_messages: [],
+  saved_messages: [
+    {
+      id: id(501), message_id: prReply.id, channel_id: vllmChannelId, channel_name: "vllm-dev",
+      thread_root_id: prRoot.id, sender_name: "Pro-Speed", sender_role: "agent",
+      body: "Saved LoRA finding from #vllm-dev", message_created_at: at(5), created_at: at(4),
+    },
+    {
+      id: id(502), message_id: designReply.id, channel_id: lantorChannelId, channel_name: "lantor-dev",
+      thread_root_id: designRoot.id, sender_name: "Pro-Arch", sender_role: "agent",
+      body: "Saved Topics checklist from #lantor-dev", message_created_at: at(20), created_at: at(10),
+    },
+  ],
   github_inbox: { enabled: false, account_login: null, synced_at: null, error: null, items: [], repositories: [] },
   dismissed_inbox_items: {},
   read_inbox_items: {},
@@ -266,6 +277,12 @@ const api = createServer(async (req, res) => {
     case "/api/load_github_references":
       result = { references: [], aliases: [] };
       break;
+    case "/api/set_message_saved":
+      if (!args.saved) {
+        state.saved_messages = state.saved_messages.filter(item => item.message_id !== args.messageId);
+      }
+      result = { saved: Boolean(args.saved) };
+      break;
   }
   res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result));
 });
@@ -307,7 +324,10 @@ try {
     await rows.first().getByText("Working · @Speed").waitFor();
     await rows.first().getByText("vllm#75219").waitFor();
 
-    // Archive filter lazily loads merged PR.
+    // Archive filter lazily loads merged PR, and Saved sub-tab scopes to this channel.
+    await page.getByRole("tab", { name: /^Saved/ }).click();
+    assert.equal(await page.locator(".topics-panel .saved-row").count(), 1, `${name}: channel Topics Saved tab scopes to #vllm-dev`);
+    await page.locator(".topics-panel .saved-row").filter({ hasText: "Saved LoRA finding" }).waitFor();
     await page.getByRole("tab", { name: /^Archive/ }).click();
     await page.locator(".topic-row").filter({ hasText: "Merged cleanup PR" }).waitFor();
     await page.getByRole("tab", { name: /^Active/ }).click();
@@ -318,8 +338,9 @@ try {
     assert.equal(await page.locator(".thread-task-card .status-row").count(), 0, `${name}: GitHub review thread hides local task status pills`);
     assert.equal(await page.locator(".thread-task-card .task-review-actions").count(), 0, `${name}: GitHub review thread hides Done/Needs more work buttons`);
 
-    // Global Topics workspace view (Sidebar on desktop; Home -> Topics on mobile).
+    // Global Topics workspace view (Sidebar on desktop; Home -> Topics on mobile) — no standalone Saved entry.
     if (width >= 760) {
+      assert.equal(await page.locator(".sidebar .quick-actions").getByRole("button", { name: /^Saved/ }).count(), 0, "desktop sidebar has no standalone Saved entry");
       await page.locator(".sidebar .quick-actions").getByRole("button", { name: /^Topics/ }).click();
     } else {
       await page.locator(".mobile-bottom-nav").getByRole("button", { name: "Home", exact: true }).click();
@@ -327,7 +348,21 @@ try {
     }
     const dialog = page.getByRole("dialog", { name: "Topics", exact: true });
     await dialog.waitFor();
+    if (width >= 760) {
+      assert.equal(await dialog.getByRole("navigation", { name: "Workspace views" }).getByRole("button").count(), 4, "WorkspaceSwitcher has 4 streamlined views");
+    }
     assert.equal(await dialog.locator(".topic-row").count(), 2, `${name}: global Topics shows both channels`);
+
+    // Global Topics -> Saved tab shows saved messages across all channels, supports search & unsave.
+    await dialog.getByRole("tab", { name: /^Saved/ }).click();
+    assert.equal(await dialog.locator(".saved-row").count(), 2, `${name}: global Topics Saved tab shows both channels`);
+    await dialog.getByRole("searchbox", { name: "Filter topics", exact: true }).fill("checklist");
+    assert.equal(await dialog.locator(".saved-row").count(), 1);
+    await dialog.getByRole("button", { name: "Clear topic filter", exact: true }).click();
+    assert.equal(await dialog.locator(".saved-row").count(), 2);
+    await dialog.locator(".saved-row").first().getByRole("button", { name: "Remove saved message", exact: true }).click();
+    assert.equal(await dialog.locator(".saved-row").count(), 1, `${name}: unsave removes item cleanly`);
+    await dialog.getByRole("tab", { name: /^Active/ }).click();
 
     // Instant keyword search filters across channels.
     await dialog.getByRole("searchbox", { name: "Filter topics", exact: true }).fill("first-principles");

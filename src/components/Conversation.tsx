@@ -32,7 +32,7 @@ import { useMessageWindow } from "../hooks/useMessageWindow";
 import { isCompactFollowupMessage } from "../message-grouping";
 import { messageToMarkdown } from "../message-share";
 import { appendMessageReferenceToken, messageReferenceToken, parseMessageReferences, removeMessageReferenceToken, withoutMessageReferenceTokens, type MessageReferenceKind, type ResolvedMessageReference } from "../message-references";
-import { Agent, AgentActivity, AgentRun, AgentWorkItem, AntigravitySlashCommand, Artifact, Channel, DraftAttachment, GithubIssueTaskResult, GithubReviewTaskResult, Message, OwnerProfile, Task, ThreadReplySummary } from "../types";
+import { Agent, AgentActivity, AgentRun, AgentWorkItem, AntigravitySlashCommand, Artifact, Channel, DraftAttachment, GithubIssueTaskResult, GithubReviewTaskResult, Message, OwnerProfile, SavedMessage, Task, ThreadReplySummary } from "../types";
 import type { GithubResourceTarget } from "../github-references";
 import type { EnrichedTopic } from "../topics";
 import { formatTime, isSameCalendarDay, visibleAgentDescription, visibleChannelDescription } from "../ui-utils";
@@ -80,6 +80,9 @@ type ConversationProps = {
   onToggleArchiveTopic: (topic: EnrichedTopic) => void;
   onRenameTopic: (topic: EnrichedTopic, title: string) => void;
   onRequestArchiveTopics?: () => void;
+  savedMessages: SavedMessage[];
+  onOpenSavedMessage: (item: SavedMessage) => void;
+  onUnsaveMessage: (item: SavedMessage) => void;
   draft: string;
   draftAttachments: DraftAttachment[];
   taskTitleDrafts: Record<string, string>;
@@ -166,6 +169,9 @@ export function Conversation({
   onToggleArchiveTopic,
   onRenameTopic,
   onRequestArchiveTopics,
+  savedMessages,
+  onOpenSavedMessage,
+  onUnsaveMessage,
   draft,
   draftAttachments,
   taskTitleDrafts,
@@ -685,6 +691,10 @@ export function Conversation({
           onRequestArchiveLoaded={onRequestArchiveTopics}
           onUpdateTaskStatus={updateTaskStatus}
           onAssignTask={claimTask}
+          savedMessages={savedMessages}
+          ownerProfile={ownerProfile}
+          onOpenSavedMessage={onOpenSavedMessage}
+          onUnsaveMessage={onUnsaveMessage}
         />
       ) : activeTab === "wiki" ? (
         channel ? (

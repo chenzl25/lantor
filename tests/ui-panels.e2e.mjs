@@ -244,12 +244,14 @@ try {
     await page.keyboard.press("Escape"); await search.waitFor({ state: "detached" }); assert.equal(await settings.count(), 1, "one Escape closes only the top app dialog");
     await page.keyboard.press("Escape"); await settings.waitFor({ state: "detached" });
     assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Open settings");
-    for (const [button, label] of [["Activity", "Activity"], ["Saved", "Saved messages"]]) {
+    for (const [button, label] of [["Activity", "Activity"], ["Topics", "Topics"]]) {
       const trigger = page.locator(".sidebar").getByRole("button", { name: new RegExp(`^${button}`) });
       await trigger.focus(); await page.keyboard.press("Enter"); const dialog = page.getByRole("dialog", { name: label, exact: true }); await dialog.waitFor();
       const box = await dialog.boundingBox();
       assert.deepEqual({ x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width), h: Math.round(box.height) }, { x: 0, y: 0, w: 1440, h: 960 }, `${label} fills desktop viewport`);
-      if (button === "Saved") {
+      if (button === "Topics") {
+        await dialog.getByRole("tab", { name: /^Saved/ }).click();
+        await dialog.locator(".saved-row").first().waitFor();
         const deskSaved = await dialog.evaluate(el => ({
           h2: parseFloat(getComputedStyle(el.querySelector(".dialog-header h2")).fontSize),
           body: parseFloat(getComputedStyle(el.querySelector(".saved-row p")).fontSize),
@@ -277,20 +279,22 @@ try {
     const paletteBox = await paletteSearch.boundingBox();
     assert.ok(paletteBox.width <= 860 && paletteBox.x > 100 && paletteBox.y > 20, `Search stays a centered command palette: ${JSON.stringify(paletteBox)}`);
     await page.keyboard.press("Escape"); await paletteSearch.waitFor({ state: "detached" });
-    await page.locator(".sidebar").getByRole("button", { name: /^Saved/ }).click();
-    const wsSaved = page.getByRole("dialog", { name: "Saved messages", exact: true }); await wsSaved.waitFor();
-    await wsSaved.locator(".workspace-back-button").click();
-    await wsSaved.waitFor({ state: "detached" });
-    // Portaled modals must follow Settings -> Text size (e.g. Small shrinks Saved typography).
+    await page.locator(".sidebar").getByRole("button", { name: /^Topics/ }).click();
+    const wsTopics = page.getByRole("dialog", { name: "Topics", exact: true }); await wsTopics.waitFor();
+    await wsTopics.locator(".workspace-back-button").click();
+    await wsTopics.waitFor({ state: "detached" });
+    // Portaled modals must follow Settings -> Text size (e.g. Small shrinks Saved typography inside Topics).
     await page.getByRole("button", { name: "Open settings" }).click();
     const textSizeSettings = page.getByRole("dialog", { name: "Settings", exact: true }); await textSizeSettings.waitFor();
     await textSizeSettings.getByRole("button", { name: "Small", exact: true }).click();
     await page.keyboard.press("Escape"); await textSizeSettings.waitFor({ state: "detached" });
-    await page.locator(".sidebar").getByRole("button", { name: /^Saved/ }).click();
-    const compactSavedDialog = page.getByRole("dialog", { name: "Saved messages", exact: true }); await compactSavedDialog.waitFor();
-    const compactSavedBody = await compactSavedDialog.locator(".saved-row p").evaluate(el => parseFloat(getComputedStyle(el).fontSize));
-    assert.ok(compactSavedBody <= 12, `small chatTextSize should scale portaled Saved dialog (got ${compactSavedBody}px)`);
-    await page.keyboard.press("Escape"); await compactSavedDialog.waitFor({ state: "detached" });
+    await page.locator(".sidebar").getByRole("button", { name: /^Topics/ }).click();
+    const compactTopicsDialog = page.getByRole("dialog", { name: "Topics", exact: true }); await compactTopicsDialog.waitFor();
+    await compactTopicsDialog.getByRole("tab", { name: /^Saved/ }).click();
+    await compactTopicsDialog.locator(".saved-row p").waitFor();
+    const compactSavedBody = await compactTopicsDialog.locator(".saved-row p").evaluate(el => parseFloat(getComputedStyle(el).fontSize));
+    assert.ok(compactSavedBody <= 12, `small chatTextSize should scale portaled Topics Saved tab (got ${compactSavedBody}px)`);
+    await page.keyboard.press("Escape"); await compactTopicsDialog.waitFor({ state: "detached" });
     await page.getByRole("button", { name: "Open settings" }).click();
     await textSizeSettings.waitFor();
     await textSizeSettings.getByRole("button", { name: "Default", exact: true }).click();
@@ -322,11 +326,12 @@ try {
     await mobileSearch.waitFor();
     await mobileNav.getByRole("button", { name: "Home", exact: true }).click();
     await mobileSearch.waitFor({ state: "detached" });
-    await page.locator(".mobile-owner-trigger").click();
-    await page.locator(".mobile-owner-menu").getByRole("menuitem", { name: /^Saved/ }).click();
-    const mobileSaved = page.getByRole("dialog", { name: "Saved messages", exact: true });
-    await mobileSaved.waitFor();
-    const mobileSavedMetrics = await mobileSaved.evaluate(el => {
+    await page.locator(".mobile-topics-entry").getByRole("button", { name: /^Topics/ }).click();
+    const mobileTopics = page.getByRole("dialog", { name: "Topics", exact: true });
+    await mobileTopics.waitFor();
+    await mobileTopics.getByRole("tab", { name: /^Saved/ }).click();
+    await mobileTopics.locator(".saved-row").first().waitFor();
+    const mobileSavedMetrics = await mobileTopics.evaluate(el => {
       const row = el.querySelector(".saved-row");
       const unsave = el.querySelector(".saved-unsave");
       return {
@@ -344,7 +349,7 @@ try {
       `mobile saved layout: ${JSON.stringify(mobileSavedMetrics)}`,
     );
     await mobileNav.getByRole("button", { name: "Home", exact: true }).click();
-    await mobileSaved.waitFor({ state: "detached" });
+    await mobileTopics.waitFor({ state: "detached" });
     await page.locator('.sidebar .channel').filter({ hasText: "ui-review" }).click();
     await openThread();
     await capture("thread-mobile-before-reference");

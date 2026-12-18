@@ -8,7 +8,6 @@ import {
   Hash,
   Inbox,
   Layers,
-  Bookmark,
   Hand,
   Plus,
   Search,
@@ -36,12 +35,10 @@ type SidebarProps = {
   channel: Channel | null;
   activityFeedUnreadCount: number;
   activeTopicsCount: number;
-  savedUnreadCount: number;
   githubUnreadCount: number;
   openSearch: () => void;
   openActivityFeed: () => void;
   openTopics: () => void;
-  openSaved: () => void;
   openGithub: () => void;
   openNeedsYou: () => void;
   openPinpoint: () => void;
@@ -78,12 +75,10 @@ export function Sidebar({
   channel,
   activityFeedUnreadCount,
   activeTopicsCount,
-  savedUnreadCount,
   githubUnreadCount,
   openSearch,
   openActivityFeed,
   openTopics,
-  openSaved,
   openGithub,
   openNeedsYou,
   openPinpoint,
@@ -235,20 +230,6 @@ export function Sidebar({
                 role="menuitem"
                 onClick={() => {
                   setShowMobileOwnerMenu(false);
-                  openSaved();
-                }}
-              >
-                <Bookmark size={18} />
-                <span>
-                  <strong>Saved{savedUnreadCount > 0 ? ` (${savedUnreadCount} new)` : ""}</strong>
-                  <small>Messages you saved</small>
-                </span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setShowMobileOwnerMenu(false);
                   openPinpoint();
                 }}
               >
@@ -323,15 +304,6 @@ export function Sidebar({
           <Layers size={17} />
           <span className="channel-name">Topics</span>
           {activeTopicsCount > 0 && <span className="sidebar-count-muted">{activeTopicsCount > 99 ? "99+" : activeTopicsCount}</span>}
-        </button>
-        <button
-          type="button"
-          className={`channel quick-action-row ${savedUnreadCount ? "has-unread" : ""}`}
-          onClick={openSaved}
-        >
-          <Bookmark size={17} />
-          <span className="channel-name">Saved</span>
-          {savedUnreadCount > 0 && <UnreadBadge value={savedUnreadCount} />}
         </button>
         <button
           type="button"

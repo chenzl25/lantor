@@ -1,6 +1,7 @@
 import {
   Archive,
   ArchiveRestore,
+  Bookmark,
   Check,
   ChevronDown,
   Github,
@@ -17,16 +18,25 @@ import {
 import { useMemo, useState } from "react";
 import { githubResourceFromUrl, type GithubResourceTarget } from "../github-references";
 import { isImeComposing } from "../input-utils";
+import { markdownPreviewText } from "../markdown-preview";
 import {
   countTopicsByFilter,
   filterActiveTopics,
+  filterSavedMessages,
   githubStateLabel,
   shortGithubRef,
   type EnrichedTopic,
   type TopicsFilter,
 } from "../topics";
-import { TASK_STATUSES, type Agent, type Channel, type Task } from "../types";
-import { formatTime } from "../ui-utils";
+import {
+  TASK_STATUSES,
+  type Agent,
+  type Channel,
+  type OwnerProfile,
+  type SavedMessage,
+  type Task,
+} from "../types";
+import { firstLines, formatChannelNameLabel, formatTime, ownerAsAvatarAgent } from "../ui-utils";
 import { AgentAvatar } from "./AgentAvatar";
 import { TaskAssigneePicker } from "./TaskAssigneePicker";
 
@@ -46,6 +56,10 @@ type TopicsPanelProps = {
   onRequestArchiveLoaded?: () => void;
   onUpdateTaskStatus?: (task: Task, status: string) => void;
   onAssignTask?: (task: Task, agentId: string) => void;
+  savedMessages?: SavedMessage[];
+  ownerProfile?: OwnerProfile;
+  onOpenSavedMessage?: (item: SavedMessage) => void;
+  onUnsaveMessage?: (item: SavedMessage) => void;
 };
 
 const FILTER_OPTIONS: Array<{ value: TopicsFilter; label: string }> = [
@@ -53,6 +67,7 @@ const FILTER_OPTIONS: Array<{ value: TopicsFilter; label: string }> = [
   { value: "working", label: "Live" },
   { value: "prs", label: "Open PRs" },
   { value: "pinned", label: "Pinned" },
+  { value: "saved", label: "Saved" },
   { value: "archive", label: "Archive" },
 ];
 
@@ -76,6 +91,10 @@ export function TopicsPanel({
   onRequestArchiveLoaded,
   onUpdateTaskStatus,
   onAssignTask,
+  savedMessages = [],
+  ownerProfile,
+  onOpenSavedMessage,
+  onUnsaveMessage,
 }: TopicsPanelProps) {
   const [filter, setFilter] = useState<TopicsFilter>("active");
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
@@ -86,37 +105,64 @@ export function TopicsPanel({
   const effectiveChannelId = mode === "channel" ? channelId : selectedChannelId;
   const agentsById = useMemo(() => new Map(agents.map((agent) => [agent.id, agent])), [agents]);
 
-  const counts = useMemo(
+  const topicCounts = useMemo(
     () => countTopicsByFilter(topics, effectiveChannelId),
     [topics, effectiveChannelId],
   );
+  const savedCountInScope = useMemo(
+    () => filterSavedMessages(savedMessages, { channelId: effectiveChannelId }).length,
+    [savedMessages, effectiveChannelId],
+  );
+  const counts: Record<TopicsFilter, number> = {
+    ...topicCounts,
+    saved: savedCountInScope,
+  };
 
   const visibleTopics = useMemo(
     () =>
-      filterActiveTopics(topics, {
-        filter,
-        channelId: effectiveChannelId,
-        query,
-      }),
+      filter === "saved"
+        ? []
+        : filterActiveTopics(topics, {
+            filter,
+            channelId: effectiveChannelId,
+            query,
+          }),
     [topics, filter, effectiveChannelId, query],
+  );
+
+  const visibleSavedMessages = useMemo(
+    () =>
+      filter === "saved"
+        ? filterSavedMessages(savedMessages, {
+            channelId: effectiveChannelId,
+            query,
+          })
+        : [],
+    [filter, savedMessages, effectiveChannelId, query],
   );
 
   const channelPills = useMemo(() => {
     if (mode !== "global") return [];
-    const activeByChannel = new Map<string, number>();
-    for (const topic of topics) {
-      if (topic.is_archived) continue;
-      activeByChannel.set(topic.channel_id, (activeByChannel.get(topic.channel_id) ?? 0) + 1);
+    const byChannel = new Map<string, number>();
+    if (filter === "saved") {
+      for (const item of savedMessages) {
+        byChannel.set(item.channel_id, (byChannel.get(item.channel_id) ?? 0) + 1);
+      }
+    } else {
+      for (const topic of topics) {
+        if (topic.is_archived) continue;
+        byChannel.set(topic.channel_id, (byChannel.get(topic.channel_id) ?? 0) + 1);
+      }
     }
     return channels
-      .filter((channel) => channel.kind !== "dm" && activeByChannel.has(channel.id))
+      .filter((channel) => channel.kind !== "dm" && byChannel.has(channel.id))
       .map((channel) => ({
         id: channel.id,
         name: channel.name,
-        count: activeByChannel.get(channel.id) ?? 0,
+        count: byChannel.get(channel.id) ?? 0,
       }))
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-  }, [channels, mode, topics]);
+  }, [channels, filter, mode, savedMessages, topics]);
 
   function selectFilter(next: TopicsFilter) {
     setFilter(next);
@@ -146,7 +192,13 @@ export function TopicsPanel({
             className="topics-search-input"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder={mode === "global" ? "Filter active topics, PRs, channels, agents…" : "Filter topics, PRs, agents…"}
+            placeholder={
+              filter === "saved"
+                ? "Filter saved messages…"
+                : mode === "global"
+                  ? "Filter active topics, PRs, channels, agents…"
+                  : "Filter topics, PRs, agents…"
+            }
             aria-label="Filter topics"
           />
           {query && (
@@ -207,7 +259,80 @@ export function TopicsPanel({
       </div>
 
       <div className="topics-list" aria-busy={loading || undefined}>
-        {visibleTopics.length === 0 ? (
+        {filter === "saved" ? (
+          visibleSavedMessages.length === 0 ? (
+            <div className="empty-state">
+              <Bookmark size={34} />
+              <h2>{query ? "No matching saved messages" : "Nothing saved"}</h2>
+              <p>
+                {query
+                  ? "Try a different keyword or channel filter."
+                  : "Tap the bookmark on a message to keep it here."}
+              </p>
+            </div>
+          ) : (
+            visibleSavedMessages.map((item) => {
+              const senderAgent = item.sender_role === "owner" && ownerProfile
+                ? ownerAsAvatarAgent(ownerProfile)
+                : agents.find(
+                    (agent) =>
+                      agent.display_name === item.sender_name ||
+                      agent.handle === item.sender_name.replace(/^@/, ""),
+                  ) ?? null;
+              return (
+                <article
+                  key={item.id}
+                  className="activity-feed-row saved-row"
+                  onClick={() => onOpenSavedMessage?.(item)}
+                >
+                  <span className="activity-feed-row-avatar" aria-hidden="true">
+                    {senderAgent ? (
+                      <AgentAvatar agent={senderAgent} size="sm" showStatus={false} />
+                    ) : (
+                      <span className="search-result-fallback-avatar">{item.sender_name.slice(0, 1) || "S"}</span>
+                    )}
+                  </span>
+                  <div
+                    className="activity-feed-row-main"
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`Open saved message from ${item.sender_name}`}
+                    onKeyDown={(event) => {
+                      if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
+                      event.preventDefault();
+                      onOpenSavedMessage?.(item);
+                    }}
+                  >
+                    <div className="activity-feed-row-meta saved-row-meta">
+                      <strong>{item.sender_name || "Saved message"}</strong>
+                      <span className="saved-row-source">
+                        {item.thread_root_id && <MessageSquare size={11} aria-hidden="true" />}
+                        {formatChannelNameLabel(item.channel_name)}
+                      </span>
+                      <time>{formatTime(item.message_created_at)}</time>
+                      {item.thread_root_id && <em>thread</em>}
+                    </div>
+                    <p>{firstLines(markdownPreviewText(item.body), 3) || "Empty message"}</p>
+                  </div>
+                  {onUnsaveMessage && (
+                    <button
+                      type="button"
+                      className="saved-unsave"
+                      title="Remove"
+                      aria-label="Remove saved message"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onUnsaveMessage(item);
+                      }}
+                    >
+                      <X size={15} />
+                    </button>
+                  )}
+                </article>
+              );
+            })
+          )
+        ) : visibleTopics.length === 0 ? (
           <div className="empty-state">
             <Layers size={34} />
             <h2>{loading ? "Loading topics…" : query ? "No matching topics" : filter === "archive" ? "No archived topics" : "No active topics"}</h2>

@@ -20972,6 +20972,27 @@ body.resizing-column * {
   min-height: 0;
 }
 
+.topics-list .activity-feed-row.saved-row {
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-elevated);
+}
+
+.topics-list .activity-feed-row.saved-row:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+@media (max-width: 760px) {
+  .topics-workspace-panel .dialog-header-title h2 {
+    font-size: var(--type-size-message);
+    line-height: 20px;
+  }
+
+  .topics-workspace-panel .dialog-header-title p {
+    font-size: var(--type-size-caption);
+  }
+}
+
 .topics-panel {
   flex: 1 1 auto;
   min-height: 0;

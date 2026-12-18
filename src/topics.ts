@@ -5,11 +5,12 @@ import type {
   Channel,
   Decision,
   Message,
+  SavedMessage,
   Task,
   ThreadActivity,
 } from "./types";
 
-export type TopicsFilter = "active" | "working" | "prs" | "pinned" | "archive";
+export type TopicsFilter = "active" | "working" | "prs" | "pinned" | "saved" | "archive";
 
 export type EnrichedTopic = ActiveTopic & {
   workingAgents: Agent[];
@@ -194,6 +195,7 @@ export function filterActiveTopics(
           || topic.task_assignee_id === agentId;
         if (!hasAgent) return false;
       }
+      if (filter === "saved") return false;
       if (filter === "archive") {
         if (!topic.is_archived) return false;
       } else {
@@ -212,7 +214,7 @@ export function filterActiveTopics(
 export function countTopicsByFilter(
   topics: readonly EnrichedTopic[],
   channelId?: string | null,
-): Record<TopicsFilter, number> {
+): Record<Exclude<TopicsFilter, "saved">, number> {
   const scoped = channelId ? topics.filter((topic) => topic.channel_id === channelId) : topics;
   let active = 0;
   let working = 0;
@@ -230,6 +232,25 @@ export function countTopicsByFilter(
     if (topic.pinned) pinned += 1;
   }
   return { active, working, prs, pinned, archive };
+}
+
+export function filterSavedMessages(
+  items: readonly SavedMessage[],
+  options: { channelId?: string | null; query?: string } = {},
+): SavedMessage[] {
+  const { channelId = null, query = "" } = options;
+  const needle = query.trim().toLowerCase();
+  const tokens = needle ? needle.split(/\s+/).filter(Boolean) : [];
+  return items.filter((item) => {
+    if (channelId && item.channel_id !== channelId) return false;
+    if (tokens.length === 0) return true;
+    const haystack = [
+      item.body,
+      item.sender_name,
+      item.channel_name,
+    ].join(" ").toLowerCase();
+    return tokens.every((token) => haystack.includes(token));
+  });
 }
 
 /** Lightweight client-side fallback shown only while `/api/load_active_topics`

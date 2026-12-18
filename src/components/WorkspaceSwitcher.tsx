@@ -1,6 +1,6 @@
-import { Bookmark, Github, Hand, Inbox, Layers, Search } from "lucide-react";
+import { Github, Hand, Inbox, Layers, Search } from "lucide-react";
 
-export type WorkspaceViewId = "needs" | "activity" | "topics" | "saved" | "github";
+export type WorkspaceViewId = "needs" | "activity" | "topics" | "github";
 
 type WorkspaceSwitcherProps = {
   active: WorkspaceViewId;
@@ -18,7 +18,6 @@ const WORKSPACE_TABS: Array<{
   { id: "needs", label: "Needs you", title: "Needs you (⌘J)", Icon: Hand },
   { id: "activity", label: "Activity", Icon: Inbox },
   { id: "topics", label: "Topics", Icon: Layers },
-  { id: "saved", label: "Saved", Icon: Bookmark },
   { id: "github", label: "GitHub", Icon: Github },
 ];
 
@@ -28,7 +27,7 @@ function formatCompactCount(value: number) {
 
 /**
  * Desktop top-bar switcher shared by the full-viewport workspace panels
- * (Needs you, Activity, Saved, GitHub) so switching between them takes one
+ * (Needs you, Activity, Topics, GitHub) so switching between them takes one
  * click without closing back to the channel first.
  */
 export function WorkspaceSwitcher({ active, counts, onSelect, onOpenSearch }: WorkspaceSwitcherProps) {
