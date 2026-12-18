@@ -137,10 +137,10 @@ test("Escape dismisses one surface only for an unhandled initial keydown", () =>
 test("dismissing a panel closes it only when it is the open one", () => {
   assert.equal(withoutAppModal("search", "search"), null);
   assert.equal(withoutAppModal("activity", "search"), "activity");
-  assert.equal(withoutAppModal(null, "saved"), null);
+  assert.equal(withoutAppModal(null, "topics"), null);
 });
 
 test("only the app panels are app modals", () => {
-  for (const modal of ["search", "activity", "topics", "saved", "needs", "github"]) assert.ok(isAppModal(modal), modal);
-  for (const value of [null, undefined, "", "settings", 1]) assert.ok(!isAppModal(value), String(value));
+  for (const modal of ["search", "activity", "topics", "needs", "github"]) assert.ok(isAppModal(modal), modal);
+  for (const value of [null, undefined, "", "saved", "settings", 1]) assert.ok(!isAppModal(value), String(value));
 });

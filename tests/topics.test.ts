@@ -4,11 +4,12 @@ import {
   countTopicsByFilter,
   enrichActiveTopics,
   filterActiveTopics,
+  filterSavedMessages,
   githubStateLabel,
   isOpenGithubTopic,
   shortGithubRef,
 } from "../src/topics";
-import type { ActiveTopic, Agent, AgentWorkItem, Decision, Task, ThreadActivity } from "../src/types";
+import type { ActiveTopic, Agent, AgentWorkItem, Decision, SavedMessage, Task, ThreadActivity } from "../src/types";
 
 const at = (hoursAgo: number) => new Date(Date.UTC(2026, 11, 18, 10, 0, 0) - hoursAgo * 3_600_000).toISOString();
 
@@ -222,4 +223,37 @@ test("enrichActiveTopics merges live working agents, open decisions, unread coun
     filterActiveTopics(enriched, { filter: "archive" }).map((t) => t.thread_root_id),
     [mergedPr.thread_root_id],
   );
+});
+
+test("filterSavedMessages scopes by channel and filters across body, sender, and channel", () => {
+  const saved: SavedMessage[] = [
+    {
+      id: "s1",
+      message_id: "m1",
+      channel_id: "ch-vllm",
+      channel_name: "vllm-dev",
+      thread_root_id: "pr-75219",
+      sender_name: "Pro-Speed",
+      sender_role: "agent",
+      body: "LoRA cache eviction benchmark notes",
+      message_created_at: at(2),
+      created_at: at(1),
+    },
+    {
+      id: "s2",
+      message_id: "m2",
+      channel_id: "ch-lantor",
+      channel_name: "lantor-dev",
+      thread_root_id: null,
+      sender_name: "Dylan",
+      sender_role: "owner",
+      body: "First-principles Topics checklist",
+      message_created_at: at(4),
+      created_at: at(3),
+    },
+  ];
+  assert.deepEqual(filterSavedMessages(saved).map((s) => s.id), ["s1", "s2"]);
+  assert.deepEqual(filterSavedMessages(saved, { channelId: "ch-vllm" }).map((s) => s.id), ["s1"]);
+  assert.deepEqual(filterSavedMessages(saved, { query: "checklist dylan" }).map((s) => s.id), ["s2"]);
+  assert.deepEqual(filterSavedMessages(saved, { channelId: "ch-vllm", query: "checklist" }), []);
 });

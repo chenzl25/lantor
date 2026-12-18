@@ -90,7 +90,6 @@ import {
 } from "./topics";
 import { OwnerProfileModal, ownerProfileToForm, type OwnerProfileForm } from "./components/OwnerProfileModal";
 import { DEFAULT_WATCHED_APPS } from "./components/AgentTools";
-import { SavedMessagesModal } from "./components/SavedMessagesModal";
 import { NeedsYouModal } from "./components/NeedsYouModal";
 import { WorkspaceSwitcher, type WorkspaceViewId } from "./components/WorkspaceSwitcher";
 import {
@@ -363,7 +362,6 @@ const THEME_PREFERENCE_STORAGE_KEY = "lantor.themePreference";
 const CHAT_TEXT_SIZE_STORAGE_KEY = "lantor.chatTextSize";
 const FONT_PRESET_STORAGE_KEY = "lantor.fontPreset";
 const SHOW_IMAGE_THUMBNAILS_STORAGE_KEY = "lantor.showImageThumbnails";
-const SAVED_MESSAGES_READ_DISMISS_ID = "saved-messages";
 const CHAT_TEXT_SIZE_OPTIONS: ChatTextSize[] = ["compact", "default", "large", "xlarge"];
 const UI_TYPE_SCALE: Record<ChatTextSize, Record<string, string>> = {
   compact: {
@@ -955,7 +953,6 @@ function App() {
   const showSearchModal = activeAppModal === "search";
   const showActivityFeedModal = activeAppModal === "activity";
   const showTopicsModal = activeAppModal === "topics";
-  const showSavedModal = activeAppModal === "saved";
   const showNeedsYouModal = activeAppModal === "needs";
   const showGithubInboxModal = activeAppModal === "github";
   /** A GitHub inbox thread, or a pull request or issue, to show in its channel's GitHub tab. */
@@ -3145,7 +3142,6 @@ function App() {
     showOwnerProfileModal,
     showSettingsModal,
     pinpointSession,
-    showSavedModal,
     showNeedsYouModal,
     showGithubInboxModal,
     showSearchModal,
@@ -3339,7 +3335,6 @@ function App() {
     showOwnerProfileModal ||
     showSettingsModal ||
     Boolean(pinpointSession) ||
-    showSavedModal ||
     showNeedsYouModal ||
     showGithubInboxModal ||
     showSearchModal;
@@ -3888,16 +3883,6 @@ function App() {
   const savedMessageIds = useMemo(() => {
     return new Set(data?.saved_messages.map((item) => item.message_id) ?? []);
   }, [data?.saved_messages]);
-
-  const savedUnreadCount = useMemo(() => {
-    const items = data?.saved_messages ?? [];
-    if (items.length === 0) return 0;
-    const readUntil = dismissedActivityFeedItems[SAVED_MESSAGES_READ_DISMISS_ID];
-    if (!readUntil) return items.length;
-    const readUntilTime = new Date(readUntil).getTime();
-    if (!Number.isFinite(readUntilTime)) return items.length;
-    return items.filter((item) => new Date(item.created_at).getTime() > readUntilTime).length;
-  }, [data?.saved_messages, dismissedActivityFeedItems]);
 
   const githubInboxUnread = useMemo(() => githubInboxUnreadCount(data?.github_inbox), [data?.github_inbox]);
 
@@ -4829,12 +4814,6 @@ function App() {
     void refreshActiveTopics(topicsIncludeArchivedRef.current, false);
   }
 
-  function openSavedModal() {
-    setMobileSidebarFocus("home");
-    dispatchNavigation({ type: "openPanel", modal: "saved" });
-    void markSavedMessagesRead();
-  }
-
   function openGithubInboxModal() {
     setMobileSidebarFocus("home");
     dispatchNavigation({ type: "openPanel", modal: "github" });
@@ -4975,22 +4954,6 @@ function App() {
   function openNeedsYouTask(task: Task) {
     dismissAppModal("needs");
     openTask(task);
-  }
-
-  async function markSavedMessagesRead() {
-    const items = data?.saved_messages ?? [];
-    if (items.length === 0) return;
-    const latestSavedAt = items.reduce((latest, item) => {
-      const savedAt = new Date(item.created_at).getTime();
-      return Number.isFinite(savedAt) ? Math.max(latest, savedAt) : latest;
-    }, 0);
-    const cutoff = new Date(Math.max(Date.now(), latestSavedAt)).toISOString();
-    const current = dismissedActivityFeedItems[SAVED_MESSAGES_READ_DISMISS_ID];
-    if (current && new Date(current).getTime() >= new Date(cutoff).getTime()) return;
-    setDismissedActivityFeedItems((existing) => ({ ...existing, [SAVED_MESSAGES_READ_DISMISS_ID]: cutoff }));
-    await apiInvoke("dismiss_inbox_items", {
-      items: [{ itemId: SAVED_MESSAGES_READ_DISMISS_ID, dismissedUntil: cutoff }],
-    });
   }
 
   function closeAppModal(expectedModal: AppModal, fallback: () => void) {
@@ -5875,12 +5838,11 @@ function App() {
   }
 
   function openSavedMessage(item: SavedMessage) {
-    void markSavedMessagesRead();
     selectChannel(item.channel_id);
     revealThread(item.thread_root_id ?? item.message_id, item.channel_id);
     setFocusedMessageId(item.message_id);
     dispatchNavigation({ type: "switchTab", tab: "chat" });
-    dismissAppModal("saved");
+    dismissAppModal("topics");
   }
 
   async function persistReadActivityFeedItems(items: ActivityFeedItem[], readUntil?: string | ((item: ActivityFeedItem) => string)) {
@@ -6353,14 +6315,12 @@ function App() {
     needs: needsYou.count,
     activity: activityFeedUnreadCount,
     topics: activeTopicsCount,
-    saved: savedUnreadCount,
     github: githubInboxUnread,
   };
   const openWorkspaceView = (view: WorkspaceViewId) => {
     if (view === "needs") openNeedsYouModal();
     else if (view === "activity") openActivityFeedModal();
     else if (view === "topics") openTopicsModal();
-    else if (view === "saved") openSavedModal();
     else openGithubInboxModal();
   };
   const renderWorkspaceNavigation = (active: WorkspaceViewId) => (
@@ -6393,13 +6353,11 @@ function App() {
         channel={channel}
         activityFeedUnreadCount={activityFeedUnreadCount}
         activeTopicsCount={activeTopicsCount}
-        savedUnreadCount={savedUnreadCount}
         githubUnreadCount={githubInboxUnread}
         needsYouCount={needsYou.count}
         openSearch={openSearchModal}
         openActivityFeed={openActivityFeedModal}
         openTopics={openTopicsModal}
-        openSaved={openSavedModal}
         openGithub={openGithubInboxModal}
         openNeedsYou={openNeedsYouModal}
         openPinpoint={() => { void openPinpointLive(); }}
@@ -6518,24 +6476,13 @@ function App() {
             onRequestArchiveLoaded={() => { void refreshActiveTopics(true, false); }}
             onUpdateTaskStatus={updateTaskStatus}
             onAssignTask={claimTask}
+            savedMessages={data.saved_messages}
+            ownerProfile={data.owner_profile}
+            onOpenSavedMessage={openSavedMessage}
+            onUnsaveMessage={unsaveSavedMessage}
             onClose={() => closeAppModal("topics", () => dismissAppModal("topics"))}
           />
         </Suspense>
-      )}
-
-      {showSavedModal && (
-        <SavedMessagesModal
-          open={showSavedModal}
-          desktopBack={renderWorkspaceBack(() => closeAppModal("saved", () => dismissAppModal("saved")))}
-          desktopNavigation={renderWorkspaceNavigation("saved")}
-          mobileNavigation={mobileBottomNavigation}
-          items={data.saved_messages}
-          agents={data.agents}
-          ownerProfile={data.owner_profile}
-          onOpenItem={openSavedMessage}
-          onUnsaveItem={unsaveSavedMessage}
-          onClose={() => closeAppModal("saved", () => dismissAppModal("saved"))}
-        />
       )}
 
       {showGithubInboxModal && (
@@ -6657,6 +6604,9 @@ function App() {
         onToggleArchiveTopic={(topic) => { void updateThreadTopic(topic.thread_root_id, { archived: !topic.is_archived }); }}
         onRenameTopic={(topic, title) => { void updateThreadTopic(topic.thread_root_id, { title }); }}
         onRequestArchiveTopics={() => { void refreshActiveTopics(true, false); }}
+        savedMessages={data.saved_messages}
+        onOpenSavedMessage={openSavedMessage}
+        onUnsaveMessage={unsaveSavedMessage}
         draft={draft}
         draftAttachments={draftAttachments}
         taskTitleDrafts={taskTitleDrafts}

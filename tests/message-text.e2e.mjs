@@ -173,7 +173,8 @@ try {
     await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
   }
 
-  await page.getByRole("button", { name: "Saved" }).first().click();
+  await page.locator(".sidebar").getByRole("button", { name: /^Topics/ }).click();
+  await page.getByRole("dialog", { name: "Topics", exact: true }).getByRole("tab", { name: /^Saved/ }).click();
   const saved = page.locator(".saved-row p").first();
   await saved.waitFor();
   const savedText = await saved.innerText();
