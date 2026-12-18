@@ -184,6 +184,48 @@ export type ThreadActivity = {
 /** One sender of a thread's replies. */
 export type ThreadParticipant = Pick<Message, "sender_role" | "sender_name" | "sender_agent_id">;
 
+export type ThreadTopicState = {
+  thread_root_id: string;
+  title: string;
+  pinned: boolean;
+  archived_at: string | null;
+  updated_at: string;
+};
+
+export type ActiveTopic = {
+  thread_root_id: string;
+  channel_id: string;
+  channel_name: string;
+  channel_kind: "channel" | "dm" | string;
+  title: string;
+  custom_title: boolean;
+  root_preview: string;
+  latest_preview: string;
+  latest_sender_name: string;
+  latest_sender_role: string;
+  reply_count: number;
+  agent_unread_count: number;
+  open_decision_count: number;
+  has_active_work: boolean;
+  created_at: string;
+  latest_activity_at: string;
+  pinned: boolean;
+  archived_at: string | null;
+  is_archived: boolean;
+  participants: ThreadParticipant[];
+  github_url: string | null;
+  github_kind: "pull_request" | "issue" | string | null;
+  github_number: number | null;
+  github_repository: string | null;
+  github_state: "open" | "draft" | "merged" | "closed" | string | null;
+  github_review_decision: string | null;
+  github_checks_status: string | null;
+  task_id: string | null;
+  task_number: number | null;
+  task_status: string | null;
+  task_assignee_id: string | null;
+};
+
 export type ChannelMember = {
   channel_id: string;
   agent_id: string;

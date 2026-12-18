@@ -1,6 +1,6 @@
-import { Bookmark, Github, Hand, Inbox, Search } from "lucide-react";
+import { Bookmark, Github, Hand, Inbox, Layers, Search } from "lucide-react";
 
-export type WorkspaceViewId = "needs" | "activity" | "saved" | "github";
+export type WorkspaceViewId = "needs" | "activity" | "topics" | "saved" | "github";
 
 type WorkspaceSwitcherProps = {
   active: WorkspaceViewId;
@@ -17,6 +17,7 @@ const WORKSPACE_TABS: Array<{
 }> = [
   { id: "needs", label: "Needs you", title: "Needs you (⌘J)", Icon: Hand },
   { id: "activity", label: "Activity", Icon: Inbox },
+  { id: "topics", label: "Topics", Icon: Layers },
   { id: "saved", label: "Saved", Icon: Bookmark },
   { id: "github", label: "GitHub", Icon: Github },
 ];
@@ -51,7 +52,10 @@ export function WorkspaceSwitcher({ active, counts, onSelect, onOpenSearch }: Wo
               <Icon size={14} aria-hidden="true" />
               <span className="workspace-switcher-label">{label}</span>
               {count > 0 && (
-                <span className="workspace-switcher-count" aria-label={`${count} unread`}>
+                <span
+                  className={`workspace-switcher-count ${id === "topics" ? "muted" : ""}`}
+                  aria-label={id === "topics" ? `${count} active` : `${count} unread`}
+                >
                   {formatCompactCount(count)}
                 </span>
               )}

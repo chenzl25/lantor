@@ -14,6 +14,7 @@ pub(crate) mod inbox;
 pub(crate) mod messages;
 pub(crate) mod spend;
 pub(crate) mod tasks;
+pub(crate) mod topics;
 pub(crate) mod wiki;
 
 #[derive(Debug, Deserialize)]

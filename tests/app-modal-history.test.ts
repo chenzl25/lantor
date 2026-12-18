@@ -140,7 +140,7 @@ test("dismissing a panel closes it only when it is the open one", () => {
   assert.equal(withoutAppModal(null, "saved"), null);
 });
 
-test("only the four app panels are app modals", () => {
-  for (const modal of ["search", "activity", "saved", "needs"]) assert.ok(isAppModal(modal), modal);
+test("only the app panels are app modals", () => {
+  for (const modal of ["search", "activity", "topics", "saved", "needs", "github"]) assert.ok(isAppModal(modal), modal);
   for (const value of [null, undefined, "", "settings", 1]) assert.ok(!isAppModal(value), String(value));
 });

@@ -526,6 +526,15 @@ pub(crate) async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         )
         "#,
         r#"
+        create table if not exists thread_topics (
+            thread_root_id blob primary key not null references messages(id) on delete cascade,
+            title text not null default '',
+            pinned integer not null default 0,
+            archived_at text,
+            updated_at text not null default (strftime('%Y-%m-%dT%H:%M:%f+00:00','now'))
+        )
+        "#,
+        r#"
         create table if not exists decisions (
             id blob primary key not null default (randomblob(16)),
             message_id blob not null unique references messages(id) on delete cascade,
@@ -1325,6 +1334,7 @@ pub(crate) async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         "create index if not exists artifacts_channel_id_idx on artifacts(channel_id)",
         "create index if not exists github_resource_threads_thread_idx on github_resource_threads(thread_root_id)",
         "create index if not exists github_resource_threads_task_idx on github_resource_threads(task_id) where task_id is not null",
+        "create index if not exists thread_topics_pinned_idx on thread_topics(pinned, archived_at)",
         "create index if not exists agent_runs_started_idx on agent_runs(started_at desc)",
         "create index if not exists agent_work_items_created_idx on agent_work_items(created_at desc)",
         "create index if not exists agent_activities_agent_created_idx on agent_activities(agent_id, agent_handle, created_at desc)",

@@ -18,6 +18,7 @@
     "test:agent-context": "node tests/agent-context.e2e.mjs",
     "test:reply-progress-menu": "node tests/reply-progress-menu.e2e.mjs",
     "test:activity": "node tests/activity-feed.e2e.mjs",
+    "test:topics": "node tests/topics.e2e.mjs",
     "test:app-shell": "node tests/app-shell.e2e.mjs",
     "test:streaming": "node tests/streaming.e2e.mjs",
     "test:attachments": "cargo test --manifest-path src-tauri/Cargo.toml web::attachment_tests::browser_cache_range_and_upload_memory -- --ignored --nocapture",

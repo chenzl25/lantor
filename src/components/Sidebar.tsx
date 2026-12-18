@@ -7,6 +7,7 @@ import {
   Github,
   Hash,
   Inbox,
+  Layers,
   Bookmark,
   Hand,
   Plus,
@@ -34,10 +35,12 @@ type SidebarProps = {
   data: Bootstrap;
   channel: Channel | null;
   activityFeedUnreadCount: number;
+  activeTopicsCount: number;
   savedUnreadCount: number;
   githubUnreadCount: number;
   openSearch: () => void;
   openActivityFeed: () => void;
+  openTopics: () => void;
   openSaved: () => void;
   openGithub: () => void;
   openNeedsYou: () => void;
@@ -74,10 +77,12 @@ export function Sidebar({
   data,
   channel,
   activityFeedUnreadCount,
+  activeTopicsCount,
   savedUnreadCount,
   githubUnreadCount,
   openSearch,
   openActivityFeed,
+  openTopics,
   openSaved,
   openGithub,
   openNeedsYou,
@@ -312,6 +317,15 @@ export function Sidebar({
         </button>
         <button
           type="button"
+          className="channel quick-action-row"
+          onClick={openTopics}
+        >
+          <Layers size={17} />
+          <span className="channel-name">Topics</span>
+          {activeTopicsCount > 0 && <span className="sidebar-count-muted">{activeTopicsCount > 99 ? "99+" : activeTopicsCount}</span>}
+        </button>
+        <button
+          type="button"
           className={`channel quick-action-row ${savedUnreadCount ? "has-unread" : ""}`}
           onClick={openSaved}
         >
@@ -331,6 +345,17 @@ export function Sidebar({
       </section>
 
       <div className={`sidebar-sections ${collapsedSections.channels ? "channels-collapsed" : ""} ${collapsedSections.dms ? "dms-collapsed" : ""}`}>
+        <div className="mobile-topics-entry">
+          <button
+            type="button"
+            className="channel quick-action-row mobile-topics-row"
+            onClick={openTopics}
+          >
+            <Layers size={17} />
+            <span className="channel-name">Topics</span>
+            {activeTopicsCount > 0 && <span className="sidebar-count-muted">{activeTopicsCount > 99 ? "99+" : activeTopicsCount}</span>}
+          </button>
+        </div>
         <section className={`channel-block ${collapsedSections.channels ? "collapsed" : ""}`}>
           <div className="section-title">
             <div className="section-label">

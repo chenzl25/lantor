@@ -160,9 +160,9 @@ try {
   await page.locator("textarea").first().fill("Sent without bootstrap");
   await page.getByRole("button", { name: "Send message", exact: true }).click();
   await page.locator(".markdown-body").filter({ hasText: "Sent without bootstrap" }).waitFor();
-  await page.getByRole("button", { name: "Tasks", exact: true }).click();
+  await page.locator(".tabs").getByRole("button", { name: "Topics", exact: true }).click();
   await page.getByRole("combobox", { name: "Task #1 status", exact: true }).selectOption("done");
-  await page.getByRole("button", { name: "Done 1", exact: true }).click();
+  await page.getByRole("tab", { name: /^Archive/ }).click();
   await page.waitForFunction(() => document.querySelector('select[aria-label="Task #1 status"]')?.value === "done");
   // Hold an older task read across a newer SSE invalidation. The newer status
   // must survive, and the single-flight queue must drain its follow-up read.
@@ -175,6 +175,7 @@ try {
   await page.waitForTimeout(100);
   holdTaskPatch = null;
   releaseTaskPatch();
+  await page.getByRole("tab", { name: /^Active/ }).click();
   await page.waitForFunction(() => document.querySelector('select[aria-label="Task #1 status"]')?.value === "in_progress");
   await page.getByRole("button", { name: "Chat", exact: true }).click();
   const reads = count("mark_channel_read");

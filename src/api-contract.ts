@@ -1,4 +1,5 @@
 import type {
+  ActiveTopic,
   Agent,
   AgentTools,
   AgentActivity,
@@ -12,6 +13,7 @@ import type {
   ChannelMessagePage,
   ThreadFindHit,
   ThreadMessagePage,
+  ThreadTopicState,
   ChannelWikiOverview,
   ChannelWikiSearchHit,
   CliVersionStatus,
@@ -163,6 +165,22 @@ export type ApiContract = {
   load_activity_messages: {
     args: { mentionHandles: string[] };
     result: Message[];
+  };
+  load_active_topics: {
+    args: {
+      channelId?: string | null;
+      includeArchived?: boolean;
+    };
+    result: ActiveTopic[];
+  };
+  update_thread_topic: {
+    args: {
+      threadRootId: string;
+      title?: string | null;
+      pinned?: boolean | null;
+      archived?: boolean | null;
+    };
+    result: ThreadTopicState;
   };
   search_messages: {
     args: {
@@ -490,6 +508,8 @@ const API_COMMAND_NAMES = {
   load_channel_messages: true,
   load_channel_previews: true,
   load_activity_messages: true,
+  load_active_topics: true,
+  update_thread_topic: true,
   search_messages: true,
   find_in_thread: true,
   load_message: true,

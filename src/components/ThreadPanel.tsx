@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowLeft, ArrowRight, CheckCircle2, Columns2, Crosshair, FileImage, Github, Hash, Maximize2, MessageSquare, MoreHorizontal, Paperclip, RotateCcw, Search, Send, X } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowDown, ArrowLeft, ArrowRight, CheckCircle2, Columns2, Crosshair, FileImage, Github, Hash, Maximize2, MessageSquare, MoreHorizontal, Paperclip, Pin, PinOff, RotateCcw, Search, Send, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type TextareaHTMLAttributes, type WheelEvent as ReactWheelEvent } from "react";
 import { composerDraftKey, rememberComposerDraft } from "../composer-drafts";
 import { useEventCallback } from "../hooks/useEventCallback";
@@ -25,6 +25,7 @@ import { pruneTimedLruInPlace, touchTimedLruInPlace } from "../timed-lru";
 import { renderThreadPanelSvg } from "../thread-svg-export";
 import { Agent, AgentActivity, AgentRun, AgentWorkItem, AntigravitySlashCommand, Artifact, Channel, DraftAttachment, Message, OwnerProfile, TASK_STATUSES, Task, type ThreadFindHit } from "../types";
 import { githubResourceFromUrl, type GithubResourceTarget } from "../github-references";
+import { githubStateLabel, type EnrichedTopic } from "../topics";
 import { formatClockTime, formatTime, isSameCalendarDay, visibleAgentDescription, visibleChannelDescription } from "../ui-utils";
 import { ActivityProgressDock, activeProgressByAgent, indexProgress } from "./ActivityProgressDock";
 import { AgentAvatar } from "./AgentAvatar";
@@ -93,6 +94,9 @@ type ThreadPanelProps = {
   agentWorkItems: AgentWorkItem[];
   activeRoot: Message | null;
   activeTask: Task | null;
+  activeTopic?: EnrichedTopic | null;
+  onTogglePinTopic?: (threadRootId: string, pinned: boolean) => void;
+  onToggleArchiveTopic?: (threadRootId: string, archived: boolean) => void;
   replies: Message[];
   /** Replies in the whole thread, including earlier ones not loaded yet. */
   replyCount: number;
@@ -205,6 +209,9 @@ export function ThreadPanel({
   agentWorkItems,
   activeRoot,
   activeTask,
+  activeTopic = null,
+  onTogglePinTopic,
+  onToggleArchiveTopic,
   replies,
   replyCount,
   hasEarlierReplies,
@@ -1003,7 +1010,15 @@ export function ThreadPanel({
             </button>
             <span className="thread-breadcrumb-sep" aria-hidden="true">/</span>
             <h2 className="thread-breadcrumb-title">
-              <span>{activeTask ? `Task #${activeTask.number}` : "Thread"}</span>
+              <span>
+                {activeTopic?.custom_title
+                  ? activeTopic.title
+                  : activeTaskGithubResource
+                    ? `${activeTaskGithubResource.kind === "pull" ? "PR" : "Issue"} #${activeTaskGithubResource.number}`
+                    : activeTask
+                      ? `Task #${activeTask.number}`
+                      : "Thread"}
+              </span>
               {replyCount > 0 && (
                 <span className="thread-breadcrumb-count">
                   {replyCount} {replyCount === 1 ? "reply" : "replies"}
@@ -1034,6 +1049,32 @@ export function ThreadPanel({
           </IconButton>
           {showMobileThreadActions && (
             <span className="thread-mobile-actions-menu" role="menu" aria-label="Thread options">
+              {activeRoot && onTogglePinTopic && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowMobileThreadActions(false);
+                    onTogglePinTopic(activeRoot.id, !activeTopic?.pinned);
+                  }}
+                >
+                  {activeTopic?.pinned ? <PinOff size={18} /> : <Pin size={18} />}
+                  <span>{activeTopic?.pinned ? "Unpin topic" : "Pin to Topics"}</span>
+                </button>
+              )}
+              {activeRoot && onToggleArchiveTopic && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowMobileThreadActions(false);
+                    onToggleArchiveTopic(activeRoot.id, !activeTopic?.is_archived);
+                  }}
+                >
+                  {activeTopic?.is_archived ? <ArchiveRestore size={18} /> : <Archive size={18} />}
+                  <span>{activeTopic?.is_archived ? "Restore topic" : "Archive topic"}</span>
+                </button>
+              )}
               <button
                 type="button"
                 role="menuitem"
@@ -1074,6 +1115,17 @@ export function ThreadPanel({
           )}
         </span>
         <span className="thread-header-actions">
+          {activeRoot && onTogglePinTopic && (
+            <IconButton
+              className={`thread-topic-pin ${activeTopic?.pinned ? "active" : ""}`}
+              onClick={() => onTogglePinTopic(activeRoot.id, !activeTopic?.pinned)}
+              aria-pressed={Boolean(activeTopic?.pinned)}
+              data-tooltip={activeTopic?.pinned ? "Unpin topic" : "Pin to Topics"}
+              label={activeTopic?.pinned ? "Unpin topic" : "Pin to Topics"}
+            >
+              {activeTopic?.pinned ? <PinOff size={17} /> : <Pin size={17} />}
+            </IconButton>
+          )}
           <IconButton
             className="thread-find-toggle"
             onClick={() => (threadFind.open ? threadFind.close() : threadFind.openFind())}
@@ -1159,8 +1211,18 @@ export function ThreadPanel({
           {activeTask && (
             <section className="thread-task-card">
               <div className="task-card-head">
-                <span>Task #{activeTask.number}</span>
-                <strong>{taskStatusLabel(activeTask.status)}</strong>
+                <span>
+                  {activeTaskGithubResource
+                    ? `${activeTaskGithubResource.kind === "pull" ? "Pull Request" : "Issue"} #${activeTaskGithubResource.number}`
+                    : `Task #${activeTask.number}`}
+                </span>
+                {activeTaskGithubResource ? (
+                  <strong className={`topic-github-pill state-${(activeTopic?.github_state ?? "open").toLowerCase()}`}>
+                    {githubStateLabel(activeTopic?.github_state ?? "open")}
+                  </strong>
+                ) : (
+                  <strong>{taskStatusLabel(activeTask.status)}</strong>
+                )}
               </div>
               {activeTaskGithubResource && onOpenGithubResource && (
                 <button
@@ -1182,36 +1244,40 @@ export function ThreadPanel({
                   if (event.key === "Enter") saveTaskTitle(activeTask);
                 }}
               />
-              <TaskAssigneePicker
-                agents={taskAssigneeOptions}
-                assignee={activeTaskAssignee}
-                disabled={activeTask.status === "done"}
-                done={activeTask.status === "done"}
-                onChange={(agentId) => claimTask(activeTask, agentId)}
-                taskNumber={activeTask.number}
-              />
-              <div className="status-row">
-                {TASK_STATUSES.map((status) => (
-                  <button
-                    type="button"
-                    key={status}
-                    className={activeTask.status === status ? "active" : ""}
-                    data-state={status}
-                    onClick={() => updateTaskStatus(activeTask, status)}
-                  >
-                    {taskStatusLabel(status)}
-                  </button>
-                ))}
-              </div>
-              {showTaskReviewActions && (
-                <div className="task-review-actions" aria-label={`Review task #${activeTask.number}`}>
-                  <button type="button" onClick={() => updateTaskStatus(activeTask, "done")}>
-                    <CheckCircle2 size={15} /> Done
-                  </button>
-                  <button type="button" onClick={() => updateTaskStatus(activeTask, "in_progress")}>
-                    <RotateCcw size={15} /> Needs more work
-                  </button>
-                </div>
+              {!activeTaskGithubResource && (
+                <>
+                  <TaskAssigneePicker
+                    agents={taskAssigneeOptions}
+                    assignee={activeTaskAssignee}
+                    disabled={activeTask.status === "done"}
+                    done={activeTask.status === "done"}
+                    onChange={(agentId) => claimTask(activeTask, agentId)}
+                    taskNumber={activeTask.number}
+                  />
+                  <div className="status-row">
+                    {TASK_STATUSES.map((status) => (
+                      <button
+                        type="button"
+                        key={status}
+                        className={activeTask.status === status ? "active" : ""}
+                        data-state={status}
+                        onClick={() => updateTaskStatus(activeTask, status)}
+                      >
+                        {taskStatusLabel(status)}
+                      </button>
+                    ))}
+                  </div>
+                  {showTaskReviewActions && (
+                    <div className="task-review-actions" aria-label={`Review task #${activeTask.number}`}>
+                      <button type="button" onClick={() => updateTaskStatus(activeTask, "done")}>
+                        <CheckCircle2 size={15} /> Done
+                      </button>
+                      <button type="button" onClick={() => updateTaskStatus(activeTask, "in_progress")}>
+                        <RotateCcw size={15} /> Needs more work
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
               <div className="task-execution-panel">
                 <div className="task-execution-head">

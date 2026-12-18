@@ -314,11 +314,11 @@ async function runNativeBridgeSimulation(engine, name) {
     }));
     assert.equal(await page.evaluate(() => document.documentElement.dataset.inputMode), "touch", `${name}: native direct_touch sets touch mode`);
 
-    // Native 2-finger swipe cycles Chat -> Tasks -> GitHub and back.
+    // Native 2-finger swipe cycles Chat -> Topics -> GitHub and back.
     await page.evaluate(() => window.__emitNativeTouchEvent({
       kind: "gesture", gesture: "two_finger_swipe", direction: "left",
     }));
-    await page.locator(".tabs button.active", { hasText: "Tasks" }).waitFor();
+    await page.locator(".tabs button.active", { hasText: "Topics" }).waitFor();
     await page.evaluate(() => window.__emitNativeTouchEvent({
       kind: "gesture", gesture: "two_finger_swipe", direction: "left",
     }));
@@ -326,7 +326,7 @@ async function runNativeBridgeSimulation(engine, name) {
     await page.evaluate(() => window.__emitNativeTouchEvent({
       kind: "gesture", gesture: "two_finger_swipe", direction: "right",
     }));
-    await page.locator(".tabs button.active", { hasText: "Tasks" }).waitFor();
+    await page.locator(".tabs button.active", { hasText: "Topics" }).waitFor();
 
     // Native 3-finger swipe down opens Needs you; swipe up closes it.
     await page.evaluate(() => window.__emitNativeTouchEvent({

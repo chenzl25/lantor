@@ -105,11 +105,15 @@ export function deriveNeedsYou(
     ) ?? task.updated_at;
     return { task, lastActivityAt, idleMs: Math.max(0, now - new Date(lastActivityAt).getTime()) };
   };
-  const reviews = tasks
+  // GitHub PR/Issue review threads follow GitHub's lifecycle and raise
+  // Decision Cards when they need the owner; they do not use local task
+  // `in_review`/`stalled` queues.
+  const trackedTasks = tasks.filter((task) => !task.github_url);
+  const reviews = trackedTasks
     .filter((task) => task.status === "in_review")
     .map(withActivity)
     .sort((left, right) => right.idleMs - left.idleMs);
-  const stalled = tasks
+  const stalled = trackedTasks
     .filter((task) => task.status === "todo" || task.status === "in_progress")
     .map(withActivity)
     .filter((item) => item.idleMs >= stalledAfterMs)
