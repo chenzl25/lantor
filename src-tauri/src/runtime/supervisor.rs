@@ -822,7 +822,12 @@ where
 {
     let rows = sqlx::query(
         r#"
-        select w.id, w.agent_id, w.channel_id, w.thread_root_id, w.network_requeued_at
+        select
+            w.id,
+            w.agent_id,
+            w.channel_id,
+            w.thread_root_id,
+            w.network_requeued_at is not null or w.retry_not_before is not null as is_retry
         from agent_work_items w
         where w.status = 'queued'
           and (
@@ -862,11 +867,9 @@ where
         {
             continue;
         }
-        // A retry in a dark wake would only be cut off again by the next sleep.
-        if row
-            .get::<Option<String>, _>("network_requeued_at")
-            .is_some()
-        {
+        // A retry, or a start that sleep cut off, would only be cut off again
+        // by the next sleep if it started in a dark wake.
+        if row.get::<bool, _>("is_retry") {
             let dark = match dark_wake {
                 Some(dark) => dark,
                 None => *dark_wake.insert(in_dark_wake().await),
@@ -2302,6 +2305,8 @@ mod tests {
                 ("fresh", None, None),
                 ("due", Some("-5 minutes"), Some("-1 seconds")),
                 ("backing-off", Some("-5 minutes"), Some("+1 hours")),
+                // A start that sleep cut off is no network retry, but waits too.
+                ("slept-start", None, Some("-1 seconds")),
             ] {
                 let agent_id = insert_test_agent(&pool, handle).await?;
                 sqlx::query("update agents set runtime = 'claude' where id = $1")
@@ -2331,7 +2336,7 @@ mod tests {
                 .map_err(|err| err.to_string())?;
                 items.push(work_item_id);
             }
-            let (fresh, due, backing_off) = (items[0], items[1], items[2]);
+            let (fresh, due, backing_off, slept_start) = (items[0], items[1], items[2], items[3]);
             let started = |work_item_id: Uuid| {
                 let pool = pool.clone();
                 async move {
@@ -2351,11 +2356,13 @@ mod tests {
             assert_eq!(started(fresh).await?, 1);
             assert_eq!(started(due).await?, 0);
             assert_eq!(started(backing_off).await?, 0);
+            assert_eq!(started(slept_start).await?, 0);
 
-            // The Mac is really awake: the retry that is due starts.
+            // The Mac is really awake: the retries that are due start.
             super::schedule_queued_work_items_when(&pool, &registries, || async { false }).await?;
             assert_eq!(started(due).await?, 1);
             assert_eq!(started(backing_off).await?, 0);
+            assert_eq!(started(slept_start).await?, 1);
             Ok(())
         }
         .await;

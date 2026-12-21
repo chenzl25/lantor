@@ -19,10 +19,11 @@ use crate::prompts::{build_claude_streaming_prompt, claude_system_prompt, prepen
 use crate::run_log::append_run_log_buffered;
 use crate::runtime::{
     lifecycle::{
-        create_run_in_tx, fail_work_item_before_run, mark_agent_runtime_failed,
-        mark_run_running_in_tx, NewRun, WarmStartFailure,
+        create_run_in_tx, mark_agent_runtime_failed, mark_run_running_in_tx, NewRun,
+        WarmStartFailure,
     },
     memory_context_update,
+    network_retry::StartAttempt,
     process::{
         cleanup_failed_warm_start, configure_agent_context_tool_env, configure_agent_identity_env,
         truncate_activity_detail, upsert_runtime_thread_id,
@@ -33,8 +34,8 @@ use crate::runtime::{
         reconcile_streaming_agent_message, start_streaming_agent_text_block,
     },
     warm::{
-        wait_for_warm_process, warm_stderr_reader, WarmProvider, WarmRegistry, WarmRuntime,
-        WarmState,
+        settle_work_item_after_failed_start, wait_for_warm_process, warm_stderr_reader,
+        WarmProvider, WarmRegistry, WarmRuntime, WarmState,
     },
 };
 use crate::subscription_status::{
@@ -549,6 +550,7 @@ pub(crate) async fn supervisor_start_claude_streaming_agent(
     };
     let effort = reasoning_effort.trim().to_owned();
     let command_text = claude_streaming_command_text(&model, &effort);
+    let attempt = StartAttempt::begin();
     let runtime = match get_or_spawn_warm_claude_runtime(
         pool,
         claude_registry,
@@ -565,10 +567,7 @@ pub(crate) async fn supervisor_start_claude_streaming_agent(
     {
         Ok(runtime) => runtime,
         Err(err) => {
-            if let Some(work_item_id) = work_item_id {
-                fail_work_item_before_run(pool, work_item_id, "work_item_failed").await?;
-                reconcile_work_item_change(pool, work_item_id, "work_item_failed").await?;
-            }
+            settle_work_item_after_failed_start(pool, work_item_id, attempt).await?;
             return Err(err);
         }
     };
