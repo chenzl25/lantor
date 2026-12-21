@@ -480,10 +480,12 @@ what is new for the turn.
   about one run in six), and a guide fetched on demand would be added to a
   session's context each time instead of once.
 - A pull request review opens with what the PR does in a sentence or two,
-  then the merge call, an optional text architecture diagram, how the change
-  works and the verified findings. It shows at most one verbatim diff and
-  uses a short before/after example where that explains a behavior faster
-  than prose.
+  then the merge call, a text architecture diagram, how the change works and
+  the verified findings. The diagram is drawn by default, top to bottom and at
+  most 44 columns wide so it fits a phone screen; a review skips it only for a
+  change inside one file or function or a purely mechanical one, and says why
+  in one line. It shows at most one verbatim diff and uses a short
+  before/after example where that explains a behavior faster than prose.
 - Stdout-command runtimes keep no session, so every prompt includes the standing sections.
 
 ## Context Tools
