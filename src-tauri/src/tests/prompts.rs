@@ -105,7 +105,9 @@ fn pull_request_reviews_lead_with_what_the_pr_does() {
         assert!(prompt.contains("Pull request reviews:"));
         assert!(prompt.contains("What it does (the first 1-2 sentences)"));
         assert!(prompt.contains("Verdict (2-4 lines)"));
-        assert!(prompt.contains("Architecture diagram (only when it helps)"));
+        assert!(prompt.contains("Architecture diagram (by default)"));
+        assert!(prompt.contains("at most 44 columns wide"));
+        assert!(prompt.contains("then say why in one line instead"));
         assert!(prompt.contains("How it works (3-6 bullets)"));
         assert!(prompt.contains("Findings (highest severity first)"));
         assert!(prompt.contains("give one short concrete example"));
