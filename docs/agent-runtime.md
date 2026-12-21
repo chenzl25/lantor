@@ -319,8 +319,9 @@ has one function per transition:
   (`end_cold_run`).
 - Failed launches: a cold process cannot spawn (`fail_cold_launch`), a warm
   turn fails before it starts (`fail_warm_start`), a work item fails before
-  any run (`fail_work_item_before_run`), or a warm runtime cannot spawn
-  (`mark_agent_runtime_failed`).
+  any run (`fail_work_item_before_run`) or, when sleep cut its start off, goes
+  back to the queue (`requeue_work_item_after_sleep`), or a warm runtime cannot
+  spawn (`mark_agent_runtime_failed`).
 - Orphans: the supervisor closes runs no process owns, at startup
   (`close_orphaned_runs_at_startup`) and while running (`close_orphaned_run`).
 - Stop and cancel: the run is marked stopping and its work item cancelling,
@@ -343,6 +344,15 @@ its partial reply is deleted (`runtime/network_retry.rs`):
   seconds about every 17 minutes.
 - The failure after the last retry fails the request as usual and raises a card;
   answering it runs the request again.
+
+A warm runtime that cannot start fails its request, unless sleep cut the start
+off: the attempt slept, or the Mac is in a dark wake when it fails
+(`StartAttempt` in `runtime/network_retry.rs`). A dark wake is too short for
+Codex to load its configuration or for `agy` to finish its handshake, so
+without this a reminder that fires while the lid is closed would lose its
+request. Instead the request goes back to the queue and, like a retry, waits
+the shortest delay and then a full wake. It costs nothing and its prompt gets
+no retry note, because no turn ran.
 
 Usage limits, other API errors, cancels and a process that died are not retried.
 

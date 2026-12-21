@@ -6,9 +6,10 @@
 //! about every 17 minutes, and a request that runs in one is cut off by the
 //! next sleep. So a retry waits for a real wake, and a failure caused by sleep
 //! costs nothing. When the limit is reached the request fails and the owner
-//! gets a card. See docs/agent-runtime.md#run-lifecycle.
+//! gets a card. A runtime that sleep kept from starting is handled the same
+//! way ([`StartAttempt`]). See docs/agent-runtime.md#run-lifecycle.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use sqlx::{Row, SqlitePool};
@@ -27,7 +28,7 @@ const BACKOFF_SECS: [i64; 5] = [60, 180, 300, 600, 900];
 
 /// A failure that sleep caused says nothing about the network, so it costs
 /// nothing and waits the shortest delay.
-const UNCOUNTED_DELAY_SECS: i64 = BACKOFF_SECS[0];
+pub(crate) const UNCOUNTED_DELAY_SECS: i64 = BACKOFF_SECS[0];
 
 /// A turn's monotonic clock stops while the Mac sleeps and its wall clock does
 /// not. On recorded runs that did not sleep the two differ by well under a
@@ -87,6 +88,46 @@ fn next_network_retry(failures_so_far: i64, counted: bool) -> NetworkRetryPlan {
 
 fn overlapped_sleep(wall_elapsed: Duration, awake_elapsed: Duration) -> bool {
     wall_elapsed.saturating_sub(awake_elapsed) > SLEEP_GAP
+}
+
+/// Both clocks when a warm runtime starts to spawn. A spawn or handshake that
+/// fails in a dark wake, or after the Mac slept through it, says nothing about
+/// the runtime: with the lid closed there is no time to finish the handshake
+/// or load the provider's configuration.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StartAttempt {
+    wall: DateTime<Utc>,
+    awake: Instant,
+}
+
+impl StartAttempt {
+    pub(crate) fn begin() -> Self {
+        Self {
+            wall: Utc::now(),
+            awake: Instant::now(),
+        }
+    }
+
+    /// An attempt that began `ago` on the wall clock and just now on the
+    /// monotonic clock, as after the Mac slept through it.
+    #[cfg(test)]
+    pub(crate) fn slept_through(ago: chrono::Duration) -> Self {
+        Self {
+            wall: Utc::now() - ago,
+            awake: Instant::now(),
+        }
+    }
+
+    fn slept(&self) -> bool {
+        let wall_elapsed = (Utc::now() - self.wall).to_std().unwrap_or_default();
+        overlapped_sleep(wall_elapsed, self.awake.elapsed())
+    }
+
+    /// Whether the failed start should wait for a full wake instead of failing
+    /// its request.
+    pub(crate) async fn cut_off_by_sleep(&self) -> bool {
+        self.slept() || system_in_dark_wake().await
+    }
 }
 
 /// `pmset -g systemstate` lists the current capabilities; a dark wake has no
@@ -266,6 +307,12 @@ mod tests {
         assert!(!overlapped_sleep(hour + Duration::from_millis(40), hour));
         assert!(!overlapped_sleep(Duration::from_secs(1), hour));
         assert!(overlapped_sleep(hour * 4, Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn a_start_attempt_slept_when_its_wall_clock_outran_its_monotonic_clock() {
+        assert!(!StartAttempt::begin().slept());
+        assert!(StartAttempt::slept_through(chrono::Duration::hours(1)).slept());
     }
 
     #[test]

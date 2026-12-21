@@ -19,13 +19,15 @@ use tokio::{
 use uuid::Uuid;
 
 use super::{
+    lifecycle::{fail_work_item_before_run, requeue_work_item_after_sleep},
+    network_retry::StartAttempt,
     process::{classify_agent_output_activity, terminate_process_group},
     runtime_environment_changed,
 };
 use crate::app::{to_string, CommandResult};
 use crate::events::activity::{record_agent_activity, record_agent_activity_throttled};
 use crate::run_log::append_run_log_buffered;
-use crate::ui_notifications::notify_supervisor_wake;
+use crate::ui_notifications::{notify_supervisor_wake, reconcile_work_item_change};
 
 /// An in-flight warm turn that produces no provider stdout for this long is
 /// treated as wedged so it cannot strand its run and work item in `running`
@@ -516,6 +518,27 @@ async fn set_session_status<P: WarmProvider>(
     .await
     .map_err(to_string)?;
     Ok(())
+}
+
+/// Settles the request of a start whose runtime would not come up. When sleep
+/// cut the start off, the request waits for a full wake; otherwise it fails.
+/// Left queued, it would be started again on the next pass, at once when the
+/// process exits during startup.
+pub(crate) async fn settle_work_item_after_failed_start(
+    pool: &SqlitePool,
+    work_item_id: Option<Uuid>,
+    attempt: StartAttempt,
+) -> CommandResult<()> {
+    let Some(work_item_id) = work_item_id else {
+        return Ok(());
+    };
+    if attempt.cut_off_by_sleep().await {
+        requeue_work_item_after_sleep(pool, work_item_id).await?;
+        reconcile_work_item_change(pool, work_item_id, "work_item_requeued").await
+    } else {
+        fail_work_item_before_run(pool, work_item_id, "work_item_failed").await?;
+        reconcile_work_item_change(pool, work_item_id, "work_item_failed").await
+    }
 }
 
 /// The status of a work item, or `None` when it no longer exists.

@@ -25,11 +25,11 @@ use crate::prompts::{
 use crate::run_log::{append_run_log, append_run_log_buffered};
 use crate::runtime::{
     lifecycle::{
-        create_run_in_tx, fail_work_item_before_run, join_work_item_to_run,
-        mark_agent_runtime_failed, mark_run_running_in_tx, return_steer_to_queue, NewRun,
-        WarmStartFailure,
+        create_run_in_tx, join_work_item_to_run, mark_agent_runtime_failed, mark_run_running_in_tx,
+        return_steer_to_queue, NewRun, WarmStartFailure,
     },
     memory_context_update,
+    network_retry::StartAttempt,
     process::{
         cleanup_failed_warm_start, configure_agent_context_tool_env, configure_agent_identity_env,
         load_runtime_thread_id, upsert_runtime_thread_id,
@@ -43,8 +43,8 @@ use crate::runtime::{
     },
     surface::{codex_active_turn_schedule_state, same_codex_surface, CodexActiveTurnScheduleState},
     warm::{
-        wait_for_warm_process, warm_stderr_reader, WarmProvider, WarmRegistry, WarmRuntime,
-        WarmState,
+        settle_work_item_after_failed_start, wait_for_warm_process, warm_stderr_reader,
+        WarmProvider, WarmRegistry, WarmRuntime, WarmState,
     },
 };
 use crate::subscription_status::{
@@ -824,6 +824,7 @@ pub(crate) async fn supervisor_start_codex_streaming_agent(
 ) -> CommandResult<()> {
     let command_text = "codex app-server --listen stdio://".to_owned();
     let codex_prompt = build_codex_streaming_prompt(&work_item_prompt);
+    let attempt = StartAttempt::begin();
     let runtime = match get_or_spawn_warm_codex_runtime(
         pool,
         codex_registry,
@@ -838,12 +839,7 @@ pub(crate) async fn supervisor_start_codex_streaming_agent(
     {
         Ok(runtime) => runtime,
         Err(err) => {
-            // Left queued, the request would be started again on the next
-            // pass, at once when the app-server exits during startup.
-            if let Some(work_item_id) = work_item_id {
-                fail_work_item_before_run(pool, work_item_id, "work_item_failed").await?;
-                reconcile_work_item_change(pool, work_item_id, "work_item_failed").await?;
-            }
+            settle_work_item_after_failed_start(pool, work_item_id, attempt).await?;
             return Err(err);
         }
     };

@@ -14,9 +14,13 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use super::{reusable_runtime, WarmProvider, WarmRegistry, WarmRuntime, WarmState};
+use super::{
+    reusable_runtime, settle_work_item_after_failed_start, WarmProvider, WarmRegistry, WarmRuntime,
+    WarmState,
+};
 use crate::lifecycle_commands::start_agent_in_pool;
-use crate::test_support::{drop_test_schema, insert_test_agent, test_pool};
+use crate::runtime::network_retry::StartAttempt;
+use crate::test_support::{drop_test_schema, insert_test_agent, insert_test_channel, test_pool};
 
 struct FakeState {
     alive: bool,
@@ -344,4 +348,55 @@ async fn insert_terminates_displaced_live_runtime() {
     .await;
     drop_test_schema(pool, schema).await;
     result.unwrap();
+}
+
+#[tokio::test]
+async fn a_start_that_sleep_cut_off_waits_for_a_full_wake_instead_of_failing() {
+    let Some((pool, database_path)) = test_pool().await else {
+        return;
+    };
+    let result: Result<(), String> = async {
+        let agent_id = insert_test_agent(&pool, "slept").await?;
+        let channel_id = insert_test_channel(&pool, "slept-start").await?;
+        let work_item_id: Uuid = sqlx::query_scalar(
+            r#"
+            insert into agent_work_items (agent_id, channel_id, title, status)
+            values ($1, $2, 'daily report', 'queued')
+            returning id
+            "#,
+        )
+        .bind(agent_id)
+        .bind(channel_id)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+
+        // The handshake timed out in a dark wake an hour after it began.
+        let attempt = StartAttempt::slept_through(chrono::Duration::hours(1));
+        settle_work_item_after_failed_start(&pool, Some(work_item_id), attempt).await?;
+
+        let (status, waits, network_retry, failures): (String, bool, bool, i64) = sqlx::query_as(
+            r#"
+            select
+                status,
+                retry_not_before > strftime('%Y-%m-%dT%H:%M:%f+00:00','now'),
+                network_requeued_at is not null,
+                network_failures
+            from agent_work_items
+            where id = $1
+            "#,
+        )
+        .bind(work_item_id)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        assert_eq!(status, "queued");
+        assert!(waits, "the request must wait before it starts again");
+        assert!(!network_retry, "the next start is no network retry");
+        assert_eq!(failures, 0, "a start that sleep cut off costs nothing");
+        Ok(())
+    }
+    .await;
+    drop_test_schema(pool, database_path).await;
+    assert!(result.is_ok(), "{:?}", result.err());
 }

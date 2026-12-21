@@ -12,7 +12,7 @@ use sqlx::{Row, Sqlite, SqlitePool, Transaction};
 use uuid::Uuid;
 
 use crate::app::{to_string, CommandResult};
-use crate::runtime::network_retry::NetworkRetry;
+use crate::runtime::network_retry::{NetworkRetry, UNCOUNTED_DELAY_SECS};
 use crate::runtime::turn_outcome::retry_transient_sqlite;
 use crate::ui_notifications::{
     enqueue_ui_agent_run_changed_in_tx, enqueue_ui_event_in_tx, enqueue_ui_work_item_changed_in_tx,
@@ -273,6 +273,35 @@ pub(crate) async fn fail_work_item_before_run(
 ) -> CommandResult<()> {
     let mut transaction = pool.begin().await.map_err(to_string)?;
     finish_work_item_in_tx(&mut transaction, work_item_id, "failed", reason).await?;
+    transaction.commit().await.map_err(to_string)
+}
+
+/// A work item whose runtime could not start because the Mac slept goes back
+/// to the queue. Like a network failure that sleep caused, it costs nothing:
+/// it waits the shortest retry delay and then for a full wake. Its next start
+/// is still the first attempt at the request, so it is not marked as a network
+/// retry and its prompt gets no retry note.
+pub(crate) async fn requeue_work_item_after_sleep(
+    pool: &SqlitePool,
+    work_item_id: Uuid,
+) -> CommandResult<()> {
+    let mut transaction = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(to_string)?;
+    sqlx::query(
+        r#"
+        update agent_work_items
+        set retry_not_before = strftime('%Y-%m-%dT%H:%M:%f+00:00','now', $2)
+        where id = $1
+        "#,
+    )
+    .bind(work_item_id)
+    .bind(format!("+{UNCOUNTED_DELAY_SECS} seconds"))
+    .execute(&mut *transaction)
+    .await
+    .map_err(to_string)?;
+    requeue_work_item_in_tx(&mut transaction, work_item_id, "work_item_requeued").await?;
     transaction.commit().await.map_err(to_string)
 }
 
