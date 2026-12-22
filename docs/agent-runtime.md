@@ -520,6 +520,8 @@ requested by the user or a reminder.
 "$LANTOR_CONTEXT_TOOL" --agent-context-tool message-read --message-id "<msg id or prefix>"
 "$LANTOR_CONTEXT_TOOL" --agent-context-tool message-search --query "<text>" --target "#channel" --limit 20
 "$LANTOR_CONTEXT_TOOL" --agent-context-tool github sync --channel "#channel"
+"$LANTOR_CONTEXT_TOOL" --agent-context-tool github review-task --channel "#channel" --pr <number> [--agent "@handle"] [--focus "<text>"] [--no-dispatch]
+"$LANTOR_CONTEXT_TOOL" --agent-context-tool github rereview --channel "#channel" --pr <number> [--no-dispatch]
 "$LANTOR_CONTEXT_TOOL" --agent-context-tool attachment-info --attachment-id "<uuid>"
 "$LANTOR_CONTEXT_TOOL" --agent-context-tool artifact-read --artifact-id "<uuid>"
 "$LANTOR_CONTEXT_TOOL" --agent-context-tool agent-inspect --target "@handle"
@@ -547,6 +549,17 @@ Inbox, workspace, and memory commands default to the current agent. Use
 `github sync` reads the bound repository's current review requests, updates the
 channel's cached review queue and badge, and returns a compact JSON result. It
 does not write to GitHub.
+`github review-task` creates (or returns idempotently) a native GitHub PR
+review task thread in the bound channel — writing `github_resource_threads` and
+caching the PR so the thread's **PR #N in GitHub tab** jump button, the GitHub
+tab's **Linked** filter, and automatic completion on merge all work the same as
+review tasks started from the UI. By default it assigns the current agent (or
+`--agent`) and dispatches the normal review turn; pass `--no-dispatch` to link
+the thread and receive `{task_number, thread_root_id, head_sha, created}`
+without queuing another turn. `github rereview` re-anchors an existing linked
+review thread to a newer PR head commit and posts the re-review prompt in that
+thread (skipping work-item dispatch when `--no-dispatch` is set). Neither
+command writes to GitHub.
 `decision-request` posts a decision card (see `docs/control-events.md`) and
 prints its msg id or a validation error. The payload is the `decision_request`
 JSON on stdin, `--json`, or `--file`; `--title` alone makes an approve/decline

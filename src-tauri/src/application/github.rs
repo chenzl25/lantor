@@ -1,3 +1,5 @@
+use std::future::Future;
+
 use serde::Deserialize;
 use sqlx::SqlitePool;
 use uuid::Uuid;
@@ -5,6 +7,7 @@ use uuid::Uuid;
 use crate::{
     agent_work_dispatch::{dispatch_task_assignment_to_agent, dispatch_task_followup_to_agent},
     app::{to_string, CommandResult},
+    channels::add_agent_to_channel,
     github::{
         bind_github_repository_in_pool, create_github_issue_task_record,
         create_github_review_task_record, github_account, load_cached_github_channel_overview,
@@ -15,8 +18,8 @@ use crate::{
         mark_github_review_attention_read as mark_github_review_attention_read_in_pool,
         refresh_github_channel_overview, refresh_github_issue_overview,
         rereview_github_review_task_record, GithubChannelOverview, GithubIssueDetail,
-        GithubIssueTaskResult, GithubRepositoryBinding, GithubRereviewTaskResult,
-        GithubResourceLookupResult, GithubReviewTaskResult,
+        GithubIssueTaskResult, GithubPullRequestDetail, GithubRepositoryBinding,
+        GithubRereviewTaskResult, GithubResourceLookupResult, GithubReviewTaskResult,
     },
 };
 
@@ -274,6 +277,38 @@ pub(crate) async fn create_github_review_task(
     pool: &SqlitePool,
     request: CreateGithubReviewTaskRequest,
 ) -> CommandResult<GithubReviewTaskResult> {
+    create_github_review_task_with_options(pool, request, true).await
+}
+
+pub(crate) async fn create_github_review_task_with_options(
+    pool: &SqlitePool,
+    request: CreateGithubReviewTaskRequest,
+    dispatch: bool,
+) -> CommandResult<GithubReviewTaskResult> {
+    create_github_review_task_with_loader(
+        pool,
+        request,
+        dispatch,
+        |binding, pull_number| async move {
+            // Re-check the authenticated account before fetching PR metadata so auth
+            // failures are reported before any local task state is created.
+            let _ = github_account().await?;
+            load_github_pull_request(&binding, pull_number).await
+        },
+    )
+    .await
+}
+
+pub(crate) async fn create_github_review_task_with_loader<F, Fut>(
+    pool: &SqlitePool,
+    request: CreateGithubReviewTaskRequest,
+    dispatch: bool,
+    load_pr: F,
+) -> CommandResult<GithubReviewTaskResult>
+where
+    F: FnOnce(GithubRepositoryBinding, i64) -> Fut,
+    Fut: Future<Output = CommandResult<GithubPullRequestDetail>>,
+{
     let binding = load_github_binding(pool, request.channel_id)
         .await?
         .ok_or_else(|| "channel has no GitHub repository binding".to_owned())?;
@@ -297,10 +332,7 @@ pub(crate) async fn create_github_review_task(
         return Err("agent does not exist".to_owned());
     }
 
-    // Re-check the authenticated account before fetching PR metadata so auth
-    // failures are reported before any local task state is created.
-    let _ = github_account().await?;
-    let pull_request = load_github_pull_request(&binding, request.pull_number).await?;
+    let pull_request = load_pr(binding.clone(), request.pull_number).await?;
     if !pull_request.is_open() {
         return Err("pull request is no longer open".to_owned());
     }
@@ -317,8 +349,17 @@ pub(crate) async fn create_github_review_task(
     )
     .await?;
     if result.created {
-        dispatch_task_assignment_to_agent(pool, result.task_id, request.agent_id, "github_review")
+        if dispatch {
+            dispatch_task_assignment_to_agent(
+                pool,
+                result.task_id,
+                request.agent_id,
+                "github_review",
+            )
             .await?;
+        } else {
+            add_agent_to_channel(pool, request.channel_id, request.agent_id).await?;
+        }
     }
     Ok(result)
 }
@@ -327,6 +368,51 @@ pub(crate) async fn rereview_github_pull_request(
     pool: &SqlitePool,
     request: RereviewGithubPullRequestRequest,
 ) -> CommandResult<GithubRereviewTaskResult> {
+    rereview_github_pull_request_with_options(pool, request, true).await
+}
+
+pub(crate) async fn rereview_github_pull_request_with_options(
+    pool: &SqlitePool,
+    request: RereviewGithubPullRequestRequest,
+    dispatch: bool,
+) -> CommandResult<GithubRereviewTaskResult> {
+    let pool_for_compare = pool.clone();
+    rereview_github_pull_request_with_loader(
+        pool,
+        request,
+        dispatch,
+        |binding, pull_number, previous_head_sha| async move {
+            let _ = github_account().await?;
+            let pull_request = load_github_pull_request(&binding, pull_number).await?;
+            let commits_ahead =
+                if pull_request.is_open() && pull_request.head_sha() != previous_head_sha {
+                    load_github_commits_ahead(
+                        &pool_for_compare,
+                        &binding,
+                        &previous_head_sha,
+                        pull_request.head_sha(),
+                    )
+                    .await
+                    .ok()
+                } else {
+                    None
+                };
+            Ok((pull_request, commits_ahead))
+        },
+    )
+    .await
+}
+
+pub(crate) async fn rereview_github_pull_request_with_loader<F, Fut>(
+    pool: &SqlitePool,
+    request: RereviewGithubPullRequestRequest,
+    dispatch: bool,
+    load_pr: F,
+) -> CommandResult<GithubRereviewTaskResult>
+where
+    F: FnOnce(GithubRepositoryBinding, i64, String) -> Fut,
+    Fut: Future<Output = CommandResult<(GithubPullRequestDetail, Option<i64>)>>,
+{
     let binding = load_github_binding(pool, request.channel_id)
         .await?
         .ok_or_else(|| "channel has no GitHub repository binding".to_owned())?;
@@ -350,19 +436,19 @@ pub(crate) async fn rereview_github_pull_request(
         return Err("linked review task assignee does not exist".to_owned());
     }
 
-    let _ = github_account().await?;
-    let pull_request = load_github_pull_request(&binding, request.pull_number).await?;
+    let (pull_request, commits_ahead) = load_pr(
+        binding.clone(),
+        request.pull_number,
+        context.head_sha.clone(),
+    )
+    .await?;
     if !pull_request.is_open() {
         return Err("pull request is no longer open".to_owned());
     }
     if pull_request.head_sha() == context.head_sha {
         return Err("review task already anchors the current pull request head".to_owned());
     }
-    let commits_ahead =
-        load_github_commits_ahead(pool, &binding, &context.head_sha, pull_request.head_sha())
-            .await
-            .ok();
-    let dispatch = rereview_github_review_task_record(
+    let dispatch_payload = rereview_github_review_task_record(
         pool,
         request.channel_id,
         &binding,
@@ -372,17 +458,19 @@ pub(crate) async fn rereview_github_pull_request(
         commits_ahead,
     )
     .await?;
-    dispatch_task_followup_to_agent(
-        pool,
-        dispatch.result.task_id,
-        dispatch.agent_id,
-        dispatch.source_message_id,
-        &dispatch.title,
-        &dispatch.body,
-        "github_rereview",
-    )
-    .await?;
-    Ok(dispatch.result)
+    if dispatch {
+        dispatch_task_followup_to_agent(
+            pool,
+            dispatch_payload.result.task_id,
+            dispatch_payload.agent_id,
+            dispatch_payload.source_message_id,
+            &dispatch_payload.title,
+            &dispatch_payload.body,
+            "github_rereview",
+        )
+        .await?;
+    }
+    Ok(dispatch_payload.result)
 }
 
 pub(crate) async fn create_github_issue_task(

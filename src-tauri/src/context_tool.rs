@@ -11,6 +11,14 @@ use sqlx::{sqlite::SqliteRow, Row, SqlitePool};
 use uuid::Uuid;
 
 use crate::agent_routing::resolve_agent_by_handle;
+#[cfg(test)]
+use crate::application::github::{
+    create_github_review_task_with_loader, rereview_github_pull_request_with_loader,
+};
+use crate::application::github::{
+    create_github_review_task_with_options, rereview_github_pull_request_with_options,
+    CreateGithubReviewTaskRequest, RereviewGithubPullRequestRequest,
+};
 use crate::channel_wiki::{
     announce_channel_wiki_publish, list_channel_wiki_revisions, load_channel_wiki_head,
     publish_channel_wiki_revision, short_revision_id, ChannelWikiPublishOutcome,
@@ -24,7 +32,12 @@ use crate::decision_store::{
 use crate::events::activity::record_agent_activity;
 use crate::events::control::{cancel_agent_reminder, schedule_agent_reminder, ReminderRequest};
 use crate::freshness::advance_agent_target_watermark;
-use crate::github::{refresh_github_review_attention, GithubReviewAttentionRefreshResult};
+use crate::github::{
+    load_github_binding, refresh_github_review_attention, GithubRereviewTaskResult,
+    GithubReviewAttentionRefreshResult, GithubReviewTaskResult,
+};
+#[cfg(test)]
+use crate::github::{GithubPullRequestDetail, GithubRepositoryBinding};
 use crate::message_store::load_artifact;
 use crate::models::DecisionOption;
 use crate::ui_notifications::{enqueue_ui_event_in_tx, UiEvent};
@@ -2177,6 +2190,307 @@ pub(crate) async fn agent_context_github_sync(
     render_agent_context_github_sync(&channel_label, &result)
 }
 
+fn parse_github_pull_number(args: &[String], command: &str) -> CommandResult<i64> {
+    let raw = arg_value(args, "--pr")
+        .or_else(|| arg_value(args, "--pull"))
+        .ok_or_else(|| format!("{command} requires --pr <number>"))?;
+    let trimmed = raw.trim().trim_start_matches('#');
+    let number = trimmed
+        .parse::<i64>()
+        .map_err(|_| format!("invalid --pr value: {raw}"))?;
+    if number <= 0 {
+        return Err("pull request number must be positive".to_owned());
+    }
+    Ok(number)
+}
+
+async fn ensure_agent_channel_member(
+    pool: &SqlitePool,
+    agent_id: Uuid,
+    channel_id: Uuid,
+    channel_label: &str,
+) -> CommandResult<()> {
+    let row = sqlx::query(
+        r#"
+        select
+            a.handle,
+            c.kind as channel_kind,
+            c.dm_agent_id,
+            exists(
+                select 1 from channel_members cm
+                where cm.channel_id = $2 and cm.agent_id = a.id
+            ) as is_member
+        from agents a
+        join channels c on c.id = $2
+        where a.id = $1
+        "#,
+    )
+    .bind(agent_id)
+    .bind(channel_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(to_string)?
+    .ok_or_else(|| "current agent or channel no longer exists".to_owned())?;
+    let handle: String = row.get("handle");
+    let channel_kind: String = row.get("channel_kind");
+    let dm_agent_id: Option<Uuid> = row.get("dm_agent_id");
+    let is_member: bool = row.get("is_member");
+    let allowed = match channel_kind.as_str() {
+        "dm" => dm_agent_id == Some(agent_id),
+        _ => is_member,
+    };
+    if !allowed {
+        return Err(format!("@{handle} is not a member of {channel_label}"));
+    }
+    Ok(())
+}
+
+fn render_agent_context_github_review_task(
+    channel_label: &str,
+    channel_id: Uuid,
+    repository: &str,
+    pull_number: i64,
+    result: &GithubReviewTaskResult,
+    dispatched: bool,
+) -> CommandResult<String> {
+    serde_json::to_string_pretty(&serde_json::json!({
+        "channel": channel_label,
+        "channel_id": channel_id,
+        "repository": repository,
+        "pull_number": pull_number,
+        "task_id": result.task_id,
+        "task_number": result.task_number,
+        "thread_root_id": result.thread_root_id,
+        "head_sha": result.head_sha,
+        "created": result.created,
+        "dispatched": dispatched,
+    }))
+    .map_err(to_string)
+}
+
+fn render_agent_context_github_rereview(
+    channel_label: &str,
+    channel_id: Uuid,
+    repository: &str,
+    pull_number: i64,
+    result: &GithubRereviewTaskResult,
+    dispatched: bool,
+) -> CommandResult<String> {
+    serde_json::to_string_pretty(&serde_json::json!({
+        "channel": channel_label,
+        "channel_id": channel_id,
+        "repository": repository,
+        "pull_number": pull_number,
+        "task_id": result.task_id,
+        "task_number": result.task_number,
+        "thread_root_id": result.thread_root_id,
+        "previous_head_sha": result.previous_head_sha,
+        "head_sha": result.head_sha,
+        "commits_ahead": result.commits_ahead,
+        "dispatched": dispatched,
+    }))
+    .map_err(to_string)
+}
+
+struct ParsedGithubReviewTaskArgs {
+    channel_id: Uuid,
+    channel_label: String,
+    repository: String,
+    pull_number: i64,
+    agent_id: Uuid,
+    focus: Option<String>,
+    dispatch: bool,
+}
+
+async fn parse_github_review_task_args(
+    pool: &SqlitePool,
+    caller_agent_id: Option<Uuid>,
+    args: &[String],
+) -> CommandResult<ParsedGithubReviewTaskArgs> {
+    let channel = arg_value(args, "--channel")
+        .or_else(|| arg_value(args, "--target"))
+        .ok_or_else(|| "github review-task requires --channel \"#channel\"".to_owned())?;
+    let pull_number = parse_github_pull_number(args, "github review-task")?;
+    let (channel_id, channel_label) = resolve_agent_context_channel(pool, &channel).await?;
+    if let Some(caller) = caller_agent_id {
+        ensure_agent_channel_member(pool, caller, channel_id, &channel_label).await?;
+    }
+    let agent_id = match arg_value(args, "--agent") {
+        Some(handle) => resolve_agent_by_handle(pool, &handle).await?,
+        None => caller_agent_id.ok_or_else(|| {
+            "github review-task requires --agent \"@handle\" outside an agent runtime".to_owned()
+        })?,
+    };
+    let binding = load_github_binding(pool, channel_id)
+        .await?
+        .ok_or_else(|| "channel has no GitHub repository binding".to_owned())?;
+    let focus = arg_value(args, "--focus");
+    let dispatch = !has_arg(args, "--no-dispatch");
+    Ok(ParsedGithubReviewTaskArgs {
+        channel_id,
+        channel_label,
+        repository: binding.name_with_owner,
+        pull_number,
+        agent_id,
+        focus,
+        dispatch,
+    })
+}
+
+pub(crate) async fn agent_context_github_review_task(
+    pool: &SqlitePool,
+    args: &[String],
+) -> CommandResult<String> {
+    let caller_agent_id = current_agent_id_from_env(pool).await?;
+    let parsed = parse_github_review_task_args(pool, caller_agent_id, args).await?;
+    let result = create_github_review_task_with_options(
+        pool,
+        CreateGithubReviewTaskRequest {
+            channel_id: parsed.channel_id,
+            pull_number: parsed.pull_number,
+            agent_id: parsed.agent_id,
+            focus: parsed.focus,
+        },
+        parsed.dispatch,
+    )
+    .await?;
+    let dispatched = result.created && parsed.dispatch;
+    render_agent_context_github_review_task(
+        &parsed.channel_label,
+        parsed.channel_id,
+        &parsed.repository,
+        parsed.pull_number,
+        &result,
+        dispatched,
+    )
+}
+
+#[cfg(test)]
+pub(crate) async fn github_review_task_for_agent_with_loader<F, Fut>(
+    pool: &SqlitePool,
+    caller_agent_id: Option<Uuid>,
+    args: &[String],
+    load_pr: F,
+) -> CommandResult<String>
+where
+    F: FnOnce(GithubRepositoryBinding, i64) -> Fut,
+    Fut: std::future::Future<Output = CommandResult<GithubPullRequestDetail>>,
+{
+    let parsed = parse_github_review_task_args(pool, caller_agent_id, args).await?;
+    let result = create_github_review_task_with_loader(
+        pool,
+        CreateGithubReviewTaskRequest {
+            channel_id: parsed.channel_id,
+            pull_number: parsed.pull_number,
+            agent_id: parsed.agent_id,
+            focus: parsed.focus,
+        },
+        parsed.dispatch,
+        load_pr,
+    )
+    .await?;
+    let dispatched = result.created && parsed.dispatch;
+    render_agent_context_github_review_task(
+        &parsed.channel_label,
+        parsed.channel_id,
+        &parsed.repository,
+        parsed.pull_number,
+        &result,
+        dispatched,
+    )
+}
+
+struct ParsedGithubRereviewArgs {
+    channel_id: Uuid,
+    channel_label: String,
+    repository: String,
+    pull_number: i64,
+    dispatch: bool,
+}
+
+async fn parse_github_rereview_args(
+    pool: &SqlitePool,
+    caller_agent_id: Option<Uuid>,
+    args: &[String],
+) -> CommandResult<ParsedGithubRereviewArgs> {
+    let channel = arg_value(args, "--channel")
+        .or_else(|| arg_value(args, "--target"))
+        .ok_or_else(|| "github rereview requires --channel \"#channel\"".to_owned())?;
+    let pull_number = parse_github_pull_number(args, "github rereview")?;
+    let (channel_id, channel_label) = resolve_agent_context_channel(pool, &channel).await?;
+    if let Some(caller) = caller_agent_id {
+        ensure_agent_channel_member(pool, caller, channel_id, &channel_label).await?;
+    }
+    let binding = load_github_binding(pool, channel_id)
+        .await?
+        .ok_or_else(|| "channel has no GitHub repository binding".to_owned())?;
+    let dispatch = !has_arg(args, "--no-dispatch");
+    Ok(ParsedGithubRereviewArgs {
+        channel_id,
+        channel_label,
+        repository: binding.name_with_owner,
+        pull_number,
+        dispatch,
+    })
+}
+
+pub(crate) async fn agent_context_github_rereview(
+    pool: &SqlitePool,
+    args: &[String],
+) -> CommandResult<String> {
+    let caller_agent_id = current_agent_id_from_env(pool).await?;
+    let parsed = parse_github_rereview_args(pool, caller_agent_id, args).await?;
+    let result = rereview_github_pull_request_with_options(
+        pool,
+        RereviewGithubPullRequestRequest {
+            channel_id: parsed.channel_id,
+            pull_number: parsed.pull_number,
+        },
+        parsed.dispatch,
+    )
+    .await?;
+    render_agent_context_github_rereview(
+        &parsed.channel_label,
+        parsed.channel_id,
+        &parsed.repository,
+        parsed.pull_number,
+        &result,
+        parsed.dispatch,
+    )
+}
+
+#[cfg(test)]
+pub(crate) async fn github_rereview_for_agent_with_loader<F, Fut>(
+    pool: &SqlitePool,
+    caller_agent_id: Option<Uuid>,
+    args: &[String],
+    load_pr: F,
+) -> CommandResult<String>
+where
+    F: FnOnce(GithubRepositoryBinding, i64, String) -> Fut,
+    Fut: std::future::Future<Output = CommandResult<(GithubPullRequestDetail, Option<i64>)>>,
+{
+    let parsed = parse_github_rereview_args(pool, caller_agent_id, args).await?;
+    let result = rereview_github_pull_request_with_loader(
+        pool,
+        RereviewGithubPullRequestRequest {
+            channel_id: parsed.channel_id,
+            pull_number: parsed.pull_number,
+        },
+        parsed.dispatch,
+        load_pr,
+    )
+    .await?;
+    render_agent_context_github_rereview(
+        &parsed.channel_label,
+        parsed.channel_id,
+        &parsed.repository,
+        parsed.pull_number,
+        &result,
+        parsed.dispatch,
+    )
+}
+
 /// Same shape as the `decision_request` control line, minus `type`.
 #[derive(Debug, Deserialize)]
 struct DecisionRequestPayload {
@@ -2710,7 +3024,7 @@ async fn reminder_list_for_agent(
 pub(crate) async fn run_agent_context_tool(args: &[String]) -> CommandResult<String> {
     if args.is_empty() || has_arg(args, "--help") || has_arg(args, "-h") {
         return Ok(
-            "Lantor agent context tool\n\nCommands:\n  inbox-list [--state active|unread|processing|archived|all] [--limit 20]\n  inbox-read --inbox-id <uuid-or-prefix>\n  inbox-archive --inbox-id <uuid-or-prefix>\n  workspace-info [--target @handle]\n  workspace-list [--target @handle] [--max-depth 2] [--limit 80]\n  memory-read [--target @handle] [--limit 16000]\n  run-read --run-id <uuid-or-prefix> [--target @handle] [--limit 8] [--log-limit 8000]\n  history-read --target \"#channel[:thread]\" [--limit 30]\n  message-read --message-id <uuid-or-prefix> [--max-chars 40000]\n  message-search --query <text> [--target \"#channel\"] [--limit 30]\n  wiki-read --channel \"#channel\"\n  wiki-write --channel \"#channel\" [--parent <rev>] --file <markdown-path> | --content <text> [--note \"<one-line reason>\"]\n  wiki-log --channel \"#channel\" [--limit 10]\n  github sync --channel \"#channel\"\n  attachment-info --attachment-id <uuid>\n  artifact-read --artifact-id <uuid>\n  agent-inspect --target @handle\n  decision-request --stdin | --json <payload> | --file <path> | --title <question> [--context <why>] [--target \"#channel[:thread]\"]\n  decision-withdraw --message-id <card-msg-id> [--reason <why>]\n  decision-list [--state open|all] [--limit 20]\n  reminder-create --stdin | --json <payload> | --file <path> [--target \"#channel[:thread]\"]\n  reminder-cancel --reminder-id <uuid-or-prefix>\n  reminder-list [--state active|all] [--limit 20]\n\nTargets may be #channel, #channel:<message-id-prefix>, dm:@agent, channel UUID, or channel UUID:<message-id-prefix>. Inbox, run, workspace, and memory commands default to the current LANTOR_AGENT_ID when invoked by an agent."
+            "Lantor agent context tool\n\nCommands:\n  inbox-list [--state active|unread|processing|archived|all] [--limit 20]\n  inbox-read --inbox-id <uuid-or-prefix>\n  inbox-archive --inbox-id <uuid-or-prefix>\n  workspace-info [--target @handle]\n  workspace-list [--target @handle] [--max-depth 2] [--limit 80]\n  memory-read [--target @handle] [--limit 16000]\n  run-read --run-id <uuid-or-prefix> [--target @handle] [--limit 8] [--log-limit 8000]\n  history-read --target \"#channel[:thread]\" [--limit 30]\n  message-read --message-id <uuid-or-prefix> [--max-chars 40000]\n  message-search --query <text> [--target \"#channel\"] [--limit 30]\n  wiki-read --channel \"#channel\"\n  wiki-write --channel \"#channel\" [--parent <rev>] --file <markdown-path> | --content <text> [--note \"<one-line reason>\"]\n  wiki-log --channel \"#channel\" [--limit 10]\n  github sync --channel \"#channel\"\n  github review-task --channel \"#channel\" --pr <number> [--agent @handle] [--focus \"<text>\"] [--no-dispatch]\n  github rereview --channel \"#channel\" --pr <number> [--no-dispatch]\n  attachment-info --attachment-id <uuid>\n  artifact-read --artifact-id <uuid>\n  agent-inspect --target @handle\n  decision-request --stdin | --json <payload> | --file <path> | --title <question> [--context <why>] [--target \"#channel[:thread]\"]\n  decision-withdraw --message-id <card-msg-id> [--reason <why>]\n  decision-list [--state open|all] [--limit 20]\n  reminder-create --stdin | --json <payload> | --file <path> [--target \"#channel[:thread]\"]\n  reminder-cancel --reminder-id <uuid-or-prefix>\n  reminder-list [--state active|all] [--limit 20]\n\nTargets may be #channel, #channel:<message-id-prefix>, dm:@agent, channel UUID, or channel UUID:<message-id-prefix>. Inbox, run, workspace, and memory commands default to the current LANTOR_AGENT_ID when invoked by an agent."
                 .to_owned(),
         );
     }
@@ -2748,10 +3062,20 @@ pub(crate) async fn run_agent_context_tool(args: &[String]) -> CommandResult<Str
         "github-sync" | "github-fetch" | "sync-github" => {
             agent_context_github_sync(&pool, args).await
         }
+        "github-review-task" | "create-github-review-task" => {
+            agent_context_github_review_task(&pool, args).await
+        }
+        "github-rereview" | "rereview-github" => agent_context_github_rereview(&pool, args).await,
         "github" => match args.get(1).map(String::as_str) {
             Some("sync" | "fetch") => agent_context_github_sync(&pool, &args[1..]).await,
+            Some("review-task" | "review") => {
+                agent_context_github_review_task(&pool, &args[1..]).await
+            }
+            Some("rereview") => agent_context_github_rereview(&pool, &args[1..]).await,
             Some(other) => Err(format!("unknown GitHub command: {other}")),
-            None => Err("github requires a subcommand; available: sync".to_owned()),
+            None => Err(
+                "github requires a subcommand; available: sync, review-task, rereview".to_owned(),
+            ),
         },
         "attachment-info" | "attachment" | "attachment-view" => {
             agent_context_attachment_info(&pool, args).await

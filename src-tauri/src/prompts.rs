@@ -48,6 +48,7 @@ fn lantor_context_tools_prompt() -> &'static str {
 - channel wiki write: "$LANTOR_CONTEXT_TOOL" --agent-context-tool wiki-write --channel "#channel" --parent "<head-rev>" --file <markdown-path> --note "<one-line reason>" (omit --parent only for the first revision)
 - channel wiki history: "$LANTOR_CONTEXT_TOOL" --agent-context-tool wiki-log --channel "#channel" --limit 10
 - GitHub sync: "$LANTOR_CONTEXT_TOOL" --agent-context-tool github sync --channel "#channel" (reads GitHub and updates that channel's cached review queue/badge; invoke when the user or a reminder asks for it)
+- GitHub review task: "$LANTOR_CONTEXT_TOOL" --agent-context-tool github review-task --channel "#channel" --pr <number> [--agent "@handle"] [--focus "<text>"] [--no-dispatch] (creates or returns the channel's native PR review task thread linked to the GitHub tab; use `github rereview --channel "#channel" --pr <number> [--no-dispatch]` to re-anchor an existing review thread to new commits)
 - attachment: "$LANTOR_CONTEXT_TOOL" --agent-context-tool attachment-info --attachment-id "<uuid>"
 - artifact: "$LANTOR_CONTEXT_TOOL" --agent-context-tool artifact-read --artifact-id "<uuid>"
 - agent introspection: "$LANTOR_CONTEXT_TOOL" --agent-context-tool agent-inspect --target "@handle"

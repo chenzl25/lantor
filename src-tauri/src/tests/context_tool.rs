@@ -5,14 +5,16 @@ use super::{
     agent_context_message_search, agent_context_run_read, agent_context_wiki_log,
     agent_context_wiki_read, agent_context_wiki_write, agent_context_workspace_info,
     agent_context_workspace_list, decision_list_for_agent, decision_request_for_agent,
-    decision_withdraw_for_agent, reminder_cancel_for_agent, reminder_create_for_agent,
+    decision_withdraw_for_agent, github_rereview_for_agent_with_loader,
+    github_review_task_for_agent_with_loader, reminder_cancel_for_agent, reminder_create_for_agent,
     reminder_list_for_agent, render_agent_context_github_sync, short_id,
 };
-use crate::channels::open_dm_with_agent_in_pool;
+use crate::channels::{add_agent_to_channel, open_dm_with_agent_in_pool};
 use crate::events::activity::record_agent_activity;
-use crate::github::GithubReviewAttentionRefreshResult;
+use crate::github::{GithubPullRequestDetail, GithubReviewAttentionRefreshResult};
 use crate::message_store::send_owner_message_in_pool;
 use crate::models::AttachmentUpload;
+use crate::task_store::load_tasks;
 use crate::test_support::{drop_test_schema, insert_test_agent, insert_test_channel, test_pool};
 use crate::text::read_compact_memory_file;
 use sqlx::SqlitePool;
@@ -1126,6 +1128,280 @@ async fn reminder_cli_returns_the_id_lists_and_cancels_by_prefix() {
             .await
             .unwrap_err();
         assert!(missing.contains("needs a JSON payload"), "{missing}");
+        Ok(())
+    }
+    .await;
+    drop_test_schema(pool, schema).await;
+    assert!(result.is_ok(), "{:?}", result.err());
+}
+
+#[tokio::test]
+async fn github_review_task_links_to_github_tab_and_supports_rereview() {
+    let Some((pool, schema)) = test_pool().await else {
+        return;
+    };
+    let result: Result<(), String> = async {
+        let channel_id = insert_test_channel(&pool, "vllm-review-cli").await?;
+        let unbound_channel_id = insert_test_channel(&pool, "vllm-review-unbound").await?;
+        let agent_id = insert_test_agent(&pool, "TheoReviewCli").await?;
+        let other_agent_id = insert_test_agent(&pool, "OutsiderCli").await?;
+        add_agent_to_channel(&pool, channel_id, agent_id).await?;
+        add_agent_to_channel(&pool, unbound_channel_id, agent_id).await?;
+
+        sqlx::query(
+            r#"
+            insert into channel_github_repositories (
+                channel_id, repository_id, name_with_owner, url, local_path,
+                account_login, review_login
+            )
+            values ($1, 'repo-vllm-cli', 'vllm-project/vllm', 'https://github.com/vllm-project/vllm', '/tmp/vllm', 'chenzl25', 'chenzl25')
+            "#,
+        )
+        .bind(channel_id)
+        .execute(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+
+        let sample_pr = |number: i64, state: &str, sha: &str, title: &str| -> GithubPullRequestDetail {
+            serde_json::from_value(serde_json::json!({
+                "number": number,
+                "title": title,
+                "url": format!("https://github.com/vllm-project/vllm/pull/{number}"),
+                "state": state,
+                "headRefOid": sha,
+                "baseRefName": "main",
+                "author": { "login": "contributor" },
+                "isDraft": false,
+                "updatedAt": "2026-12-22T05:00:00Z"
+            }))
+            .expect("valid PR detail JSON")
+        };
+
+        // Non-member agents cannot create review tasks in another channel.
+        let non_member_err = github_review_task_for_agent_with_loader(
+            &pool,
+            Some(other_agent_id),
+            &cli_args(&["review-task", "--channel", "#vllm-review-cli", "--pr", "76243"]),
+            |_, _| async { unreachable!("must fail membership check before GitHub lookup") },
+        )
+        .await
+        .unwrap_err();
+        assert!(non_member_err.contains("is not a member of #vllm-review-cli"), "{non_member_err}");
+
+        // Unbound channel fails before calling GitHub.
+        let unbound_err = github_review_task_for_agent_with_loader(
+            &pool,
+            Some(agent_id),
+            &cli_args(&["review-task", "--channel", "#vllm-review-unbound", "--pr", "76243"]),
+            |_, _| async { unreachable!("must fail binding check before GitHub lookup") },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(unbound_err, "channel has no GitHub repository binding");
+
+        // Invalid PR numbers are rejected.
+        let bad_pr_err = github_review_task_for_agent_with_loader(
+            &pool,
+            Some(agent_id),
+            &cli_args(&["review-task", "--channel", "#vllm-review-cli", "--pr", "0"]),
+            |_, _| async { unreachable!() },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(bad_pr_err, "pull request number must be positive");
+
+        // Default mode creates a native linked review task and dispatches it.
+        let pr_76243 = sample_pr(76243, "OPEN", "9ad6871986a40dc73a2cd9bfa7799e0cda28e1ca", "Media retries");
+        let output = github_review_task_for_agent_with_loader(
+            &pool,
+            Some(agent_id),
+            &cli_args(&["review-task", "--channel", "#vllm-review-cli", "--pr", "#76243"]),
+            move |_, _| async move { Ok(pr_76243) },
+        )
+        .await?;
+        let created_json: serde_json::Value =
+            serde_json::from_str(&output).map_err(|err| err.to_string())?;
+        assert_eq!(created_json["created"], true);
+        assert_eq!(created_json["dispatched"], true);
+        assert_eq!(created_json["pull_number"], 76243);
+        assert_eq!(created_json["repository"], "vllm-project/vllm");
+        assert_eq!(created_json["head_sha"], "9ad6871986a40dc73a2cd9bfa7799e0cda28e1ca");
+        let task_id_1 = Uuid::parse_str(created_json["task_id"].as_str().unwrap())
+            .map_err(|err| err.to_string())?;
+        let thread_1 = Uuid::parse_str(created_json["thread_root_id"].as_str().unwrap())
+            .map_err(|err| err.to_string())?;
+
+        // Loaded task exposes github_url so the thread card renders "PR #76243 in GitHub tab".
+        let tasks = load_tasks(&pool).await?;
+        let task_1 = tasks
+            .iter()
+            .find(|task| task.id == task_id_1)
+            .ok_or("created task missing from load_tasks")?;
+        assert_eq!(
+            task_1.github_url.as_deref(),
+            Some("https://github.com/vllm-project/vllm/pull/76243")
+        );
+        let cached_rows: i64 = sqlx::query_scalar(
+            "select count(*) from github_review_request_cache where channel_id = $1 and pull_number = 76243",
+        )
+        .bind(channel_id)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        assert_eq!(cached_rows, 1);
+        let dispatched_items: i64 = sqlx::query_scalar(
+            "select count(*) from agent_inbox_items where agent_id = $1 and task_id = $2 and kind = 'task_assigned'",
+        )
+        .bind(agent_id)
+        .bind(task_id_1)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        assert_eq!(dispatched_items, 1);
+
+        // Second call is idempotent and does not call GitHub or dispatch again.
+        let repeat = github_review_task_for_agent_with_loader(
+            &pool,
+            Some(agent_id),
+            &cli_args(&["review-task", "--channel", "#vllm-review-cli", "--pr", "76243"]),
+            |_, _| async { unreachable!("existing review task must return without fetching PR") },
+        )
+        .await?;
+        let repeat_json: serde_json::Value =
+            serde_json::from_str(&repeat).map_err(|err| err.to_string())?;
+        assert_eq!(repeat_json["created"], false);
+        assert_eq!(repeat_json["dispatched"], false);
+        assert_eq!(repeat_json["task_id"], task_id_1.to_string());
+        assert_eq!(repeat_json["thread_root_id"], thread_1.to_string());
+
+        // --no-dispatch links the thread and records focus without queuing a work item.
+        let pr_76430 = sample_pr(76430, "OPEN", "8e19154e55ddd510131eaee2a2457b46d8a0484a", "Weight versions");
+        let inline = github_review_task_for_agent_with_loader(
+            &pool,
+            Some(agent_id),
+            &cli_args(&[
+                "review-task",
+                "--channel",
+                "#vllm-review-cli",
+                "--pr",
+                "76430",
+                "--focus",
+                "Check GrpcLlm stop-string truncation",
+                "--no-dispatch",
+            ]),
+            move |_, _| async move { Ok(pr_76430) },
+        )
+        .await?;
+        let inline_json: serde_json::Value =
+            serde_json::from_str(&inline).map_err(|err| err.to_string())?;
+        assert_eq!(inline_json["created"], true);
+        assert_eq!(inline_json["dispatched"], false);
+        let task_id_2 = Uuid::parse_str(inline_json["task_id"].as_str().unwrap())
+            .map_err(|err| err.to_string())?;
+        let thread_2 = Uuid::parse_str(inline_json["thread_root_id"].as_str().unwrap())
+            .map_err(|err| err.to_string())?;
+        let no_dispatch_items: i64 = sqlx::query_scalar(
+            "select count(*) from agent_inbox_items where agent_id = $1 and task_id = $2",
+        )
+        .bind(agent_id)
+        .bind(task_id_2)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        assert_eq!(no_dispatch_items, 0);
+        let root_body: String = sqlx::query_scalar("select body from messages where id = $1")
+            .bind(thread_2)
+            .fetch_one(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+        assert!(root_body.contains("Focus: Check GrpcLlm stop-string truncation"), "{root_body}");
+
+        // Closed PR is rejected before creating a task.
+        let closed_pr = sample_pr(99999, "CLOSED", "deadbeef", "Closed PR");
+        let closed_err = github_review_task_for_agent_with_loader(
+            &pool,
+            Some(agent_id),
+            &cli_args(&["review-task", "--channel", "#vllm-review-cli", "--pr", "99999"]),
+            move |_, _| async move { Ok(closed_pr) },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(closed_err, "pull request is no longer open");
+
+        // github rereview re-anchors head_sha and respects --no-dispatch.
+        let pr_76430_v2 = sample_pr(76430, "OPEN", "1111222233334444555566667777888899990000", "Weight versions");
+        let rereview_no_dispatch = github_rereview_for_agent_with_loader(
+            &pool,
+            Some(agent_id),
+            &cli_args(&[
+                "rereview",
+                "--channel",
+                "#vllm-review-cli",
+                "--pr",
+                "76430",
+                "--no-dispatch",
+            ]),
+            move |_, _, _| async move { Ok((pr_76430_v2, Some(2))) },
+        )
+        .await?;
+        let rr_json: serde_json::Value =
+            serde_json::from_str(&rereview_no_dispatch).map_err(|err| err.to_string())?;
+        assert_eq!(rr_json["previous_head_sha"], "8e19154e55ddd510131eaee2a2457b46d8a0484a");
+        assert_eq!(rr_json["head_sha"], "1111222233334444555566667777888899990000");
+        assert_eq!(rr_json["commits_ahead"], 2);
+        assert_eq!(rr_json["dispatched"], false);
+        let anchored_sha: String = sqlx::query_scalar(
+            "select head_sha from github_resource_threads where task_id = $1",
+        )
+        .bind(task_id_2)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        assert_eq!(anchored_sha, "1111222233334444555566667777888899990000");
+        let still_zero_items: i64 = sqlx::query_scalar(
+            "select count(*) from agent_inbox_items where agent_id = $1 and task_id = $2",
+        )
+        .bind(agent_id)
+        .bind(task_id_2)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        assert_eq!(still_zero_items, 0);
+
+        // Re-reviewing the same head again fails cleanly.
+        let pr_76430_same = sample_pr(76430, "OPEN", "1111222233334444555566667777888899990000", "Weight versions");
+        let same_head_err = github_rereview_for_agent_with_loader(
+            &pool,
+            Some(agent_id),
+            &cli_args(&["rereview", "--channel", "#vllm-review-cli", "--pr", "76430"]),
+            move |_, _, _| async move { Ok((pr_76430_same, Some(0))) },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(same_head_err, "review task already anchors the current pull request head");
+
+        // Re-review with default dispatch queues a follow-up inbox item.
+        let pr_76243_v2 = sample_pr(76243, "OPEN", "aaaabbbbccccddddeeeeffff0000111122223333", "Media retries");
+        let rereview_dispatched = github_rereview_for_agent_with_loader(
+            &pool,
+            Some(agent_id),
+            &cli_args(&["rereview", "--channel", "#vllm-review-cli", "--pr", "76243"]),
+            move |_, _, _| async move { Ok((pr_76243_v2, Some(1))) },
+        )
+        .await?;
+        let rr2_json: serde_json::Value =
+            serde_json::from_str(&rereview_dispatched).map_err(|err| err.to_string())?;
+        assert_eq!(rr2_json["dispatched"], true);
+        let total_items_1: i64 = sqlx::query_scalar(
+            "select count(*) from agent_inbox_items where agent_id = $1 and task_id = $2",
+        )
+        .bind(agent_id)
+        .bind(task_id_1)
+        .fetch_one(&pool)
+        .await
+        .map_err(|err| err.to_string())?;
+        assert_eq!(total_items_1, 2);
+
         Ok(())
     }
     .await;
