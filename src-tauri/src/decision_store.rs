@@ -365,6 +365,65 @@ pub(crate) async fn create_system_decision_in_tx(
     Ok((decision_id, message_id))
 }
 
+/// Lantor rewrites its own open card, e.g. when another request joins it. The
+/// card message shows the new text.
+pub(crate) async fn update_system_decision_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    decision_id: Uuid,
+    title: &str,
+    context: &str,
+    options: Vec<DecisionOption>,
+) -> CommandResult<()> {
+    let message_id: Option<Uuid> = sqlx::query_scalar(
+        "select message_id from decisions where id = $1 and status = 'open' and requester_agent_id is null",
+    )
+    .bind(decision_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(to_string)?;
+    let Some(message_id) = message_id else {
+        return Ok(());
+    };
+    let title = clip_single_line(title, DECISION_TITLE_LIMIT);
+    let context = clip(context, DECISION_CONTEXT_LIMIT);
+    let body = render_decision_body(&title, &context, &options);
+    let options_json = serde_json::to_string(&options).map_err(to_string)?;
+    sqlx::query(
+        r#"
+        update decisions
+        set title = $2,
+            context = $3,
+            options = $4,
+            updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00','now')
+        where id = $1
+        "#,
+    )
+    .bind(decision_id)
+    .bind(&title)
+    .bind(&context)
+    .bind(options_json)
+    .execute(&mut **tx)
+    .await
+    .map_err(to_string)?;
+    sqlx::query(
+        "update messages set body = $2, updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00','now') where id = $1",
+    )
+    .bind(message_id)
+    .bind(&body)
+    .execute(&mut **tx)
+    .await
+    .map_err(to_string)?;
+    let message = load_message_patch_in_tx(tx, message_id).await?;
+    enqueue_ui_event_in_tx(
+        tx,
+        &UiEvent::MessageUpsert {
+            reason: "message",
+            message: &message,
+        },
+    )
+    .await
+}
+
 /// Lantor closes its own open card once the situation resolved by itself.
 pub(crate) async fn close_system_decision(
     pool: &SqlitePool,

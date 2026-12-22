@@ -539,3 +539,169 @@ async fn lost_connections_do_not_use_up_start_attempts() {
     assert!(failed.requeued);
     fixture.close().await;
 }
+
+impl Fixture {
+    /// Links the work item to inbox items of these kinds, as a wake does.
+    async fn woken_by(&self, kinds: &[&str]) {
+        for kind in kinds {
+            sqlx::query(
+                "insert into agent_inbox_items (agent_id, channel_id, kind, title, work_item_id) \
+                 values ($1, $2, $3, 'wake', $4)",
+            )
+            .bind(self.agent)
+            .bind(self.channel)
+            .bind(kind)
+            .bind(self.work)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        }
+    }
+
+    /// The same agent and channel with another queued request.
+    async fn another_request(&self, title: &str) -> Fixture {
+        let work: Uuid = sqlx::query_scalar(
+            "insert into agent_work_items (agent_id, channel_id, title, context, status) \
+             values ($1, $2, $3, 'context', 'queued') returning id",
+        )
+        .bind(self.agent)
+        .bind(self.channel)
+        .bind(title)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap();
+        Fixture {
+            pool: self.pool.clone(),
+            database: self.database.clone(),
+            agent: self.agent,
+            channel: self.channel,
+            work,
+        }
+    }
+
+    async fn run_out_of_retries(&self) {
+        for _ in 0..=5 {
+            self.fail_turn(DROPPED).await;
+        }
+        assert_eq!(self.status().await, "failed");
+    }
+
+    async fn open_cards(&self) -> Vec<sqlx::sqlite::SqliteRow> {
+        sqlx::query(
+            "select d.id, d.title, d.context, m.body from decisions d \
+             join messages m on m.id = d.message_id where d.status = 'open'",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn queued_titles(&self) -> Vec<String> {
+        sqlx::query_scalar(
+            "select title from agent_work_items where agent_id = $1 and status = 'queued' \
+             order by title",
+        )
+        .bind(self.agent)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_scheduled_request_fails_at_once_without_a_reply_or_a_card() {
+    let fixture = Fixture::new("claude-network-scheduled").await;
+    fixture.woken_by(&["loop_check", "reminder_due"]).await;
+    let turn = fixture.start_turn().await;
+    fixture.send(&turn, &[text_delta("Half an answer\n")]).await;
+    fixture
+        .send(&turn, &api_error_lines(DROPPED, Value::Null))
+        .await;
+
+    assert_eq!(fixture.status().await, "failed");
+    assert_eq!(
+        fixture.replies().await,
+        [],
+        "nobody waits for the answer, so no error stays in the chat"
+    );
+    assert_eq!(fixture.network_state(fixture.work).await, (0, false, false));
+    assert!(fixture.open_cards().await.is_empty());
+    assert_eq!(fixture.queued_titles().await, Vec::<String>::new());
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn a_scheduled_request_still_waits_out_sleep() {
+    let fixture = Fixture::new("claude-network-scheduled-sleep").await;
+    fixture.woken_by(&["loop_check"]).await;
+    let turn = fixture.start_turn().await;
+    sqlx::query(
+        "update agent_runs set started_at = strftime('%Y-%m-%dT%H:%M:%f+00:00','now','-4 hours') \
+         where id = $1",
+    )
+    .bind(turn.run)
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    fixture
+        .send(&turn, &api_error_lines(DROPPED, Value::Null))
+        .await;
+    assert_eq!(fixture.status().await, "queued");
+    assert_eq!(fixture.network_state(fixture.work).await, (0, true, true));
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn a_wake_that_includes_a_person_still_retries() {
+    let fixture = Fixture::new("claude-network-mixed-wake").await;
+    fixture.woken_by(&["loop_check", "mention"]).await;
+    fixture.fail_turn(DROPPED).await;
+    assert_eq!(fixture.status().await, "queued");
+    assert_eq!(fixture.network_state(fixture.work).await, (1, true, true));
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn an_agent_keeps_one_card_and_answering_it_runs_every_request() {
+    let fixture = Fixture::new("claude-network-one-card").await;
+    fixture.run_out_of_retries().await;
+    let second = fixture.another_request("check the deploy").await;
+    second.run_out_of_retries().await;
+
+    let cards = fixture.open_cards().await;
+    assert_eq!(cards.len(), 1, "a later request joins the open card");
+    let title: String = cards[0].get("title");
+    assert!(title.contains("2 requests"), "{title}");
+    let context: String = cards[0].get("context");
+    assert!(
+        context.contains("- look at the logs\n- check the deploy"),
+        "{context}"
+    );
+    let body: String = cards[0].get("body");
+    assert!(
+        body.contains("check the deploy"),
+        "the card message shows it too: {body}"
+    );
+
+    crate::decision_store::answer_decision_in_pool(
+        &fixture.pool,
+        cards[0].get("id"),
+        Some("a"),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fixture.queued_titles().await,
+        ["check the deploy", "look at the logs"]
+    );
+
+    // A card the owner closed takes no more requests.
+    let third = fixture.another_request("rerun the build").await;
+    third.run_out_of_retries().await;
+    let cards = fixture.open_cards().await;
+    assert_eq!(cards.len(), 1);
+    let context: String = cards[0].get("context");
+    assert!(context.contains("Request: rerun the build"), "{context}");
+    fixture.close().await;
+}

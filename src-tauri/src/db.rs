@@ -1195,6 +1195,13 @@ pub(crate) async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         "blob references agent_work_items(id) on delete set null",
     )
     .await?;
+    ensure_column(
+        pool,
+        "agent_work_items",
+        "network_card_id",
+        "blob references decisions(id) on delete set null",
+    )
+    .await?;
     ensure_text_column(
         pool,
         "owner_profile",
@@ -1556,6 +1563,7 @@ const FOREIGN_KEY_INDEXES: &[(&str, &str)] = &[
     ("agent_thread_subscriptions", "thread_root_id"),
     ("agent_work_items", "agent_id"),
     ("agent_work_items", "channel_id"),
+    ("agent_work_items", "network_card_id"),
     ("agent_work_items", "run_id"),
     ("agent_work_items", "source_message_id"),
     ("agent_work_items", "task_id"),

@@ -343,7 +343,20 @@ its partial reply is deleted (`runtime/network_retry.rs`):
   ended in a dark wake. With the lid closed the Mac only has dark wakes, a few
   seconds about every 17 minutes.
 - The failure after the last retry fails the request as usual and raises a card;
-  answering it runs the request again.
+  answering it runs the request again. An agent has at most one such card
+  open: a later request that runs out of retries joins it (the work item's
+  `network_card_id`), the card lists every request, and answering it runs them
+  all again. Once the card is answered or dismissed, the next failure raises a
+  new one.
+- A request that only reminders or loop checks woke (every inbox item linked to
+  it is `reminder_due` or `loop_check`) is not retried: its first counted
+  failure fails it at once, deletes the reply with its error text and raises no
+  card. Nobody waits for its answer, and during a long outage a loop would
+  otherwise leave a failed reply or a card on every tick. The loop's next tick
+  asks again; a one-shot reminder stays `fired` instead of `done`. Agent
+  activity still records the drop. Failures that sleep caused cost nothing
+  here too, so a reminder that fires with the lid closed still runs on the next
+  full wake.
 
 A warm runtime that cannot start fails its request, unless sleep cut the start
 off: the attempt slept, or the Mac is in a dark wake when it fails
