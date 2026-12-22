@@ -114,11 +114,19 @@ pub(super) async fn finish_warm_claude_active_turn(
         None
     };
     let network_retry = network_plan.as_ref().and_then(NetworkRetryPlan::retry);
+    let dropped = network_plan
+        .as_ref()
+        .is_some_and(NetworkRetryPlan::drops_scheduled_request);
     let requeued = auth_required || network_retry.is_some();
+    // The CLI's error text is not an answer, and neither is the part of a
+    // reply written before it: the request runs again and answers then, or a
+    // schedule asked and nobody waits for an error in the chat.
+    let discard_reply = auth_required
+        || network_plan
+            .as_ref()
+            .is_some_and(NetworkRetryPlan::discards_reply);
 
-    if requeued {
-        // The CLI's error text is not an answer, and neither is the part of a
-        // reply written before it; the request runs again and answers then.
+    if discard_reply {
         keep_first_error(
             &mut first_error,
             delete_streaming_agent_message_by_key(
@@ -126,6 +134,8 @@ pub(super) async fn finish_warm_claude_active_turn(
                 &active.stream_key,
                 if auth_required {
                     "provider_auth_required"
+                } else if dropped {
+                    "scheduled_network_failure"
                 } else {
                     "network_retry"
                 },
@@ -177,6 +187,11 @@ pub(super) async fn finish_warm_claude_active_turn(
         format!(
             "claude warm turn lost its connection; request requeued, retry in {} s: {}\n",
             retry.delay_secs,
+            error.as_deref().unwrap_or("connection failed")
+        )
+    } else if dropped {
+        format!(
+            "claude warm turn lost its connection; scheduled request dropped: {}\n",
             error.as_deref().unwrap_or("connection failed")
         )
     } else {
@@ -261,6 +276,8 @@ pub(super) async fn finish_warm_claude_active_turn(
                     "Request requeued until login works"
                 } else if network_retry.is_some() {
                     "Request requeued after a lost connection"
+                } else if dropped {
+                    "Scheduled request dropped after a lost connection"
                 } else {
                     work_status_title(work_status)
                 },
@@ -302,7 +319,7 @@ pub(super) async fn finish_warm_claude_active_turn(
             outcome.activity_kind,
             if auth_required {
                 "Login required"
-            } else if network_retry.is_some() {
+            } else if network_retry.is_some() || dropped {
                 "Connection lost"
             } else {
                 outcome.activity_title

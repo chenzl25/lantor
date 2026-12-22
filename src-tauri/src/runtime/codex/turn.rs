@@ -162,11 +162,20 @@ pub(super) async fn finish_warm_codex_active_turn(
         None
     };
     let network_retry = network_plan.as_ref().and_then(NetworkRetryPlan::retry);
+    let dropped = network_plan
+        .as_ref()
+        .is_some_and(NetworkRetryPlan::drops_scheduled_request);
     let requeued = auth_required || network_retry.is_some();
+    // The error text and any partial reply answer nobody: the request runs
+    // again, or a schedule asked and nobody waits for an error in the chat.
+    let discard_reply = auth_required
+        || network_plan
+            .as_ref()
+            .is_some_and(NetworkRetryPlan::discards_reply);
 
     let final_stream_key = active.latest_agent_message_stream_key.clone();
     for stream_key in active.stream_keys {
-        if requeued
+        if discard_reply
             || final_stream_key
                 .as_ref()
                 .is_some_and(|final_key| final_key != &stream_key)
@@ -178,6 +187,8 @@ pub(super) async fn finish_warm_codex_active_turn(
                     &stream_key,
                     if auth_required {
                         "provider_auth_required"
+                    } else if dropped {
+                        "scheduled_network_failure"
                     } else if requeued {
                         "network_retry"
                     } else {
@@ -277,6 +288,11 @@ pub(super) async fn finish_warm_codex_active_turn(
             retry.delay_secs,
             error.as_deref().unwrap_or("connection failed")
         )
+    } else if dropped {
+        format!(
+            "codex warm turn lost its connection; scheduled request dropped: {}\n",
+            error.as_deref().unwrap_or("connection failed")
+        )
     } else {
         error
             .as_ref()
@@ -359,6 +375,8 @@ pub(super) async fn finish_warm_codex_active_turn(
                     "Request requeued until login works"
                 } else if network_retry.is_some() {
                     "Request requeued after a lost connection"
+                } else if dropped {
+                    "Scheduled request dropped after a lost connection"
                 } else {
                     work_status_title(work_status)
                 },
@@ -388,7 +406,7 @@ pub(super) async fn finish_warm_codex_active_turn(
             outcome.activity_kind,
             if auth_required {
                 "Login required"
-            } else if network_retry.is_some() {
+            } else if network_retry.is_some() || dropped {
                 "Connection lost"
             } else {
                 outcome.activity_title
