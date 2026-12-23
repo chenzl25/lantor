@@ -243,6 +243,7 @@ import {
   type UiBackendEvent,
 } from "./state-sync";
 import "@fontsource-variable/space-grotesk";
+import "./allo.css";
 import "@fontsource/space-mono/400.css";
 import "@fontsource/space-mono/700.css";
 import "./styles.css";
@@ -729,7 +730,7 @@ function getStoredChatTextSize(): ChatTextSize {
 
 function getStoredFontPreset(): FontPreset {
   const stored = window.localStorage.getItem(FONT_PRESET_STORAGE_KEY);
-  return stored === "system" || stored === "space-grotesk" ? stored : "system";
+  return stored === "space-grotesk" || stored === "allo" ? stored : "system";
 }
 
 function getStoredShowImageThumbnails() {

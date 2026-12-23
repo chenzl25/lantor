@@ -197,6 +197,24 @@ try {
     await page.getByRole("button", { name: "Close thread" }).waitFor();
     await page.getByRole("button", { name: "Close thread" }).click(); await page.locator(".thread").waitFor({ state: "detached" });
     await page.reload(); await row.waitFor(); assert.equal(await page.locator(".thread").count(), 0, "closing is remembered across reload");
+    const loadsAllo = (target) => target.evaluate(async () => {
+      await document.fonts.ready;
+      return [...document.fonts].some((face) => face.family.includes("Allo") && face.status === "loaded");
+    });
+    const pickFont = async (name) => {
+      await page.getByRole("button", { name: "Open settings", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+      await dialog.getByRole("button", { name, exact: true }).click();
+      await page.keyboard.press("Escape"); await dialog.waitFor({ state: "detached" });
+    };
+    assert.equal(await loadsAllo(page), false, "a font that is not selected is not loaded");
+    await pickFont("Allo");
+    // A second page, because reloading this one can cancel a request, which WebKit reports as a page error.
+    const nextVisit = await context.newPage();
+    await nextVisit.goto(page.url()); await nextVisit.locator(".sidebar").waitFor();
+    assert.equal(await loadsAllo(nextVisit), true, "the selected font is remembered on the next visit");
+    await nextVisit.close();
+    await pickFont("System");
     await page.locator(".tabs").getByRole("button", { name: "Topics", exact: true }).click();
     await page.locator(".topics-panel").waitFor();
     assert.equal(await page.locator(".topic-row").count(), 4);
