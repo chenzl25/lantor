@@ -16,7 +16,7 @@ import { PushNotificationsRow } from "./PushNotificationsRow";
 
 export type ThemePreference = "auto" | "light" | "dark";
 export type ChatTextSize = "compact" | "default" | "large" | "xlarge";
-export type FontPreset = "space-grotesk" | "system";
+export type FontPreset = "space-grotesk" | "allo" | "system";
 
 type SettingsModalProps = {
   open: boolean;
@@ -62,6 +62,7 @@ const FONT_PRESET_OPTIONS: Array<{
 }> = [
   { value: "system", label: "System" },
   { value: "space-grotesk", label: "Space Grotesk" },
+  { value: "allo", label: "Allo" },
 ];
 
 export function SettingsModal({
@@ -192,7 +193,7 @@ export function SettingsModal({
         </fieldset>
         <fieldset className="settings-fieldset">
           <legend>Font</legend>
-          <div className="theme-choice-grid font-preset-grid">
+          <div className="theme-choice-grid">
             {FONT_PRESET_OPTIONS.map((option) => (
               <button
                 type="button"

@@ -9,6 +9,12 @@
   --font-mono: "Space Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
+:root[data-font-preset="allo"] {
+  --font-sans: "Allo", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji";
+  /* Show "->" and "=>" as typed instead of as arrows. */
+  font-feature-settings: "clig" 0;
+}
+
 /* Touch screens get the pressed state below instead of their gray tap flash.
    Disable iOS WebKit text autosizing so modals and lists keep the app type scale. */
 html {
