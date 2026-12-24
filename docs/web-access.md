@@ -1,43 +1,42 @@
-# Tailscale Web Access
+# Phone and Web Access
 
-Lantor exposes a browser-accessible web UI from the same desktop process so you
-can open it locally or proxy it to another device. It listens only on
-`127.0.0.1:8787` by default.
+Lantor's desktop app also serves a web UI, so you can answer a decision, read
+a diff, or send an agent another request from your phone. It shares the Mac's
+workspace and listens only on `127.0.0.1:8787` by default.
 
-```bash
-npm run build
-npm run tauri:dev
-```
+**Lantor has no built-in web login.** Keep the server on loopback and
+restrict remote access to trusted devices. Anyone who can reach the API
+can dispatch agents on your Mac.
 
-Lantor checks for `dist/index.html` at startup. If you see **Lantor Web
-build not found**, run `npm run build` and restart the desktop app. For
-later frontend updates, rebuild and refresh the browser page.
+## Set up your phone
 
-Loopback requests from the same Mac can use:
+1. Start Lantor and check that `http://127.0.0.1:8787/` opens on the Mac.
+   If you see **Lantor Web build not found**, run `npm run build` and restart
+   the desktop app.
+2. Install [Tailscale](https://tailscale.com/download) on the Mac and the
+   phone, and sign both into the same tailnet. On the Mac, run
+   [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve):
 
-```text
-http://127.0.0.1:8787/
-```
+   ```bash
+   tailscale serve --bg http://127.0.0.1:8787
+   tailscale serve status
+   ```
 
-## Tailscale Serve
+3. Open the printed HTTPS URL on the phone, such as
+   `https://<mac-name>.<tailnet-name>.ts.net/`.
+4. On iPhone, use Safari's **Share → Add to Home Screen**, then open Lantor
+   from the new icon.
+5. For alerts about decisions and reviews, open **Settings → Notifications**
+   and tap **Turn on**.
 
-Install Tailscale on the Mac and the other device, sign both into the same
-tailnet, then proxy Lantor's loopback listener:
-
-```bash
-tailscale serve --bg http://127.0.0.1:8787
-tailscale serve status
-```
-
-Open the HTTPS URL reported by Tailscale from the other device:
-
-```text
-https://<mac-name>.<tailnet-name>.ts.net/
-```
+Keep Lantor running and the Mac [awake](running.md#sleep) while you use it
+from the phone. After [updating Lantor](running.md#update), reload the page.
 
 Tailscale Serve keeps the endpoint inside the tailnet; Lantor does not need to
 listen on the Mac's LAN or Tailscale IP. Use tailnet grants or ACLs when access
 should be narrower than the entire tailnet.
+
+See [Home Screen app](web-app-shell.md) for caching and resume behavior.
 
 ## Cloudflare Tunnel
 
@@ -84,14 +83,16 @@ still uses native IPC for the same operations.
 
 ## Supervisor LaunchAgent
 
-The Runtime panel can install a user LaunchAgent at:
+The `install_supervisor_service` and `uninstall_supervisor_service` endpoints
+manage a user LaunchAgent at
+`~/Library/LaunchAgents/local.lantor.supervisor.plist`, which lets macOS keep
+the `--supervisor` process alive. No screen in the app calls them. With the
+LaunchAgent loaded, macOS restarts a supervisor you stop by hand. Unload it
+first:
 
-```text
-~/Library/LaunchAgents/local.lantor.supervisor.plist
+```bash
+launchctl bootout gui/$(id -u)/local.lantor.supervisor
 ```
-
-That lets macOS keep the `--supervisor` process alive via `launchctl`.
-Uninstall removes the plist and unloads the service.
 
 ## Push notifications
 

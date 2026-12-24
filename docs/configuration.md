@@ -29,7 +29,7 @@ also appear in [`.env.example`](../.env.example).
 - Lantor does not perform its own browser auth. Keep the backend on loopback
   and use Tailscale Serve or a Cloudflare Tunnel protected by Cloudflare
   Access for remote use. See
-  [Tailscale web access](web-access.md) for the recommended setup.
+  [Phone and web access](web-access.md) for the recommended setup.
 - Schema migrations run automatically the first time the desktop process
   connects to a fresh database — there is no separate migration step.
 - Agent-local environment such as `LANTOR_AGENT_ID`, `LANTOR_RUN_ID`,

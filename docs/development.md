@@ -2,7 +2,15 @@
 
 Setup and the first launch are in the [README](../README.md#quickstart). This
 page covers the other ways to run Lantor while you work on it and the test
-suites.
+suites. [AGENTS.md](../AGENTS.md) has the rules for every change.
+
+## How Lantor works inside
+
+- **Agents:** [runtime, sessions, and memory](agent-runtime.md) · [control events](control-events.md)
+- **Interface:** [navigation and Topics](navigation.md) · [Activity](activity-feed.md) · [GitHub inbox](github-inbox.md) · [Pinpoint UI](pinpoint-ui.md) · [theme tokens](theme-tokens.md) · [touch bridge](touch-bridge.md)
+- **Messages and files:** [streaming replies](streaming-reply-display.md) · [attachments](attachment-delivery.md)
+- **Web client:** [bootstrap payload](bootstrap-payload.md) · [state sync](web-state-sync.md) · [UI events](ui-event-delivery.md) · [Home Screen app](web-app-shell.md)
+- **Performance:** [benchmarks](benchmarks.md)
 
 ## Commands
 
