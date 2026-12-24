@@ -25,10 +25,9 @@ import { ownerAsAvatarAgent } from "../ui-utils";
 import { AgentAvatar } from "./AgentAvatar";
 import { UnreadBadge } from "./UnreadBadge";
 
-const SIDEBAR_CHANNEL_SORT_STORAGE_KEY = "lantor.sidebarChannelSort";
 const CHANNEL_NAME_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
-type ChannelSortMode = "name" | "recent";
+export type ChannelSortMode = "name" | "recent";
 
 type SidebarProps = {
   data: Bootstrap;
@@ -36,6 +35,8 @@ type SidebarProps = {
   activityFeedUnreadCount: number;
   activeTopicsCount: number;
   githubUnreadCount: number;
+  channelSort: ChannelSortMode;
+  onChannelSortChange: (value: ChannelSortMode) => void;
   openSearch: () => void;
   openActivityFeed: () => void;
   openTopics: () => void;
@@ -55,10 +56,6 @@ type SidebarProps = {
   mobileHeaderSlot?: ReactNode;
 };
 
-function loadSidebarChannelSortMode(): ChannelSortMode {
-  return window.localStorage.getItem(SIDEBAR_CHANNEL_SORT_STORAGE_KEY) === "recent" ? "recent" : "name";
-}
-
 function timestampValue(value: string | null | undefined) {
   if (!value) return 0;
   const timestamp = new Date(value).getTime();
@@ -76,6 +73,8 @@ export function Sidebar({
   activityFeedUnreadCount,
   activeTopicsCount,
   githubUnreadCount,
+  channelSort,
+  onChannelSortChange,
   openSearch,
   openActivityFeed,
   openTopics,
@@ -95,16 +94,15 @@ export function Sidebar({
   mobileHeaderSlot,
 }: SidebarProps) {
   const [collapsedSections, setCollapsedSections] = useState({ channels: false, dms: false });
-  const [channelSortMode, setChannelSortMode] = useState<ChannelSortMode>(() => loadSidebarChannelSortMode());
   const [showMobileOwnerMenu, setShowMobileOwnerMenu] = useState(false);
   const dmListRef = useRef<HTMLElement | null>(null);
   const mobileOwnerMenuRef = useRef<HTMLDivElement | null>(null);
   const mobileOwnerTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const recentMessages = channelSortMode === "recent" ? data.messages : null;
-  const recentThreadActivities = channelSortMode === "recent" ? data.thread_activities : null;
+  const recentMessages = channelSort === "recent" ? data.messages : null;
+  const recentThreadActivities = channelSort === "recent" ? data.thread_activities : null;
   const normalChannels = useMemo(() => {
     const channels = data.channels.filter((item) => item.kind !== "dm");
-    if (channelSortMode !== "recent") {
+    if (channelSort !== "recent") {
       return channels.sort(compareChannelsByName);
     }
     const latestActivityByChannel = new Map<string, number>();
@@ -125,7 +123,7 @@ export function Sidebar({
       if (latestDelta !== 0) return latestDelta;
       return compareChannelsByName(left, right);
     });
-  }, [channelSortMode, data.channels, recentMessages, recentThreadActivities]);
+  }, [channelSort, data.channels, recentMessages, recentThreadActivities]);
   const dmChannels = data.channels.filter((item) => item.kind === "dm");
   const showDmConversations = mobileFocus === "dms" && window.matchMedia("(max-width: 760px)").matches;
   const dmRows = showDmConversations
@@ -146,10 +144,6 @@ export function Sidebar({
     if (dmChannel) selectChannel(dmChannel.id);
     else openDmWithAgent(agent);
   };
-  useEffect(() => {
-    window.localStorage.setItem(SIDEBAR_CHANNEL_SORT_STORAGE_KEY, channelSortMode);
-  }, [channelSortMode]);
-
   useEffect(() => {
     if (mobileFocus !== "dms") return;
     setCollapsedSections((current) => current.dms ? { ...current, dms: false } : current);
@@ -345,21 +339,21 @@ export function Sidebar({
               <div className="channel-sort-control" role="group" aria-label="Sort channels">
                 <button
                   type="button"
-                  className={channelSortMode === "name" ? "active" : ""}
+                  className={channelSort === "name" ? "active" : ""}
                   title="A–Z"
                   aria-label="A–Z"
-                  aria-pressed={channelSortMode === "name"}
-                  onClick={() => setChannelSortMode("name")}
+                  aria-pressed={channelSort === "name"}
+                  onClick={() => onChannelSortChange("name")}
                 >
                   <ArrowDownAZ size={15} />
                 </button>
                 <button
                   type="button"
-                  className={channelSortMode === "recent" ? "active" : ""}
+                  className={channelSort === "recent" ? "active" : ""}
                   title="Latest first"
                   aria-label="Latest first"
-                  aria-pressed={channelSortMode === "recent"}
-                  onClick={() => setChannelSortMode("recent")}
+                  aria-pressed={channelSort === "recent"}
+                  onClick={() => onChannelSortChange("recent")}
                 >
                   <Clock3 size={15} />
                 </button>

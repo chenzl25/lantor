@@ -86,6 +86,16 @@ pub(crate) struct OwnerProfile {
     pub(crate) description: String,
     /// Apps the agent Tools section always lists, connected or not.
     pub(crate) watched_apps: Vec<String>,
+    #[serde(flatten)]
+    pub(crate) ui_preferences: UiPreferences,
+}
+
+/// Display preferences the owner shares across devices. `None` means never
+/// chosen, so each device keeps its own until then.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct UiPreferences {
+    pub(crate) font_preset: Option<String>,
+    pub(crate) channel_sort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

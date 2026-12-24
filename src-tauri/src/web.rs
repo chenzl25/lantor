@@ -30,7 +30,10 @@ use uuid::Uuid;
 use crate::agent_workspace::{agent_workspace_list_in_pool, agent_workspace_read_file_in_pool};
 use crate::application::{
     agent_tools::{self, AgentToolsRequest, WatchedAppsRequest},
-    agents::{self as agent_commands, CreateAgentRequest, OwnerProfileRequest, UpdateAgentRequest},
+    agents::{
+        self as agent_commands, CreateAgentRequest, OwnerProfileRequest, UiPreferencesRequest,
+        UpdateAgentRequest,
+    },
     artifacts::{self as artifact_commands, ArtifactReadRequest},
     bootstrap::{
         self as bootstrap_command, BootstrapRequest as ApplicationBootstrapRequest,
@@ -417,6 +420,10 @@ fn api_router(state: Arc<WebState>) -> Router {
         )
         .route("/api/set_message_saved", post(api_set_message_saved))
         .route("/api/update_owner_profile", post(api_update_owner_profile))
+        .route(
+            "/api/update_ui_preferences",
+            post(api_update_ui_preferences),
+        )
         .route("/api/dismiss_inbox_items", post(api_dismiss_inbox_items))
         .route(
             "/api/mark_inbox_items_read",
@@ -1152,6 +1159,16 @@ async fn api_update_owner_profile(
     agent_commands::update_owner_profile(&state.pool, request)
         .await
         .map(|_| Json(json!({ "ok": true })))
+        .map_err(api_error)
+}
+
+async fn api_update_ui_preferences(
+    State(state): State<Arc<WebState>>,
+    Json(request): Json<UiPreferencesRequest>,
+) -> Result<impl IntoResponse, Response> {
+    agent_commands::update_ui_preferences(&state.pool, request)
+        .await
+        .map(Json)
         .map_err(api_error)
 }
 

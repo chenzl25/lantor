@@ -32,6 +32,9 @@ can dispatch agents on your Mac.
 Keep Lantor running and the Mac [awake](running.md#sleep) while you use it
 from the phone. After [updating Lantor](running.md#update), reload the page.
 
+The font and channel order you choose apply on every device. Theme and text
+size are set on each device.
+
 Tailscale Serve keeps the endpoint inside the tailnet; Lantor does not need to
 listen on the Mac's LAN or Tailscale IP. Use tailnet grants or ACLs when access
 should be narrower than the entire tailnet.

@@ -5,9 +5,10 @@ use uuid::Uuid;
 use crate::{
     agent_profile::{
         create_agent_in_pool, delete_agent_in_pool, update_agent_in_pool,
-        update_owner_profile_in_pool,
+        update_owner_profile_in_pool, update_ui_preferences_in_pool,
     },
     app::CommandResult,
+    models::UiPreferences,
 };
 
 #[derive(Debug, Deserialize)]
@@ -16,6 +17,13 @@ pub(crate) struct OwnerProfileRequest {
     pub(crate) display_name: String,
     pub(crate) avatar: String,
     pub(crate) description: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiPreferencesRequest {
+    pub(crate) font_preset: Option<String>,
+    pub(crate) channel_sort: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -68,6 +76,20 @@ pub(crate) async fn update_owner_profile(
         request.display_name,
         request.avatar,
         request.description,
+    )
+    .await
+}
+
+pub(crate) async fn update_ui_preferences(
+    pool: &SqlitePool,
+    request: UiPreferencesRequest,
+) -> CommandResult<UiPreferences> {
+    update_ui_preferences_in_pool(
+        pool,
+        UiPreferences {
+            font_preset: request.font_preset,
+            channel_sort: request.channel_sort,
+        },
     )
     .await
 }
