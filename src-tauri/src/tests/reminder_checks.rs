@@ -7,8 +7,10 @@ use super::{
     acquire_check_lease, release_check_lease, run_reminder_check, ReminderCheckJob,
     ReminderCheckOutcome,
 };
+use crate::agent_profile::delete_agent_in_pool;
 use crate::domain::reminders::{
-    cancel_reminder_in_pool, create_reminder_in_pool, process_due_reminders, ReminderLoopOptions,
+    cancel_reminder_in_pool, complete_reminder_in_pool, create_reminder_in_pool,
+    process_due_reminders, ReminderLoopOptions,
 };
 use crate::test_support::{drop_test_schema, insert_test_agent, insert_test_channel, test_pool};
 
@@ -118,6 +120,14 @@ async fn thread_messages(
             )
         })
         .collect())
+}
+
+async fn reminder_status(pool: &SqlitePool, reminder_id: Uuid) -> Result<String, String> {
+    sqlx::query_scalar("select status from reminders where id = $1")
+        .bind(reminder_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|err| err.to_string())
 }
 
 async fn loop_state(pool: &SqlitePool, reminder_id: Uuid) -> Result<(String, String, i64), String> {
@@ -400,6 +410,69 @@ async fn stopped_loop_never_delivers_output_from_a_running_check() {
         cancel_reminder_in_pool(&pool, reminder_id).await?;
         let outcome = running.await.map_err(|err| err.to_string())??;
         assert_eq!(outcome, ReminderCheckOutcome::Inactive);
+        assert!(thread_messages(&pool, &fixture).await?.is_empty());
+        Ok(())
+    }
+    .await;
+    drop_test_schema(pool, schema).await;
+    assert!(result.is_ok(), "{:?}", result.err());
+}
+
+#[tokio::test]
+async fn deleting_an_agent_cancels_only_its_active_reminders() {
+    let Some((pool, schema)) = test_pool().await else {
+        return;
+    };
+    let result: Result<(), String> = async {
+        let deleted = loop_fixture(&pool, "loop-deleted").await?;
+        let kept = loop_fixture(&pool, "loop-kept").await?;
+        let loop_id = create_loop(&pool, &deleted, "printf ''", "wake").await?;
+        let due_id = create_loop(&pool, &deleted, "printf ''", "wake").await?;
+        let done_id = create_loop(&pool, &deleted, "printf ''", "wake").await?;
+        let kept_id = create_loop(&pool, &kept, "printf ''", "wake").await?;
+        sqlx::query("update reminders set status = 'fired' where id = $1")
+            .bind(due_id)
+            .execute(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+        complete_reminder_in_pool(&pool, done_id).await?;
+
+        delete_agent_in_pool(&pool, deleted.agent_id).await?;
+
+        for reminder_id in [loop_id, due_id] {
+            assert_eq!(reminder_status(&pool, reminder_id).await?, "cancelled");
+        }
+        assert_eq!(reminder_status(&pool, done_id).await?, "done");
+        assert_eq!(reminder_status(&pool, kept_id).await?, "scheduled");
+        Ok(())
+    }
+    .await;
+    drop_test_schema(pool, schema).await;
+    assert!(result.is_ok(), "{:?}", result.err());
+}
+
+#[tokio::test]
+async fn loop_left_by_a_deleted_agent_is_cancelled_instead_of_failing() {
+    let Some((pool, schema)) = test_pool().await else {
+        return;
+    };
+    let result: Result<(), String> = async {
+        let fixture = loop_fixture(&pool, "loop-orphan").await?;
+        let reminder_id = create_loop(&pool, &fixture, "printf 'output\\n'", "post").await?;
+        // Older versions deleted the agent without touching its reminders.
+        sqlx::query("delete from agents where id = $1")
+            .bind(fixture.agent_id)
+            .execute(&pool)
+            .await
+            .map_err(|err| err.to_string())?;
+        let mut check_job = job(&fixture, reminder_id, "printf 'output\\n'", "post");
+        check_job.creator_agent_id = None;
+
+        let outcome = run_reminder_check(&pool, &check_job).await?;
+
+        assert_eq!(outcome, ReminderCheckOutcome::Inactive);
+        assert_eq!(reminder_status(&pool, reminder_id).await?, "cancelled");
+        assert_eq!(loop_state(&pool, reminder_id).await?.2, 0);
         assert!(thread_messages(&pool, &fixture).await?.is_empty());
         Ok(())
     }

@@ -8,6 +8,7 @@ use crate::{
     app::{to_string, CommandResult},
     attachments::remove_attachment_files,
     db::expand_home_path,
+    domain::reminders::cancel_agent_reminders,
     events::activity::record_agent_activity,
     models::{
         Agent, AgentCredits, AgentSubscriptionStatus, AgentSubscriptionWindow, OwnerProfile,
@@ -765,6 +766,8 @@ pub(crate) async fn delete_agent_in_pool(pool: &SqlitePool, agent_id: Uuid) -> C
     .fetch_all(&mut *tx)
     .await
     .map_err(to_string)?;
+    // Deleting the agent row clears `creator_agent_id`, so this comes first.
+    cancel_agent_reminders(&mut tx, agent_id).await?;
     let result = sqlx::query("delete from agents where id = $1")
         .bind(agent_id)
         .execute(&mut *tx)

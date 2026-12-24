@@ -113,7 +113,8 @@ JSON
 - Loops need an agent creator, a channel the agent belongs to, and a
   repeating recurrence. The owner sees them with their last check and next
   run in the agent's Reminders tab and can stop them there; agents stop them
-  with `reminder-cancel` (or the `reminder_cancel` control line).
+  with `reminder-cancel` (or the `reminder_cancel` control line). Deleting the
+  agent cancels its reminders and loops.
 
 Claude Code's own `/loop`, cron, and `ScheduleWakeup` are disabled in Lantor:
 a provider-side wakeup has no Lantor request, channel, or thread to answer.

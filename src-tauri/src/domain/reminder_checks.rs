@@ -17,6 +17,7 @@ use uuid::Uuid;
 use crate::agent_environment::apply_agent_environment_variables;
 use crate::agent_routing::ensure_agent_channel_member;
 use crate::app::{to_string, CommandResult};
+use crate::domain::reminders::cancel_reminder_in_pool;
 use crate::events::activity::record_agent_activity;
 use crate::message_store::insert_agent_message_with_options;
 use crate::runtime::process::{
@@ -186,11 +187,15 @@ pub(crate) async fn run_reminder_check(
     pool: &SqlitePool,
     job: &ReminderCheckJob,
 ) -> CommandResult<ReminderCheckOutcome> {
-    let result = match load_check_agent(pool, job.creator_agent_id).await? {
-        Some(agent) => run_check_command(job, &agent).await,
-        None => CommandResultKind::Failed("the loop's agent no longer exists".to_owned()),
+    let Some(agent) = load_check_agent(pool, job.creator_agent_id).await? else {
+        // Older versions left a deleted agent's loops scheduled. It can never
+        // run again, and the owner has no page left to stop it from.
+        if loop_is_active(pool, job.reminder_id).await? {
+            cancel_reminder_in_pool(pool, job.reminder_id).await?;
+        }
+        return Ok(ReminderCheckOutcome::Inactive);
     };
-    match result {
+    match run_check_command(job, &agent).await {
         CommandResultKind::Empty => {
             if !loop_is_active(pool, job.reminder_id).await? {
                 return Ok(ReminderCheckOutcome::Inactive);

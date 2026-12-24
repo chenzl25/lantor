@@ -5408,7 +5408,7 @@ function App() {
     const fallbackChannelId = data?.channels.find((item) => item.id !== agentDm?.id)?.id ?? null;
     setConfirmRequest({
       title: `Delete @${agent.handle}?`,
-      body: "This removes the agent profile, DM, runtime sessions, runs, and pending requests. Existing channel messages keep their sender name.",
+      body: "This removes the agent profile, DM, runtime sessions, runs, and pending requests, and cancels its reminders and loops. Existing channel messages keep their sender name.",
       confirmLabel: "Delete agent",
       onConfirm: async () => {
         await mutate("delete_agent", { agentId: agent.id });
