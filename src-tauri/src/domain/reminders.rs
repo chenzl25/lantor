@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde_json::json;
-use sqlx::{Executor, Row, Sqlite, SqlitePool};
+use sqlx::{Executor, Row, Sqlite, SqliteConnection, SqlitePool};
 use uuid::Uuid;
 
 use crate::agent_routing::ensure_agent_channel_member;
@@ -538,6 +538,32 @@ pub(crate) async fn cancel_reminder_in_pool(
     )
     .await?;
     transaction.commit().await.map_err(to_string)?;
+    Ok(())
+}
+
+/// Cancels an agent's active reminders and loops as part of deleting it. The
+/// owner manages them from the agent's page, so afterwards nobody could.
+pub(crate) async fn cancel_agent_reminders(
+    connection: &mut SqliteConnection,
+    agent_id: Uuid,
+) -> CommandResult<()> {
+    let reminder_ids: Vec<Uuid> = sqlx::query_scalar(
+        r#"
+        update reminders
+        set status = 'cancelled',
+            completed_at = strftime('%Y-%m-%dT%H:%M:%f+00:00','now'),
+            updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00','now')
+        where creator_agent_id = $1 and status in ('scheduled', 'fired')
+        returning id
+        "#,
+    )
+    .bind(agent_id)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(to_string)?;
+    for reminder_id in reminder_ids {
+        insert_reminder_event(&mut *connection, reminder_id, "cancelled", "agent deleted").await?;
+    }
     Ok(())
 }
 
