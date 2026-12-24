@@ -9,7 +9,10 @@ use crate::{
     attachments::remove_attachment_files,
     db::expand_home_path,
     events::activity::record_agent_activity,
-    models::{Agent, AgentCredits, AgentSubscriptionStatus, AgentSubscriptionWindow, OwnerProfile},
+    models::{
+        Agent, AgentCredits, AgentSubscriptionStatus, AgentSubscriptionWindow, OwnerProfile,
+        UiPreferences,
+    },
     prompts::ensure_agent_workspace,
     runtime::warm::request_restart_in_tx,
 };
@@ -20,6 +23,7 @@ const DEFAULT_OWNER_DESCRIPTION: &str = "local owner";
 const DEFAULT_WATCHED_APPS: [&str; 3] = ["Notion", "Slack", "Gmail"];
 const MAX_WATCHED_APPS: usize = 30;
 const MAX_WATCHED_APP_NAME_CHARS: usize = 60;
+const MAX_UI_PREFERENCE_CHARS: usize = 40;
 pub(crate) const MIN_CONTEXT_LIMIT_TOKENS: i64 = 20_000;
 
 fn normalize_context_limit_tokens(value: Option<i64>) -> CommandResult<i64> {
@@ -89,6 +93,58 @@ pub(crate) async fn update_watched_apps_in_pool(
     .await?;
     transaction.commit().await.map_err(to_string)?;
     Ok(apps)
+}
+
+/// Checks only the shape: the frontend owns the list of choices and ignores
+/// one it does not know.
+fn validate_ui_preference(value: Option<&str>) -> CommandResult<()> {
+    let valid = value.is_none_or(|value| {
+        (1..=MAX_UI_PREFERENCE_CHARS).contains(&value.len())
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    });
+    valid
+        .then_some(())
+        .ok_or_else(|| "display preference is not a valid name".to_owned())
+}
+
+/// Saves the preferences that are set, keeps the others, and returns all of them.
+pub(crate) async fn update_ui_preferences_in_pool(
+    pool: &SqlitePool,
+    changes: UiPreferences,
+) -> CommandResult<UiPreferences> {
+    validate_ui_preference(changes.font_preset.as_deref())?;
+    validate_ui_preference(changes.channel_sort.as_deref())?;
+    let mut transaction = pool.begin().await.map_err(to_string)?;
+    let row = sqlx::query(
+        r#"
+        insert into owner_profile (id, font_preset, channel_sort, updated_at)
+        values (1, $1, $2, strftime('%Y-%m-%dT%H:%M:%f+00:00','now'))
+        on conflict (id) do update set
+            font_preset = coalesce(excluded.font_preset, owner_profile.font_preset),
+            channel_sort = coalesce(excluded.channel_sort, owner_profile.channel_sort),
+            updated_at = excluded.updated_at
+        returning font_preset, channel_sort
+        "#,
+    )
+    .bind(changes.font_preset)
+    .bind(changes.channel_sort)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(to_string)?;
+    enqueue_ui_event_in_tx(
+        &mut transaction,
+        &UiEvent::Refresh {
+            reason: "owner_profile_updated",
+        },
+    )
+    .await?;
+    transaction.commit().await.map_err(to_string)?;
+    Ok(UiPreferences {
+        font_preset: row.get("font_preset"),
+        channel_sort: row.get("channel_sort"),
+    })
 }
 
 pub(crate) async fn update_owner_profile_in_pool(
@@ -733,7 +789,7 @@ pub(crate) async fn delete_agent_in_pool(pool: &SqlitePool, agent_id: Uuid) -> C
 pub(crate) async fn load_owner_profile(pool: &SqlitePool) -> CommandResult<OwnerProfile> {
     let row = sqlx::query(
         r#"
-        select display_name, avatar, description, watched_apps
+        select display_name, avatar, description, watched_apps, font_preset, channel_sort
         from owner_profile
         where id = 1
         "#,
@@ -749,12 +805,17 @@ pub(crate) async fn load_owner_profile(pool: &SqlitePool) -> CommandResult<Owner
             description: row.get("description"),
             watched_apps: serde_json::from_str(row.get::<&str, _>("watched_apps"))
                 .unwrap_or_else(|_| default_watched_apps()),
+            ui_preferences: UiPreferences {
+                font_preset: row.get("font_preset"),
+                channel_sort: row.get("channel_sort"),
+            },
         })
         .unwrap_or_else(|| OwnerProfile {
             display_name: DEFAULT_OWNER_DISPLAY_NAME.to_owned(),
             avatar: DEFAULT_OWNER_AVATAR.to_owned(),
             description: DEFAULT_OWNER_DESCRIPTION.to_owned(),
             watched_apps: default_watched_apps(),
+            ui_preferences: UiPreferences::default(),
         }))
 }
 
@@ -926,8 +987,9 @@ async fn load_agents_with_details(
 #[cfg(test)]
 mod tests {
     use super::{
-        delete_agent_in_pool, normalize_antigravity_model_and_effort, normalize_execution_mode,
-        normalize_reasoning_effort, split_antigravity_legacy_model, update_agent_in_pool,
+        delete_agent_in_pool, load_owner_profile, normalize_antigravity_model_and_effort,
+        normalize_execution_mode, normalize_reasoning_effort, split_antigravity_legacy_model,
+        update_agent_in_pool, update_ui_preferences_in_pool, UiPreferences,
     };
     use crate::attachments::write_attachment_file;
     use crate::db::{db_connect_with_url, migrate};
@@ -1090,6 +1152,59 @@ mod tests {
         .fetch_one(pool)
         .await
         .map_err(|err| err.to_string())
+    }
+
+    #[tokio::test]
+    async fn ui_preferences_survive_an_upgrade_and_change_one_at_a_time() {
+        use crate::test_support::{drop_test_schema, test_pool};
+        let (pool, path) = test_pool().await.unwrap();
+        for column in ["font_preset", "channel_sort"] {
+            sqlx::query(&format!("alter table owner_profile drop column {column}"))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        migrate(&pool).await.unwrap();
+        let preferences = |font: Option<&str>, sort: Option<&str>| UiPreferences {
+            font_preset: font.map(str::to_owned),
+            channel_sort: sort.map(str::to_owned),
+        };
+        assert_eq!(
+            load_owner_profile(&pool).await.unwrap().ui_preferences,
+            preferences(None, None),
+            "an upgrade chooses nothing for the owner"
+        );
+
+        update_ui_preferences_in_pool(&pool, preferences(Some("allo"), None))
+            .await
+            .unwrap();
+        let saved = update_ui_preferences_in_pool(&pool, preferences(None, Some("recent")))
+            .await
+            .unwrap();
+        assert_eq!(saved, preferences(Some("allo"), Some("recent")));
+
+        for invalid in ["", "Allo", "a b", "<b>", &"x".repeat(41)] {
+            assert!(
+                update_ui_preferences_in_pool(&pool, preferences(Some(invalid), Some("name")))
+                    .await
+                    .is_err(),
+                "{invalid:?} is rejected"
+            );
+        }
+        let profile = load_owner_profile(&pool).await.unwrap();
+        assert_eq!(profile.ui_preferences, saved);
+        let served = serde_json::to_value(&profile).unwrap();
+        assert_eq!(served["font_preset"], "allo");
+        assert_eq!(served["channel_sort"], "recent");
+
+        let refreshes: i64 = sqlx::query_scalar(
+            "select count(*) from ui_events where event_json like '%owner_profile_updated%'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(refreshes, 2, "each saved change reaches the other devices");
+        drop_test_schema(pool, path).await;
     }
 
     #[tokio::test]

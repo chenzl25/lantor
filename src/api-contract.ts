@@ -402,6 +402,10 @@ export type ApiContract = {
     };
     result: MutationResult;
   };
+  update_ui_preferences: {
+    args: { fontPreset?: string; channelSort?: string };
+    result: { font_preset: string | null; channel_sort: string | null };
+  };
   dismiss_inbox_items: {
     args: { items: InboxItemTimestamp[] };
     result: MutationResult;
@@ -557,6 +561,7 @@ const API_COMMAND_NAMES = {
   set_channel_agent_membership: true,
   set_message_saved: true,
   update_owner_profile: true,
+  update_ui_preferences: true,
   dismiss_inbox_items: true,
   mark_inbox_items_read: true,
   mark_all_inbox_read: true,

@@ -16,6 +16,7 @@
     "test:cli-updates": "node tests/cli-updates.e2e.mjs",
     "test:subscription-usage": "node tests/subscription-usage.e2e.mjs",
     "test:agent-context": "node tests/agent-context.e2e.mjs",
+    "test:synced-preferences": "node tests/synced-preferences.e2e.mjs",
     "test:reply-progress-menu": "node tests/reply-progress-menu.e2e.mjs",
     "test:activity": "node tests/activity-feed.e2e.mjs",
     "test:topics": "node tests/topics.e2e.mjs",

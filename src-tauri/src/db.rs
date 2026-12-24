@@ -1209,6 +1209,9 @@ pub(crate) async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         r#"text not null default '["Notion","Slack","Gmail"]'"#,
     )
     .await?;
+    for column in ["font_preset", "channel_sort"] {
+        ensure_text_column(pool, "owner_profile", column, "text").await?;
+    }
     for column in [
         "started_at",
         "build_modified_at",

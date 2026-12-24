@@ -43,6 +43,15 @@ Theme and UI preferences must share one configuration model across web and deskt
 
 Do not add a desktop-only or web-only preference path for theme, density, display mode, or message rendering behavior. If a platform needs a native bridge or persistence adapter, keep it behind the same setting key and the same UI state shape so the rendered result cannot drift by shell.
 
+### Where a preference is stored
+
+Decide by what the preference describes:
+
+- **The owner's taste or habits** (font, channel order) is shared by every device. It is stored in `owner_profile` (`font_preset`, `channel_sort`) through `update_ui_preferences`, and the frontend reads it with `useSyncedPreference`. `localStorage` only caches it, so a start does not flash the default. The column stays null until the owner first changes the preference, and each device keeps its earlier choice until then.
+- **The screen or its surroundings** (theme, text size, touchscreen layout, panel widths) stays in that device's `localStorage`.
+
+When unsure, keep it on the device. A preference that should have been shared costs one extra setup per device; one that should not have been cannot suit two screens at once.
+
 ## Follow-Up Gates
 
 Before the raw-color migration is considered complete:

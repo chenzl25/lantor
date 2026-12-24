@@ -101,6 +101,7 @@ import { PinpointContext, type PinpointContextSnapshot } from "./pinpoint";
 import { FleetIsland, type FleetPlacement } from "./components/FleetIsland";
 import { deriveFleetSnapshot, type FleetEntry } from "./fleet-status";
 import { useMobileViewport } from "./hooks/useMobileViewport";
+import { useSyncedPreference } from "./hooks/useSyncedPreference";
 
 const AgentDetailDrawer = lazy(() =>
   import("./components/AgentDetailDrawer").then((module) => ({ default: module.AgentDetailDrawer })),
@@ -131,7 +132,7 @@ import {
 } from "./agent-context";
 import { disablePush, isPushTarget, OPEN_TARGET_MESSAGE, parseOpenTargetHash, setAppBadge, syncPushSubscription, type PushTarget } from "./web-push";
 import { SettingsModal, type ChatTextSize, type FontPreset, type ThemePreference } from "./components/SettingsModal";
-import { Sidebar } from "./components/Sidebar";
+import { Sidebar, type ChannelSortMode } from "./components/Sidebar";
 import { ThreadPanel } from "./components/ThreadPanel";
 import { WebAppStatus } from "./components/WebAppStatus";
 import { clearWebSignInMarker, isWebSessionExpired, isWebSigningOut, signOutWebAccess, subscribeWebSession } from "./web-session";
@@ -362,6 +363,7 @@ const SIDEBAR_WIDTH_STORAGE_KEY = "lantor.sidebarWidth";
 const THEME_PREFERENCE_STORAGE_KEY = "lantor.themePreference";
 const CHAT_TEXT_SIZE_STORAGE_KEY = "lantor.chatTextSize";
 const FONT_PRESET_STORAGE_KEY = "lantor.fontPreset";
+const CHANNEL_SORT_STORAGE_KEY = "lantor.sidebarChannelSort";
 const SHOW_IMAGE_THUMBNAILS_STORAGE_KEY = "lantor.showImageThumbnails";
 const CHAT_TEXT_SIZE_OPTIONS: ChatTextSize[] = ["compact", "default", "large", "xlarge"];
 const UI_TYPE_SCALE: Record<ChatTextSize, Record<string, string>> = {
@@ -728,9 +730,12 @@ function getStoredChatTextSize(): ChatTextSize {
   return CHAT_TEXT_SIZE_OPTIONS.includes(stored as ChatTextSize) ? stored as ChatTextSize : "default";
 }
 
-function getStoredFontPreset(): FontPreset {
-  const stored = window.localStorage.getItem(FONT_PRESET_STORAGE_KEY);
-  return stored === "space-grotesk" || stored === "allo" ? stored : "system";
+function parseFontPreset(value: string | null | undefined): FontPreset | null {
+  return value === "space-grotesk" || value === "allo" || value === "system" ? value : null;
+}
+
+function parseChannelSort(value: string | null | undefined): ChannelSortMode | null {
+  return value === "name" || value === "recent" ? value : null;
 }
 
 function getStoredShowImageThumbnails() {
@@ -979,7 +984,6 @@ function App() {
   }), []);
   const [themePreference, setThemePreference] = useState<ThemePreference>(() => getStoredThemePreference());
   const [chatTextSize, setChatTextSize] = useState<ChatTextSize>(() => getStoredChatTextSize());
-  const [fontPreset, setFontPreset] = useState<FontPreset>(() => getStoredFontPreset());
   const [showImageThumbnails, setShowImageThumbnails] = useState(() => getStoredShowImageThumbnails());
   const [mobileSidebarFocus, setMobileSidebarFocus] = useState<"home" | "dms">("home");
   const appRef = useRef<HTMLElement | null>(null);
@@ -1126,6 +1130,22 @@ function App() {
   // The workspace on screen came from the phone's resume copy, and no
   // bootstrap has replaced it yet (src/resume-cache.ts).
   const [showingResumeCopy, setShowingResumeCopy] = useState(false);
+  // The resume copy may be older than the values this device cached.
+  const sharedPreferences = showingResumeCopy ? undefined : data?.owner_profile;
+  const [fontPreset, setFontPreset] = useSyncedPreference<FontPreset>({
+    storageKey: FONT_PRESET_STORAGE_KEY,
+    serverValue: sharedPreferences?.font_preset,
+    fallback: "system",
+    parse: parseFontPreset,
+    save: (value) => saveUiPreferences({ fontPreset: value }),
+  });
+  const [channelSort, setChannelSort] = useSyncedPreference<ChannelSortMode>({
+    storageKey: CHANNEL_SORT_STORAGE_KEY,
+    serverValue: sharedPreferences?.channel_sort,
+    fallback: "name",
+    parse: parseChannelSort,
+    save: (value) => saveUiPreferences({ channelSort: value }),
+  });
   const bootstrappedRef = useRef(false);
   const resumeRecentRef = useRef<ResumeRecent>({ channelIds: [], threadIds: [] });
   // Messages drawn from the copy that no page has loaded again since. The event
@@ -2492,6 +2512,14 @@ function App() {
     }
   }
 
+  async function saveUiPreferences(preferences: { fontPreset?: FontPreset; channelSort?: ChannelSortMode }) {
+    const saved = await mutate("update_ui_preferences", preferences);
+    setData((current) => current && {
+      ...current,
+      owner_profile: { ...current.owner_profile, ...saved },
+    });
+  }
+
   // On a phone, draw the workspace it showed last while the bootstrap is on its
   // way, and if that was moments ago, reopen the same channel, thread and place.
   useEffect(() => {
@@ -3000,7 +3028,6 @@ function App() {
   }, [chatTextSize]);
 
   useEffect(() => {
-    window.localStorage.setItem(FONT_PRESET_STORAGE_KEY, fontPreset);
     document.documentElement.dataset.fontPreset = fontPreset;
   }, [fontPreset]);
 
@@ -6356,6 +6383,8 @@ function App() {
         activeTopicsCount={activeTopicsCount}
         githubUnreadCount={githubInboxUnread}
         needsYouCount={needsYou.count}
+        channelSort={channelSort}
+        onChannelSortChange={setChannelSort}
         openSearch={openSearchModal}
         openActivityFeed={openActivityFeedModal}
         openTopics={openTopicsModal}

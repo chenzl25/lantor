@@ -144,6 +144,9 @@ export type OwnerProfile = {
   description: string;
   /** Apps the agent Tools section always lists; missing from older payloads. */
   watched_apps?: string[];
+  /** Display preferences shared by every device; null until first chosen. */
+  font_preset?: string | null;
+  channel_sort?: string | null;
 };
 
 export type Channel = {

@@ -67,6 +67,10 @@ const api = createServer(async (req, res) => {
     case "/api/open_dm_with_agent": result = dmId; break;
     case "/api/update_task_status": state.tasks = state.tasks.map(t => t.id === args.taskId ? { ...t, status: args.status } : t); publish({ type: "refresh", reason: "task_status_updated" }); break;
     case "/api/update_task_title": state.tasks = state.tasks.map(t => t.id === args.taskId ? { ...t, title: args.title } : t); publish({ type: "refresh", reason: "task_title_updated" }); break;
+    case "/api/update_ui_preferences":
+      result = { font_preset: args.fontPreset ?? null, channel_sort: args.channelSort ?? null };
+      state.owner_profile = { ...state.owner_profile, ...result };
+      break;
     case "/api/claim_task": state.tasks = state.tasks.map(t => t.id === args.taskId ? { ...t, assignee_id: args.agentId } : t); publish({ type: "refresh", reason: "task_claimed" }); break;
   }
   res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result));
