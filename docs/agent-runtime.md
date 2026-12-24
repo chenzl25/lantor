@@ -9,14 +9,11 @@ logs, event ingestion, work-item scheduling, and background reminder/loop
 execution (so reminders and loops keep running even when the desktop app is
 closed).
 
-Codex model presets cover GPT-6 and newer: GPT-6 Astra, GPT-6.1 Sol,
-GPT-6.1 Terra, GPT-6 Sol and GPT-6 Luna. The default is GPT-6 Sol. The Codex
-app-server catalog exposes reasoning efforts through `ultra` for Astra, Sol
-and Terra, and through `max` for Luna. These are the CLI's ranges, which can
-differ from the direct API's. GPT models older than GPT-6 cannot be saved in
-a Codex profile. An existing older model remains visible as a disabled,
-retired option until the owner selects a replacement; changing the presets
-does not rewrite existing profiles or run history.
+The [Codex presets](../src/types.ts) cover GPT-6 and newer, with GPT-6 Sol
+as the default. Lantor offers reasoning efforts up to `ultra` for Astra, Sol
+and Terra, and up to `max` for Luna. Existing profiles with older models
+show a disabled, retired option until the owner chooses a replacement.
+Changing presets leaves existing profiles and run history intact.
 
 ## Dispatch
 
@@ -112,13 +109,13 @@ keyring credentials.
   Antigravity dispatch via `provider_auth` and raise a login card; transient
   connection drops requeue with backoff via `network_retry`.
 
-Restart in the agent panel asks for a fresh process. The request is stored on
-the agent (`runtime_restart_requested_at`), so it survives the order in which
-the supervisor picks up queued starts. The next start retires the agent's idle
-process and spawns a new one, which resumes the same Claude session or Codex
-thread. A process that is in a turn is replaced at the first start after that
-turn. Use it when something the provider reads only at startup has changed,
-such as an MCP login.
+## Sessions and context
+
+**Restart** in the agent panel requests a new process for the same provider
+session. Lantor stores the request on the agent (`runtime_restart_requested_at`).
+The supervisor replaces the idle process on the next start, allowing any
+current turn to finish. Use this when something the provider reads only
+at startup has changed, such as an MCP login.
 
 **New session** in the agent's Profile Context card (`reset_agent_session`)
 clears the agent's saved provider session (`runtime_sessions`) and surface
@@ -133,19 +130,22 @@ summarizes the current warm session footprint since `session_reset_at` (context
 fill progress against the configured cap or default warning threshold, turn
 count, cumulative command/file-edit counts, touched channels, and workspace
 `MEMORY.md` occupancy against the 8,000-character snapshot limit). Owners can
-inspect `MEMORY.md` inline (`agent_workspace_read_file`) and run a two-step
-**Distill & Reset** flow: first send a structured distillation prompt to the
-agent's DM so it updates `MEMORY.md` (and optionally a channel wiki via
-`wiki-read` / `wiki-write`), then explicitly click **Reset session now** once
-saved so no context is lost before the session is wiped.
+inspect `MEMORY.md` inline (`agent_workspace_read_file`). **Distill & Reset**
+first sends the agent a DM asking it to save important context in
+`MEMORY.md` or a channel wiki. Check what the agent saved before choosing
+**Reset session now**.
 
-Lantor does not limit how large a session grows. Claude Code and Codex compact
-a session themselves when it nears the model's context window, keeping a
-summary of earlier turns, and each compaction shows as a "Compacting context"
-activity. To compact earlier, use the provider's own setting: for Claude,
-`autoCompactWindow` in Claude Code's settings or
-`CLAUDE_CODE_AUTO_COMPACT_WINDOW` in an agent's environment variables; for
-Codex, `model_auto_compact_token_limit` in `~/.codex/config.toml`.
+**Context limit (tokens)** is optional. If a completed turn reports a
+context size at or above the configured limit, Lantor clears the saved
+session once the agent is idle. The next turn starts fresh. This check
+runs between turns and does not interrupt a running command. Leave the
+field blank to disable automatic resets.
+
+Claude Code and Codex can also compact a session by summarizing earlier
+turns. Lantor shows this as a "Compacting context" activity. For Claude,
+Lantor sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW` from the context limit unless
+the agent's environment already specifies it. For Codex, use
+`model_auto_compact_token_limit` in `~/.codex/config.toml` to tune compaction.
 
 A work item's prompt carries the recent messages of its channel or thread,
 read when the turn starts (`runtime/surface.rs`) for every runtime. Queued

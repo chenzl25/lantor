@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Lantor screenshot frames</title>
+<style>
+  body {
+    margin: 0;
+    width: max-content;
+    padding: 42px 52px 66px;
+    display: flex;
+    gap: 48px;
+    font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    color: #121318;
+  }
+  article {
+    overflow: hidden;
+    box-shadow: 0 18px 38px -8px #11182745, 0 4px 12px -2px #11182720;
+  }
+  img { display: block; }
+  .mac {
+    border-radius: 19px;
+    outline: 1px solid #1c283633;
+    background: #f3f5f8;
+  }
+  .mac header {
+    position: relative;
+    font-size: 13px;
+    font-weight: 600;
+    text-align: center;
+    line-height: 33px;
+    color: #44474b;
+    background: linear-gradient(#fff, #f4f4f6);
+    border-bottom: 1px solid #dadbdd;
+  }
+  .mac header::before {
+    content: "";
+    position: absolute;
+    top: 10px;
+    left: 15px;
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: #ff5f57;
+    box-shadow: 20px 0 #ffbd2e, 40px 0 #28c840, inset 0 0 0 1px #b4000020;
+  }
+  .phone {
+    border: 9px solid #0b0b0c;
+    outline: 2px solid #58595b;
+    border-radius: 62px;
+    background: #f7f8fa;
+    color: #0d0e10;
+  }
+  .phone.dark { color: white; background: #2e3742; }
+  .phone header {
+    display: flex;
+    position: relative;
+    height: 51px;
+    padding: 0 39px 0 53px;
+    align-items: center;
+    justify-content: space-between;
+    font-weight: 600;
+    font-size: 17px;
+    letter-spacing: -.3px;
+  }
+  .phone header::after {
+    content: "";
+    position: absolute;
+    width: 123px;
+    height: 35px;
+    top: 10px;
+    left: calc(50% - 61.5px);
+    background: black;
+    border-radius: 22px;
+  }
+  .phone::after {
+    content: "";
+    display: block;
+    width: 141px;
+    height: 5px;
+    margin: 5px auto 9px;
+    background: currentColor;
+    border-radius: 5px;
+  }
+</style>
+<template id="mac">
+  <article class="mac">
+    <header>Lantor</header>
+    <img alt="">
+  </article>
+</template>
+<template id="phone">
+  <article class="phone">
+    <header>
+      10:36
+      <svg width="77" height="15" viewBox="0 0 77 15" fill="currentColor">
+        <rect x="0" y="9" width="3.5" height="5" rx="1"/>
+        <rect x="5" y="6.5" width="3.5" height="7.5" rx="1"/>
+        <rect x="10" y="4" width="3.5" height="10" rx="1"/>
+        <rect x="15" y="1" width="3.5" height="13" rx="1"/>
+        <path d="M25 4.5q8.5-7.6 17 0l-2 2q-6.5-5.8-13 0zm3 3q5.5-5 11 0l-2 2q-3.5-3-7 0zm3 3q2.5-2 5 0l-2.5 3z"/>
+        <rect x="48" y="1.5" width="25" height="12" rx="3.5" fill="none" stroke="currentColor" opacity=".48"/>
+        <rect x="50" y="3.5" width="20.5" height="8" rx="1.8"/>
+        <path d="M75 5q3 2.5 0 5z" opacity=".55"/>
+      </svg>
+    </header>
+    <img alt="">
+  </article>
+</template>
+</html>

@@ -90,11 +90,23 @@ the `Lantor` column never triggers the row's external GitHub navigation. Unread
 rows are brighter, with a blue dot and a bold title; read merged/closed rows are
 visually quieter.
 
+## Find a pull request or issue
+
+Paste a GitHub pull request or issue URL or an `owner/repo#123` reference
+into the inbox search field. In a channel's GitHub tab you can also enter
+just the number. If the item is missing from the local list, Lantor can
+fetch it directly from GitHub. The lookup card points to the connected
+channel or tells you when no channel is connected.
+
+For a connected repository, use **Review with agent** on an open PR or
+**Inspect issue** on an open issue. In the issue details, choose an agent
+and select **Ask agent**. If the resource already has a linked conversation,
+**Open thread** takes you back to it.
+
 ## Read and done
 
-Opening a thread opens its GitHub page, at its latest comment when GitHub names
-one, and marks it read. **Done**, the row's only button, marks it done; with a
-mouse it takes the time's place on the row under the pointer, as on GitHub.
+Opening a notification opens its GitHub page at the latest comment when
+available and marks it read. **Done** marks the notification done.
 Both write to GitHub first (`PATCH` / `DELETE notifications/threads/{id}`) and
 change nothing locally when that fails. GitHub has no API to mark a thread
 unread.

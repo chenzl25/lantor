@@ -111,6 +111,28 @@ search, reference chips) show the Markdown as plain text.
 The GitHub panel in the sidebar lists the owner's GitHub notifications from
 every repository; see [GitHub inbox](github-inbox.md).
 
+## README screenshots
+
+The [capture script](../scripts/readme-screenshots.mjs) opens the built UI
+in Playwright Chromium and iPhone WebKit. It uses English sample messages,
+a simulated GitHub queue, and a fixed clock. A separate [HTML template](../scripts/readme-frames.html)
+adds window and phone frames. No Lantor backend or GitHub account is needed.
+
+```bash
+npx playwright install chromium webkit
+npm run build
+node scripts/readme-screenshots.mjs
+```
+
+This writes the workspace, GitHub, and mobile images to `docs/assets/`.
+To preview them elsewhere, run `node scripts/readme-screenshots.mjs /tmp/lantor-preview`.
+
+The default avatars come from DiceBear. To reproduce the custom avatars in
+the README, pass `--avatars-stdin` before the optional output directory and
+pipe in a JSON object keyed by the owner's display name and each agent's
+handle. Values are PNG data URLs or DiceBear specifications. The script
+keeps the source images in memory. Only the rendered screenshots are saved.
+
 ## Browser tests
 
 The `tests/*.e2e.mjs` suites run the built app from `dist/` in Playwright

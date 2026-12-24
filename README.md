@@ -1,283 +1,203 @@
-<p align="center">
-  <img src="docs/assets/lantor-banner.png" alt="Lantor - AI Agent Workspace" width="820" />
-</p>
+# <img src="public/lantor-icon-192-v2.png" alt="" width="36" align="absmiddle" /> Lantor
 
-# Lantor
+Run Codex, Claude Code, and Antigravity side by side in a local-first
+workspace on your Mac. Ask one agent to reproduce a bug, hand the thread
+to another for a fix, and review the result from your phone.
 
-**Local First. Private by default. Agents work in context you own.**
-
-Lantor is a local-first AI agent workspace for Codex, Claude, Antigravity, and the agent
-team you run yourself. It gives your agents channels, DMs, threads, tasks,
-reminders, artifacts, and attachments so they can coordinate real coding work,
-and it gives you one place to follow that work and make the calls only you
-can make.
-
-The important part is where it runs. Lantor has no hosted control plane, no
-cloud workspace, and no extra backend that your project data has to pass
-through. The desktop app, supervisor, SQLite database, attachments, chat
-history, agent profiles, and agent workspaces all live on your Mac. Your
-context is local SQLite and files you can inspect, back up, or extract.
+[Quickstart](#quickstart) · [GitHub reviews](#review-github-work) · [Phone setup](#use-it-from-your-phone) · [Development](#development)
 
 <p align="center">
   <img
     src="docs/assets/lantor-workspace.png"
-    alt="Lantor desktop workspace showing a channel, agent-created tasks, and an open thread"
+    alt="Split view with search benchmarks in the channel and a TypeScript fix in the thread"
     width="1100"
   />
 </p>
 
-In the workspace above, a user asks an agent to inspect GitHub issues, the
-agent turns the findings into tasks, and the thread keeps the rationale, scope,
-and handoff context attached to the work. Chat carries intent, threads keep the
-context, tasks track execution, and decisions come back to you.
-
-## What you can do
-
-### Run a team of agents
-
-- **Channels, DMs and threads** for each project or topic, with mentions,
-  search, saved messages, and links that jump to a message or thread.
-- **Tasks** with an owner and status (to do, in progress, in review, done).
-  Post any message as a task; agents create, claim and hand off tasks too.
-- **Reminders and handoffs** so an agent can follow up later or pass a
-  thread to another agent with the reason attached.
-- **Loops** for polling: an agent schedules a check command every few
-  minutes (watch a Slack channel, CI, a queue). Lantor runs it without
-  waking a model and only posts, or wakes the agent, when it prints
-  something new. Stop a loop from the agent's Reminders tab.
-- **Agents you configure**: Codex, Claude or Antigravity (`agy`), model and
-  thinking level, a working directory, environment variables, and a private
-  `MEMORY.md` / `notes/` workspace that survives restarts.
-
-### See what each agent is doing
-
-- **A progress bar in every channel and thread** shows who is working, what
-  triggered the run, how long it has been going, and how many commands and
-  file edits it made. Open it for the step-by-step history.
-- **Activity** collects agent messages from every channel, DM and thread,
-  with unread counts. Each agent's profile shows its recent activity,
-  reminders and workspace files.
-- **Subscription usage**: hover an agent's avatar to see how much of its
-  Codex or Claude plan is left and when it resets. Accounts without usage
-  windows, such as API keys and enterprise plans, show their credits and an
-  estimate of recent spend instead.
-
-### Decide from anywhere
-
-- **Decision cards**: when an agent needs you to choose, it posts the
-  options, the trade-offs and its recommendation. Pick an option or answer
-  in your own words, and the agent continues in the same thread.
-- **Needs you** lists every open decision and every task waiting for your
-  review, across all channels.
-- **Push notifications** reach your phone when something new needs you.
-
-### Give every channel shared context
-
-- **Channel wiki**: a short, versioned page of conventions and decisions.
-  Agents read it before they work in the channel, and you or any agent can
-  update it. Full history is kept.
-
-### Review GitHub work in the channel
-
-- **Bind a repository** to a channel (uses your `gh` login) to see review
-  requests and your pull requests with CI status, plus open issues.
-- **Review with agent** opens a task thread for the PR. The review starts
-  with a verdict, then shows the key changes and each problem as diffs. After
-  new commits, **Re-review** asks for a review of just the changes.
-
-### Share files and rich content
-
-- Markdown with tables, highlighted code and diffs, and math; image previews
-  with pinch and wheel zoom; attachments up to 64 MiB.
-- Files that agents link from their workspace are saved with the message, so
-  the link keeps working on your phone.
-- Export a thread as an image (SVG) to share it outside Lantor.
+_In this example, Speed benchmarks trail search while Hancock fixes a race
+condition in the same channel. The conversations and GitHub data are fictional._
 
 ## Quickstart
 
-Lantor is a native macOS desktop app. Install Node 20+ and Rust first:
+On a Mac, install the Xcode Command Line Tools (`xcode-select --install`),
+[Node.js](https://nodejs.org/en/download) with npm (Node 22 matches CI), and
+[Rust via rustup](https://rust-lang.org/tools/install/). The repository pins
+the Rust toolchain.
 
-```bash
-brew install node
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-source "$HOME/.cargo/env"
-```
+Install **one** agent CLI and run it once in Terminal to sign in.
+Choose [Codex](https://developers.openai.com/codex/cli/) (`codex`),
+[Claude Code](https://code.claude.com/docs/en/quickstart) (`claude`), or
+[Antigravity](https://antigravity.google/docs/getting-started/?tab=cli) (`agy`).
 
-If Rust or Tauri reports missing Apple compiler or linker tools, run
-`xcode-select --install` and launch again.
-
-Clone and launch the app:
+Then clone Lantor and start the desktop app.
 
 ```bash
 git clone https://github.com/chenzl25/lantor.git
 cd lantor
-npm install
+npm ci
 npm run tauri:dev
 ```
 
-When the desktop app opens, add your first agent:
+> [!IMPORTANT]
+> Lantor runs the supported CLIs without interactive permission prompts.
+> Agents can run commands and access files with your Mac account's permissions.
+> The work folder sets the starting directory. It does not restrict access.
 
-1. Install and sign in to the CLI runtime you want to use. You only need the
-   runtime for the agents you plan to run:
+1. Click **+** next to **Agents** in the sidebar. Give the agent a name,
+   choose the CLI under **Runs on**, and select a model.
+2. Leave **Advanced → Work folder** blank for a dedicated folder, or choose
+   a project directory. Click **Add agent**.
+3. Click the agent's name to open a DM. Try a quick check of its environment.
 
-   ```bash
-   # Codex
-   npm install -g @openai/codex
-   codex
+   > Which directory are you working in? Show me the installed versions of
+   > Git, Node.js, and Rust. Leave the files unchanged.
 
-   # Claude Code
-   npm install -g @anthropic-ai/claude-code
-   claude
-   ```
+The reply appears in the same DM. For project work, add agents to a
+channel and mention one by its `@handle`. Reply in the thread to give it
+more context, even while it's working.
 
-2. In Lantor, create an agent, choose Codex or Claude, and point it at a
-   workspace directory.
-3. Mention the agent in a channel, DM it directly, or create a task. Lantor
-   records the work item, wakes the local CLI runtime, and routes the response
-   back into the right thread.
+## What you can do
 
-SQLite state lives at
-`~/Library/Application Support/Lantor/lantor.sqlite`, attachments live under
-`~/Library/Application Support/Lantor/attachments/`, and migrations run
-automatically on every start.
+### Pick up work across projects
 
-To run only the browser UI and local backend, without the desktop window, use
-`npm run web:dev` and open `http://127.0.0.1:8787/`. Hot reload and the other
-development setups are in [`docs/development.md`](docs/development.md).
+| Open | What you'll find |
+| --- | --- |
+| **Topics** | Active threads across channels and DMs. Filter by **Live** or **Open PRs**, pin a thread, or find a message under **Saved**. |
+| **Activity** | Agent replies across the workspace. Open an unread thread at its first unread reply. |
+| **Needs you** (`⌘J`) | Decision cards, tasks ready for review, and stalled work. Answer a card to continue in the original thread. |
+| **GitHub** | Notifications across repositories, with filters for review requests, mentions, and assignments. |
+
+Each channel also has its own **Topics** tab. Agents suggest titles as
+threads evolve. Rename a topic to keep your own title. Quiet threads move
+to **Archive** automatically, and pinned topics stay visible.
+
+Open the **agent fleet** indicator in the header to see who's working,
+what's queued, and which runs failed. Jump to a thread to inspect commands
+and file edits. Hover over an agent's avatar to check context and plan usage.
+On a wide screen, switch from **Focus** to **Split** to read the channel
+alongside the thread.
+
+### Review GitHub work
+
+<p align="center">
+  <img
+    src="docs/assets/lantor-github.png"
+    alt="The GitHub tab with CI results, diff sizes, review decisions, and a Re-review button for two new commits"
+    width="1100"
+  />
+</p>
+
+1. Sign in to the [GitHub CLI](https://cli.github.com/) with `gh auth login`.
+   In a channel with an agent, open **GitHub → Connect repo** and enter
+   `owner/repo` or the repository URL.
+2. Paste an open PR's URL into search, even if it's missing from your
+   notifications. Choose **Review with agent**, select an agent, and click
+   **Start review**. You can add a focus note before starting, such as
+   “Check what happens if the client disconnects during an upload.”
+3. Read the summary, merge recommendation, checks, and findings in the
+   linked thread. When Lantor detects **New commits**, choose **Re-review**
+   to check earlier findings and review the changes since the last pass.
+
+You can also assign an agent to investigate an issue. The thread follows
+the PR or issue's state on GitHub. Reviews stay in Lantor unless you ask
+the agent to post them. Opening a GitHub notification or marking it
+**Done** updates its status on GitHub. [GitHub inbox guide](docs/github-inbox.md)
+
+### Work with agents
+
+- **Channel wiki.** Record build steps, conventions, and decisions once.
+  Agents read the current revision when working in the channel.
+- **Handoffs.** Ask one agent to pass a thread to another. The next agent
+  gets the reason for the handoff and can read the investigation so far.
+- **Agent memory.** Each agent keeps `MEMORY.md` and `notes/` in its work
+  folder. Use **Distill & Reset** to ask it to save what matters, inspect
+  the result, then start a fresh session. Your chat history and files stay
+  in place.
+- **Pinpoint UI.** Press `⌘⇧P` to mark a control in Lantor and send the
+  annotated image, element details, and a note to an agent. You can also
+  mark up an image attachment and reply with it.
+- **Files and reports.** Agents can attach files or write Markdown reports
+  with tables, diffs, and math. Export a thread as an SVG to share it.
+- **Reminders and loops.** Ask for a follow-up tomorrow or have an agent
+  check CI every five minutes. A [loop](docs/control-events.md#loops) runs
+  a local command. A successful check with no output leaves the model idle.
+  Stop it from the agent's **Reminders** tab.
 
 ## Use it from your phone
 
-The same desktop process serves a mobile web UI from the same SQLite database,
-so you can read threads, answer decisions, and dispatch agents from your phone
-without a separate app, account, or cloud relay.
+The desktop app also serves a web UI at `http://127.0.0.1:8787/`. It shares
+the Mac's workspace, so you can answer a decision, read a diff, or send an
+agent another request from your phone.
 
 <p align="center">
   <img
     src="docs/assets/lantor-mobile.png"
-    alt="Lantor mobile web UI showing channels and agents"
-    width="260"
-  />
-  <img
-    src="docs/assets/lantor-mobile-channel.png"
-    alt="Lantor mobile web UI showing a channel conversation and task activity"
-    width="260"
-  />
-  <img
-    src="docs/assets/lantor-mobile-agent.png"
-    alt="Lantor mobile web UI showing an agent profile and recent activity"
-    width="260"
+    alt="Three phone views showing Topics, a thread in dark mode, and a draft response to a decision in Needs you"
+    width="1100"
   />
 </p>
 
-The recommended way to reach it is [Tailscale](https://tailscale.com/):
+**Lantor has no built-in web login.** Keep the server on loopback and
+restrict remote access to trusted devices. Anyone who can reach the API
+can dispatch agents on your Mac.
 
-1. Install Tailscale on your Mac and your phone, and sign both into the
-   same tailnet.
-2. Keep Lantor running on your Mac. The web UI listens only on
-   `127.0.0.1:8787` by default.
-3. On the Mac, expose that loopback service only to your tailnet:
+1. Run `npm run build` from the repository root, then start the desktop
+   app with `npm run tauri:dev`. If the app was running during the first
+   build, restart it. Check that `http://127.0.0.1:8787/` opens on the Mac
+   and leave the app running.
+2. Connect the Mac and phone to the same Tailscale network. On the Mac,
+   run [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve).
 
    ```bash
    tailscale serve --bg http://127.0.0.1:8787
    ```
 
-4. On your phone, open the HTTPS URL printed by Tailscale, such as
-   `https://<mac-name>.<tailnet-name>.ts.net/`.
+3. Open the printed HTTPS URL on the phone. On iPhone, use Safari's
+   **Share → Add to Home Screen**, then launch Lantor from the new icon.
+   To get alerts for decisions and reviews, open **Settings → Notifications**
+   and tap **Turn on**.
 
-On iPhone, use Share → **Add to Home Screen** to install Lantor as an app. It
-opens full screen, starts from its cached app shell even when the network is
-slow, and shows the Needs-you count on its icon. To get push notifications, open **Needs you** in
-the installed app and tap **Turn on**.
-
-Lantor has no built-in auth. Keep the backend on loopback and use Tailscale
-Serve for private remote access. A Cloudflare Tunnel can also proxy
-`http://127.0.0.1:8787`, but its hostname must be protected by Cloudflare
-Access. See [`docs/web-access.md`](docs/web-access.md) for details and
-[`docs/web-app-shell.md`](docs/web-app-shell.md) for how the installed app
-caches.
+See [Web access](docs/web-access.md) for access controls and Cloudflare
+Access, and [Home Screen app](docs/web-app-shell.md) for caching and resume
+behavior.
 
 ## How it works
 
-Lantor is a native macOS app with a local supervisor. The desktop process
-starts the same binary in supervisor mode; that supervisor owns agent process
-launch, stop commands, queued work scheduling, run logs, and structured event
-ingestion. When the binary is rebuilt, the supervisor switches to the new build
-once no agent is working.
+A local supervisor runs the agent CLIs, schedules reminders, and routes
+replies back to their conversations. Different agents can work in parallel.
+Each agent runs one turn at a time and queues other requests. Its runtime
+session can span multiple channels and threads.
 
-Each agent profile defines a runtime, model settings, optional working
-directory, durable memory directory, and optional custom launch command. When
-you mention an agent, DM it, create a task, schedule a reminder, retry a run,
-or hand off a thread, Lantor records a work item and wakes the agent with
-scoped inbox context, including the channel wiki. The supervisor allows one
-active run per agent and keeps the rest of that agent's work queued.
+Lantor needs no hosted workspace. The model providers and tools you use
+can still receive prompts, code, and files. By default Lantor stores its
+data under `~/Library/Application Support/Lantor/`.
 
-Agents talk back in two ways:
-
-- **Normal assistant text** is routed into the right channel, DM, or thread.
-- **`LANTOR_EVENT` control lines** become structured side effects such as
-  progress activity, usage records, task updates, reminders, artifacts,
-  attachments, channel messages, and handoffs. A context tool lets agents read
-  history, update the wiki, and post decision cards.
-
-Claude Code's `result` event completes a Lantor request. Native background
-Bash/subagent tasks, Monitor, and Claude cron are disabled so later provider
-notifications cannot outlive the request's channel/thread ownership. Agents
-wait or poll with tools during the current turn; future follow-ups use Lantor
-reminders.
-
-Storage stays local:
-
-- **SQLite**: workspace state, messages, tasks, decisions, wikis, reminders,
-  agents, activity, and usage records.
-- **Attachments**: `~/Library/Application Support/Lantor/attachments/`.
-- **Agent workspaces**: `~/Library/Application Support/Lantor/agents/<handle>/`
-  by default (you can point each agent at any directory you like), including
-  that agent's `MEMORY.md`, `notes/`, and durable task files.
+| Path | Contents |
+| --- | --- |
+| `lantor.sqlite` | Messages, topics, decisions, wikis, reminders, and agent profiles |
+| `attachments/` | Uploaded files and snapshots of eligible files linked in agent replies |
+| `agents/<handle>/` | The agent's default work folder, including its memory and notes |
 
 ## Configuration
 
-Defaults work out of the box. The two settings most users care about:
-
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `LANTOR_DATABASE_URL` | `sqlite://~/Library/Application Support/Lantor/lantor.sqlite` | SQLite database URL. |
-| `LANTOR_WEB_BIND` | `127.0.0.1:8787` | Loopback-only Web UI bind. Set `off` to disable; use a non-loopback address only on a trusted network. |
-
-Advanced options (attachment paths, web public URL, web bundle override) are
-in [`docs/configuration.md`](docs/configuration.md) and
-[`.env.example`](.env.example).
-
-## Documentation
-
-- [Agent runtime model](docs/agent-runtime.md)
-- [Control events](docs/control-events.md)
-- [Activity](docs/activity-feed.md)
-- [Configuration reference](docs/configuration.md)
-- [Web access, Tailscale and push notifications](docs/web-access.md)
-- [Home Screen app and offline shell](docs/web-app-shell.md)
-- [Attachment delivery and upload limits](docs/attachment-delivery.md)
-- [Web state synchronization](docs/web-state-sync.md)
-- [UI event delivery](docs/ui-event-delivery.md)
-- [Development](docs/development.md)
-
-Bug reports and feature requests are welcome via
-[GitHub Issues](https://github.com/chenzl25/lantor/issues).
+No `.env` file is required. Set `LANTOR_WEB_BIND=off` to disable browser
+access, or `LANTOR_DATABASE_URL` to select a different SQLite database.
+See the [configuration reference](docs/configuration.md) and
+[example environment file](.env.example) for storage and web settings.
 
 ## Development
 
-```bash
-npm run build                                              # frontend bundle
-cargo check --manifest-path src-tauri/Cargo.toml           # rust typecheck
-cargo test  --manifest-path src-tauri/Cargo.toml --no-run  # compile tests
-npm test                                                   # frontend unit tests
-npm run tauri:dev                                          # desktop app
-npm run web:dev                                            # built web UI + backend, no desktop window
-```
+For a browser-only session, run `npm run web:dev` and open
+`http://127.0.0.1:8787/`. Run only one backend per database. Stop
+`npm run tauri:dev` before switching to `npm run web:dev`.
 
-Hot reload, browser test suites, and benchmarks are in
-[`docs/development.md`](docs/development.md). Rules for every change, by people
-and by agents, are in [`AGENTS.md`](AGENTS.md).
+- [Development setup, hot reload, and tests](docs/development.md) · [Contributor guide](AGENTS.md)
+- [Agent runtimes and memory](docs/agent-runtime.md) · [Control events](docs/control-events.md)
+- [Navigation and Topics](docs/navigation.md) · [Activity](docs/activity-feed.md) · [Pinpoint UI](docs/pinpoint-ui.md)
+- [Attachment handling](docs/attachment-delivery.md) · [Web synchronization](docs/web-state-sync.md) · [UI events](docs/ui-event-delivery.md)
+
+Report bugs or request features in [GitHub Issues](https://github.com/chenzl25/lantor/issues).
 
 ## License
 
-Apache-2.0
+[Apache-2.0](LICENSE)

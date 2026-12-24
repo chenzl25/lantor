@@ -1,9 +1,24 @@
 # Navigation
 
 `App()` in `src/main.tsx` owns which view is showing: the channel, its thread,
-the tab (Chat, Tasks, GitHub, Wiki), the agent panel, the full-screen panel
-(Search, Activity, Saved, Needs you, GitHub notifications) and, on phones, Home
+the tab (Chat, Topics, GitHub, Wiki), the agent panel, the full-screen panel
+(Search, Activity, Topics, Needs you, GitHub notifications) and, on phones, Home
 (the sidebar).
+
+## Topics
+
+Open **Topics** from the desktop sidebar or phone Home to see threads across
+channels and DMs. The **Topics** tab in a channel limits the list to that
+channel. Both views include a **Saved** filter for bookmarked messages.
+
+Threads with one reply normally leave **Active** after 12 hours of
+inactivity. With two or more replies, the window is 48 hours. Active work,
+an open decision, or a pin keeps a thread visible. A linked GitHub thread
+can leave Active earlier when its PR merges or its issue or PR closes.
+Archiving a topic keeps the conversation intact.
+
+Agents can give a thread a title and update it when the discussion changes.
+If you rename a topic, agents keep your title until you clear it.
 
 ## State
 
@@ -32,15 +47,14 @@ Mod+] all walk the same list.
   directly instead of hijacking into a remembered full-screen thread; switching
   channel in Split mode can still reopen that channel's remembered thread in
   the same entry. `Mod+J` toggles **Needs you**.
-- A floating **Fleet Island** pill appears when agents are actively working,
-  queued, errored, or waiting on a decision/review (hidden when everything is
-  idle or a dialog/mobile keyboard is open). Expanding it jumps straight to any
-  working agent's channel/thread or opens the Triage Deck.
+- The header shows the agent fleet when agents are working, queued, or in
+  an error state. Expand it to open a conversation or inspect an agent.
+  Use **Needs you** for decisions and reviews.
 - Closing a thread replaces the current entry.
 - Closing a panel or the agent panel (Close or Escape) goes back one entry,
   so Forward reopens it.
 - Switching straight from one panel to another replaces the entry. On desktop,
-  the four workspace views (Needs you, Activity, Saved, GitHub) share a
+  the four workspace views (Needs you, Activity, Topics, GitHub) share a
   full-viewport edge-to-edge shell (`.workspace-backdrop` / `.workspace-panel`)
   with a top-bar `WorkspaceSwitcher` and `← #channel` back control so switching
   between them takes one click while `Esc` or Back returns to the underlying
@@ -71,7 +85,8 @@ that a Home Screen app reloaded within an hour of leaving reopens the channel
 and thread it showed ([resume copy](web-app-shell.md#resume-copy-on-phones)).
 Navigation is in-app:
 
-- Home lists channels; tapping one opens it, and its Back returns Home.
+- Home lists channels and links to **Topics**. Opening a channel and
+  tapping Back returns to Home.
 - Tapping a message opens its thread; the thread's Back returns to the channel.
 - The agent panel's Back returns to where it was opened: Home, or the channel
   it was opened from.

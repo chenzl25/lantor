@@ -9,6 +9,10 @@ npm run build
 npm run tauri:dev
 ```
 
+Lantor checks for `dist/index.html` at startup. If you see **Lantor Web
+build not found**, run `npm run build` and restart the desktop app. For
+later frontend updates, rebuild and refresh the browser page.
+
 Loopback requests from the same Mac can use:
 
 ```text
@@ -91,10 +95,10 @@ Uninstall removes the plist and unloads the service.
 
 ## Push notifications
 
-The web UI can send system notifications to a phone or browser when an agent
-needs you: a new decision card, or a task moved to review. Open **Needs you**
-and tap **Turn on** on the device that should get them; **Test** sends a sample
-notification. Tapping a notification opens the conversation.
+The web UI can notify you about a new decision card or a task moved to
+review. On each device that should receive alerts, open **Settings →
+Notifications** and tap **Turn on**. Use **Test** to send a sample
+notification. Tapping an alert opens the conversation.
 
 - Push needs HTTPS (Tailscale Serve or a Cloudflare Tunnel) and the production
   web build, because it runs in the app-shell service worker.
