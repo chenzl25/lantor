@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
+import { adventureAvatar } from "../adventure-avatars";
 import { cachedIdenticon, diceBearAvatarCache, diceBearKey, parseDiceBearAvatar } from "../avatar-rendering";
 import {
   ANTIGRAVITY_EXECUTION_MODES,
@@ -200,7 +201,7 @@ const AgentAvatarImage = memo(function AgentAvatarImage({ agent, size = "md", cl
   const customAvatar = agent.avatar?.trim();
   const diceBearSpec = useMemo(() => customAvatar ? parseDiceBearAvatar(customAvatar, seedText) : null, [customAvatar, seedText]);
   const specKey = diceBearSpec ? diceBearKey(diceBearSpec) : null;
-  const imageAvatar = Boolean(customAvatar && !diceBearSpec && isImageAvatar(customAvatar));
+  const imageAvatar = customAvatar && isImageAvatar(customAvatar) ? customAvatar : adventureAvatar(customAvatar)?.src;
   const isDeletedAgent = agent.status === "deleted";
   const [loadedAvatar, setLoadedAvatar] = useState<{ key: string; uri: string } | null>(() => {
     const uri = diceBearSpec && diceBearAvatarCache.get(diceBearSpec);
@@ -253,7 +254,7 @@ const AgentAvatarImage = memo(function AgentAvatarImage({ agent, size = "md", cl
       ) : customAvatar && imageAvatar && failedImageAvatar !== customAvatar ? (
         <img
           className="agent-avatar-image"
-          src={customAvatar}
+          src={imageAvatar}
           alt=""
           aria-hidden="true"
           onError={() => setFailedImageAvatar(customAvatar)}

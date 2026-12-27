@@ -65,6 +65,10 @@ const api = createServer(async (req, res) => {
     case "/api/replay_ui_events": result = { cursor, replayGap: false, events: [] }; break;
     case "/api/refresh_github_inbox": result = { viewer_login: "owner", synced_at: now, error: null, items: [] }; break;
     case "/api/open_dm_with_agent": result = dmId; break;
+    case "/api/update_agent":
+      state.agents = [{ ...agent, avatar: args.avatar, model: args.model }];
+      publish({ type: "refresh", reason: "agent_updated" });
+      break;
     case "/api/update_task_status": state.tasks = state.tasks.map(t => t.id === args.taskId ? { ...t, status: args.status } : t); publish({ type: "refresh", reason: "task_status_updated" }); break;
     case "/api/update_task_title": state.tasks = state.tasks.map(t => t.id === args.taskId ? { ...t, title: args.title } : t); publish({ type: "refresh", reason: "task_title_updated" }); break;
     case "/api/update_ui_preferences":
@@ -79,6 +83,7 @@ await new Promise(done => api.listen(0, "127.0.0.1", done));
 let browser;
 try {
   for (const [name, engine] of Object.entries({ chromium, webkit })) {
+    state.agents = [agent];
     state.tasks = structuredClone(initialTasks);
     state.messages = state.messages.map(message => message.id === reply.id ? reply : message);
     browser = await engine.launch();
@@ -93,6 +98,41 @@ try {
     await page.locator('.sidebar button[title="New agent"]').click();
     const newAgent = page.getByRole("dialog", { name: "New agent", exact: true });
     await newAgent.waitFor();
+    const gallery = newAgent.getByRole("group", { name: "Adventure avatars" });
+    assert.equal(await gallery.count(), 0);
+    const toggle = newAgent.getByRole("button", { name: "Adventure avatars" });
+    await toggle.click();
+    const collection = name => gallery.getByRole("button", { name, exact: true });
+    assert.equal(await collection("Classic").getAttribute("aria-pressed"), "true");
+    const portraits = [];
+    for (const name of ["Classic", "Forest", "Mystic"]) {
+      await collection(name).click();
+      const visible = await gallery.locator("img").evaluateAll(images => Promise.all(images.map(async img => {
+        await img.decode();
+        return img.src;
+      })));
+      assert.equal(visible.length, 16);
+      portraits.push(...visible);
+    }
+    assert.equal(new Set(portraits).size, 48);
+    const wolf = gallery.getByRole("button", { name: "Ice Wolf" });
+    await wolf.click();
+    const wolfSrc = await wolf.locator("img").getAttribute("src");
+    await collection("Forest").click();
+    assert.equal(await newAgent.locator(".agent-avatar-image").getAttribute("src"), wolfSrc);
+    await toggle.click();
+    await toggle.click();
+    assert.equal(await collection("Mystic").getAttribute("aria-pressed"), "true");
+    assert.equal(await wolf.getAttribute("aria-pressed"), "true");
+    await collection("Classic").click();
+    const slime = gallery.getByRole("button", { name: "Green Slime" });
+    await slime.click();
+    assert.equal(await slime.getAttribute("aria-pressed"), "true");
+    assert.equal(await newAgent.locator(".agent-avatar-image").getAttribute("src"), await slime.locator("img").getAttribute("src"));
+    await newAgent.getByRole("button", { name: "Random avatar" }).click();
+    assert.equal(await slime.getAttribute("aria-pressed"), "false");
+    await newAgent.locator('.agent-avatar-image[src^="data:image/svg"]').waitFor();
+    await toggle.click();
     const newModel = newAgent.getByRole("combobox", { name: /^Model/ });
     assert.equal(await newModel.inputValue(), "gpt-6-sol");
     assert.deepEqual(await newModel.locator("option").evaluateAll(options => options.map(option => option.value)), currentModels);
@@ -135,7 +175,16 @@ try {
     await editModel.selectOption("gpt-6-luna");
     assert.equal(await thinking.inputValue(), "max", "switching from Terra to Luna clamps Ultra to Max");
     assert.equal(await thinking.locator('option[value="ultra"]').count(), 0);
-    await editAgent.getByRole("button", { name: "Cancel", exact: true }).click();
+    await editAgent.getByRole("button", { name: "Adventure avatars" }).click();
+    const pig = editAgent.getByRole("button", { name: "Ribbon Pig" });
+    const pigSrc = await pig.locator("img").getAttribute("src");
+    await pig.click();
+    await editAgent.getByRole("button", { name: "Save", exact: true }).click();
+    await editAgent.waitFor({ state: "detached" });
+    assert.equal(state.agents[0].avatar, "adventure:ribbon-pig");
+    const sidebarAvatar = page.getByRole("button", { name: "Message @Hancock", exact: true }).locator("img");
+    await sidebarAvatar.waitFor();
+    assert.equal(await sidebarAvatar.getAttribute("src"), pigSrc);
     await page.locator(".agent-close").click();
     const openThread = async () => {
       if (page.viewportSize().width <= 760) await row.locator(".markdown-body").click();

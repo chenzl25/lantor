@@ -279,6 +279,14 @@ try {
     assert.deepEqual(await smallControls(page), [], `${name}: New channel`);
     await closeDialog(newChannel);
     const newAgent = await openDialog(page.getByRole("button", { name: "New agent", exact: true }), "New agent");
+    await newAgent.getByRole("button", { name: "Adventure avatars" }).tap();
+    await newAgent.getByRole("button", { name: "Forest", exact: true }).tap();
+    const hedgehog = newAgent.getByRole("button", { name: "Apple Hedgehog" });
+    await hedgehog.tap();
+    assert.equal(await hedgehog.getAttribute("aria-pressed"), "true");
+    assert.ok(await newAgent.locator(".agent-form-preview").evaluate(panel =>
+      panel.scrollWidth <= panel.clientWidth && panel.querySelector("strong").clientWidth > 0
+    ), "avatar choices fit without hiding the agent name");
     assert.equal(await newAgent.locator("textarea").count() > 0, true);
     assert.deepEqual(await smallControls(page), [], `${name}: New agent`);
     await closeDialog(newAgent);

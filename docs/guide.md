@@ -14,6 +14,13 @@ Click an agent's name to open a DM.
 An agent starts in its own folder unless you set a project directory under
 **Advanced → Work folder**.
 
+When creating or editing an agent, open **Adventure** next to the shuffle
+button to browse 48 characters across **Classic**, **Forest**, and **Mystic**.
+Switching collections keeps your selection. Pick a character, then create or
+save the agent to apply it. Reopening **Adventure** shows the collection
+that contains your current character.
+You can still upload your own image with the camera or shuffle for a random avatar.
+
 ## Follow the work
 
 | Open | What you'll find |

@@ -248,6 +248,7 @@ export function AgentFormModal({
   const agentPreview = (
     <div className="agent-form-preview">
       <AvatarPicker
+        agentAvatar={form.avatar}
         seedHint={seedForAgentForm(form)}
         onChange={(avatar) => onChange({ ...form, avatar })}
       >
