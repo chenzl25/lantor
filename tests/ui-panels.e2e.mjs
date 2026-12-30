@@ -302,7 +302,7 @@ try {
     state.supervisor = { ...waitingSupervisor, update_waiting_since: null };
     publish({ type: "refresh", reason: "supervisor_update" });
     await settings.getByText("A newer build is ready", { exact: false }).waitFor({ state: "detached" });
-    assert.match(await settings.locator(".settings-status").innerText(), /^Running since /, "the supervisor line follows its refresh event");
+    assert.match(await settings.getByRole("group", { name: "Supervisor" }).locator(".settings-status").innerText(), /^Running since /, "the supervisor line follows its refresh event");
     state.supervisor = waitingSupervisor;
     await settings.getByRole("button", { name: "Dark", exact: true }).click();
     await page.evaluate(() => window.dispatchEvent(new CustomEvent("lantor-ui-error", { detail: "Could not open attachment: permission denied" })));

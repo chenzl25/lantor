@@ -406,6 +406,16 @@ export type ApiContract = {
     args: { fontPreset?: string; channelSort?: string };
     result: { font_preset: string | null; channel_sort: string | null };
   };
+  /** A null key turns voice input off. */
+  update_voice_input_key: {
+    args: { apiKey: string | null };
+    result: { voice_input_key_hint: string | null };
+  };
+  /** Takes the recording as its body: call `transcribeAudio()`. */
+  transcribe_audio: {
+    args: undefined;
+    result: { text: string };
+  };
   dismiss_inbox_items: {
     args: { items: InboxItemTimestamp[] };
     result: MutationResult;
@@ -562,6 +572,8 @@ const API_COMMAND_NAMES = {
   set_message_saved: true,
   update_owner_profile: true,
   update_ui_preferences: true,
+  update_voice_input_key: true,
+  transcribe_audio: true,
   dismiss_inbox_items: true,
   mark_inbox_items_read: true,
   mark_all_inbox_read: true,

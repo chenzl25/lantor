@@ -80,6 +80,7 @@ network; the desktop window sends the same requests over Tauri IPC, where
 - reading artifacts and attachment preview
 - agent workspace listing and file preview
 - owner profile updates
+- the [voice input](voice-input.md) key and transcription
 
 Live refresh is delivered over an SSE stream at `/api/events`. Desktop Tauri
 still uses native IPC for the same operations.

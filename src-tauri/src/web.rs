@@ -7,6 +7,7 @@ use std::{
 };
 
 use axum::{
+    body::Bytes,
     extract::{DefaultBodyLimit, FromRequest, Multipart, Path as AxumPath, Query, Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     middleware::{from_fn, Next},
@@ -61,6 +62,7 @@ use crate::application::{
     },
     tasks::{self as task_commands, UpdateTaskStatusRequest, UpdateTaskTitleRequest},
     topics::{self as topic_commands, LoadActiveTopicsRequest, UpdateThreadTopicRequest},
+    voice_input::{self, VoiceInputKeyRequest},
     wiki::{
         self as wiki_commands, LoadChannelWikiRequest, PublishChannelWikiRequest,
         SearchChannelWikisRequest,
@@ -423,6 +425,15 @@ fn api_router(state: Arc<WebState>) -> Router {
         .route(
             "/api/update_ui_preferences",
             post(api_update_ui_preferences),
+        )
+        .route(
+            "/api/update_voice_input_key",
+            post(api_update_voice_input_key),
+        )
+        .route(
+            "/api/transcribe_audio",
+            post(api_transcribe_audio)
+                .layer(DefaultBodyLimit::max(voice_input::RECORDING_SIZE_LIMIT)),
         )
         .route("/api/dismiss_inbox_items", post(api_dismiss_inbox_items))
         .route(
@@ -1179,6 +1190,34 @@ async fn api_mark_channel_read(
     inbox_commands::mark_channel_read(&state.pool, request)
         .await
         .map(|_| Json(json!({ "ok": true })))
+        .map_err(api_error)
+}
+
+async fn api_update_voice_input_key(
+    State(state): State<Arc<WebState>>,
+    Json(request): Json<VoiceInputKeyRequest>,
+) -> Result<impl IntoResponse, Response> {
+    voice_input::update_key(&state.pool, request)
+        .await
+        .map(Json)
+        .map_err(api_error)
+}
+
+/// The body is the recording itself. Its audio content type also keeps other
+/// websites from posting here: browsers ask the server before sending one
+/// across origins, and Lantor never allows it.
+async fn api_transcribe_audio(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    recording: Bytes,
+) -> Result<impl IntoResponse, Response> {
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    voice_input::transcribe(&state.pool, content_type, &recording)
+        .await
+        .map(Json)
         .map_err(api_error)
 }
 

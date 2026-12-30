@@ -580,6 +580,14 @@ pub(crate) async fn migrate(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             created_at text not null default (strftime('%Y-%m-%dT%H:%M:%f+00:00','now'))
         )
         "#,
+        // The owner's OpenAI API key. Only `application/voice_input.rs` reads it.
+        r#"
+        create table if not exists voice_input_key (
+            id integer primary key default 1 check (id = 1),
+            api_key text not null,
+            created_at text not null default (strftime('%Y-%m-%dT%H:%M:%f+00:00','now'))
+        )
+        "#,
         r#"
         create table if not exists push_subscriptions (
             endpoint text primary key not null,

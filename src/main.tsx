@@ -137,6 +137,7 @@ import { ThreadPanel } from "./components/ThreadPanel";
 import { WebAppStatus } from "./components/WebAppStatus";
 import { clearWebSignInMarker, isWebSessionExpired, isWebSigningOut, signOutWebAccess, subscribeWebSession } from "./web-session";
 import { followVisualViewport } from "./visual-viewport";
+import { insertTranscript } from "./voice-input";
 import {
   initTouchBridge,
   nextChannelTabForSwipe,
@@ -2514,6 +2515,14 @@ function App() {
 
   async function saveUiPreferences(preferences: { fontPreset?: FontPreset; channelSort?: ChannelSortMode }) {
     const saved = await mutate("update_ui_preferences", preferences);
+    setData((current) => current && {
+      ...current,
+      owner_profile: { ...current.owner_profile, ...saved },
+    });
+  }
+
+  async function saveVoiceInputKey(apiKey: string | null) {
+    const saved = await apiInvoke("update_voice_input_key", { apiKey });
     setData((current) => current && {
       ...current,
       owner_profile: { ...current.owner_profile, ...saved },
@@ -6589,6 +6598,8 @@ function App() {
         agents={data.agents}
         supervisor={data.supervisor}
         webAccess={!isTauriRuntime() ? (data.web_access ?? null) : null}
+        voiceInputKeyHint={data.owner_profile.voice_input_key_hint}
+        onSaveVoiceInputKey={saveVoiceInputKey}
         onSignOutWebAccess={
           !isTauriRuntime() && data.web_access
             ? () => signOutWebAccess(data.web_access?.logout_url, {
@@ -6678,6 +6689,10 @@ function App() {
           onOpenAnyThread: openGithubInboxThread,
         }}
         setDraft={setDraft}
+        appendDictation={(channelId, text) => updateRootComposerDraft(channelId, (current) => ({
+          ...current,
+          text: insertTranscript(current.text, text).value,
+        }))}
         addDraftAttachments={(files) => appendDraftAttachments(files, "root")}
         removeDraftAttachment={(id) => updateRootComposerDraft(activeChannelId, (current) => ({
           ...current,
@@ -6783,6 +6798,10 @@ function App() {
           updateTaskStatus={updateTaskStatus}
           onOpenGithubResource={openGithubResourceInChannel}
           setReplyDraft={setReplyDraft}
+          appendDictation={(threadRootId, text) => updateReplyComposerDraft(threadRootId, (current) => ({
+            ...current,
+            text: insertTranscript(current.text, text).value,
+          }))}
           addReplyAttachments={(files) => appendDraftAttachments(files, "reply")}
           removeReplyAttachment={(id) => updateReplyComposerDraft(activeThreadId, (current) => ({
             ...current,

@@ -147,6 +147,8 @@ export type OwnerProfile = {
   /** Display preferences shared by every device; null until first chosen. */
   font_preset?: string | null;
   channel_sort?: string | null;
+  /** Last characters of the stored OpenAI key; null while voice input is off. */
+  voice_input_key_hint?: string | null;
 };
 
 export type Channel = {

@@ -196,6 +196,17 @@ export async function sendMessage(
   );
 }
 
+/** Turns a composer recording into text. The request body is the recording itself. */
+export async function transcribeAudio(recording: Blob, signal?: AbortSignal): Promise<ApiResult<"transcribe_audio">> {
+  const response = await apiFetch(apiPath("transcribe_audio"), {
+    method: "POST",
+    headers: { "content-type": recording.type },
+    body: recording,
+    signal,
+  });
+  return readApiResponse<ApiResult<"transcribe_audio">>(response, "transcribe_audio failed");
+}
+
 export type ApiInvokeMeasurement = {
   roundtripMs: number;
   payloadBytes?: number;

@@ -38,6 +38,7 @@ import { MessageRow, type MessageRowActions, type MessageRowAction } from "./Mes
 import { MessageReferencePreview, type MessageReferencePreviewItem } from "./MessageReferencePreview";
 import { TaskAssigneePicker } from "./TaskAssigneePicker";
 import { ThreadFindBar } from "./ThreadFindBar";
+import { VoiceInput } from "./VoiceInput";
 
 type WritingSuggestionsTextareaAttrs = TextareaHTMLAttributes<HTMLTextAreaElement> & { "writingsuggestions": "false" };
 
@@ -131,6 +132,7 @@ type ThreadPanelProps = {
   /** Shows the task's pull request or issue in its channel's GitHub tab. */
   onOpenGithubResource?: (channelId: string, resource: GithubResourceTarget) => void;
   setReplyDraft: (value: string) => void;
+  appendDictation: (threadRootId: string, text: string) => void;
   addReplyAttachments: (files: FileList | File[]) => void;
   removeReplyAttachment: (id: string) => void;
   sendReply: (bodyOverride?: string, attachmentsOverride?: DraftAttachment[]) => void;
@@ -244,6 +246,7 @@ export function ThreadPanel({
   updateTaskStatus,
   onOpenGithubResource,
   setReplyDraft,
+  appendDictation,
   addReplyAttachments,
   removeReplyAttachment,
   sendReply,
@@ -1568,6 +1571,8 @@ export function ThreadPanel({
           replyDraft={replyDraft}
           replyAttachments={replyAttachments}
           setReplyDraft={setReplyDraft}
+          voiceInputEnabled={Boolean(ownerProfile.voice_input_key_hint)}
+          appendDictation={appendDictation}
           resolveReferencePreviewItems={referencePreviewItemsForText}
           addReplyAttachments={addReplyAttachments}
           removeReplyAttachment={removeReplyAttachment}
@@ -1589,6 +1594,8 @@ type ThreadReplyComposerProps = {
   replyDraft: string;
   replyAttachments: DraftAttachment[];
   setReplyDraft: (value: string) => void;
+  voiceInputEnabled: boolean;
+  appendDictation: (threadRootId: string, text: string) => void;
   resolveReferencePreviewItems: (text: string) => MessageReferencePreviewItem[];
   addReplyAttachments: (files: FileList | File[]) => void;
   removeReplyAttachment: (id: string) => void;
@@ -1657,6 +1664,8 @@ function ThreadReplyComposer({
   replyDraft,
   replyAttachments,
   setReplyDraft,
+  voiceInputEnabled,
+  appendDictation,
   resolveReferencePreviewItems,
   addReplyAttachments,
   removeReplyAttachment,
@@ -1670,7 +1679,8 @@ function ThreadReplyComposer({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const shouldUseShortPlaceholder = useMobileViewport();
   const usesSoftKeyboard = useCoarsePointer();
-  const { text, updateText, commitText, markCommitted } = useBufferedComposerText(replyDraft, activeRoot?.id, setReplyDraft, composerDraftKey("thread", activeRoot?.id));
+  const draftKey = composerDraftKey("thread", activeRoot?.id);
+  const { text, updateText, commitText, markCommitted } = useBufferedComposerText(replyDraft, activeRoot?.id, setReplyDraft, draftKey);
   const {
     mentionState,
     mentionIndex,
@@ -1929,6 +1939,16 @@ function ThreadReplyComposer({
         >
           <Paperclip size={15} />
         </button>
+        {voiceInputEnabled && activeRoot && draftKey && (
+          <VoiceInput
+            draftKey={draftKey}
+            textareaRef={textareaRef}
+            isComposing={() => replyCompositionRef.current}
+            setText={(value) => { updateText(value); commitText(value); }}
+            focusComposer={focusComposer}
+            appendToDraft={(dictated) => appendDictation(activeRoot.id, dictated)}
+          />
+        )}
         <button
           type="button"
           className="reply-send"
