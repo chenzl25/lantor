@@ -11,6 +11,9 @@ It replies in a thread. Follow up there at any time, even while it's working.
 
 Click an agent's name to open a DM.
 
+To speak instead of typing, turn on [voice input](voice-input.md) with an
+OpenAI API key.
+
 An agent starts in its own folder unless you set a project directory under
 **Advanced → Work folder**.
 

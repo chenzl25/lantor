@@ -50,6 +50,7 @@ const GithubPanel = lazy(() => import("./GithubPanel").then((module) => ({ defau
 const WikiPanel = lazy(() => import("./WikiPanel").then((module) => ({ default: module.WikiPanel })));
 import { prefetchGithubOverview } from "../github-overview-cache";
 import { UnreadBadge } from "./UnreadBadge";
+import { VoiceInput } from "./VoiceInput";
 
 type WritingSuggestionsTextareaAttrs = TextareaHTMLAttributes<HTMLTextAreaElement> & { "writingsuggestions": "false" };
 
@@ -106,6 +107,7 @@ type ConversationProps = {
   createGithubIssueTask: (issueNumber: number, agentId: string) => Promise<GithubIssueTaskResult>;
   githubInbox: GithubPanelInboxProps;
   setDraft: (value: string) => void;
+  appendDictation: (channelId: string, text: string) => void;
   addDraftAttachments: (files: FileList | File[]) => void;
   removeDraftAttachment: (id: string) => void;
   sendRootMessage: (asTask?: boolean, bodyOverride?: string, attachmentsOverride?: DraftAttachment[]) => void;
@@ -195,6 +197,7 @@ export function Conversation({
   createGithubIssueTask,
   githubInbox,
   setDraft,
+  appendDictation,
   addDraftAttachments,
   removeDraftAttachment,
   sendRootMessage,
@@ -745,6 +748,8 @@ export function Conversation({
           draft={draft}
           draftAttachments={draftAttachments}
           setDraft={setDraft}
+          voiceInputEnabled={Boolean(ownerProfile.voice_input_key_hint)}
+          appendDictation={appendDictation}
           resolveReferencePreviewItems={referencePreviewItemsForText}
           addDraftAttachments={addDraftAttachments}
           removeDraftAttachment={removeDraftAttachment}
@@ -765,6 +770,8 @@ type ConversationComposerProps = {
   draft: string;
   draftAttachments: DraftAttachment[];
   setDraft: (value: string) => void;
+  voiceInputEnabled: boolean;
+  appendDictation: (channelId: string, text: string) => void;
   resolveReferencePreviewItems: (text: string) => MessageReferencePreviewItem[];
   addDraftAttachments: (files: FileList | File[]) => void;
   removeDraftAttachment: (id: string) => void;
@@ -833,6 +840,8 @@ function ConversationComposer({
   draft,
   draftAttachments,
   setDraft,
+  voiceInputEnabled,
+  appendDictation,
   resolveReferencePreviewItems,
   addDraftAttachments,
   removeDraftAttachment,
@@ -846,7 +855,8 @@ function ConversationComposer({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const shouldUseShortPlaceholder = useMobileViewport();
   const usesSoftKeyboard = useCoarsePointer();
-  const { text, updateText, commitText, markCommitted } = useBufferedComposerText(draft, channel?.id, setDraft, composerDraftKey("channel", channel?.id));
+  const draftKey = composerDraftKey("channel", channel?.id);
+  const { text, updateText, commitText, markCommitted } = useBufferedComposerText(draft, channel?.id, setDraft, draftKey);
   const {
     mentionState,
     mentionIndex,
@@ -1118,6 +1128,16 @@ function ConversationComposer({
         >
           <Paperclip size={16} />
         </button>
+        {voiceInputEnabled && channel && draftKey && (
+          <VoiceInput
+            draftKey={draftKey}
+            textareaRef={textareaRef}
+            isComposing={() => composerCompositionRef.current}
+            setText={(value) => { updateText(value); commitText(value); }}
+            focusComposer={focusComposer}
+            appendToDraft={(dictated) => appendDictation(channel.id, dictated)}
+          />
+        )}
         <button
           className="send"
           title="Send message"

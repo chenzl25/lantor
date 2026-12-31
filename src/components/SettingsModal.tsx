@@ -13,6 +13,7 @@ import type { Agent, Channel, SupervisorStatus, WebAccessSession } from "../type
 import { AgentAvatar } from "./AgentAvatar";
 import { Modal } from "./Modal";
 import { PushNotificationsRow } from "./PushNotificationsRow";
+import { VoiceInputSettings } from "./VoiceInputSettings";
 
 export type ThemePreference = "auto" | "light" | "dark";
 export type ChatTextSize = "compact" | "default" | "large" | "xlarge";
@@ -28,6 +29,8 @@ type SettingsModalProps = {
   agents?: Agent[];
   supervisor?: SupervisorStatus;
   webAccess?: WebAccessSession | null;
+  voiceInputKeyHint: string | null | undefined;
+  onSaveVoiceInputKey: (apiKey: string | null) => Promise<void>;
   onSignOutWebAccess?: () => Promise<void>;
   onThemePreferenceChange: (value: ThemePreference) => void;
   onChatTextSizeChange: (value: ChatTextSize) => void;
@@ -75,6 +78,8 @@ export function SettingsModal({
   agents = [],
   supervisor,
   webAccess,
+  voiceInputKeyHint,
+  onSaveVoiceInputKey,
   onSignOutWebAccess,
   onThemePreferenceChange,
   onChatTextSizeChange,
@@ -377,6 +382,7 @@ export function SettingsModal({
             </div>
           </fieldset>
         )}
+        <VoiceInputSettings keyHint={voiceInputKeyHint} onSaveKey={onSaveVoiceInputKey} />
         <PushNotificationsRow />
         <div className="settings-section-head">
           <h4>Status</h4>

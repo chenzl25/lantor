@@ -792,7 +792,8 @@ pub(crate) async fn delete_agent_in_pool(pool: &SqlitePool, agent_id: Uuid) -> C
 pub(crate) async fn load_owner_profile(pool: &SqlitePool) -> CommandResult<OwnerProfile> {
     let row = sqlx::query(
         r#"
-        select display_name, avatar, description, watched_apps, font_preset, channel_sort
+        select display_name, avatar, description, watched_apps, font_preset, channel_sort,
+            (select substr(api_key, -4) from voice_input_key where id = 1) as voice_input_key_hint
         from owner_profile
         where id = 1
         "#,
@@ -812,6 +813,7 @@ pub(crate) async fn load_owner_profile(pool: &SqlitePool) -> CommandResult<Owner
                 font_preset: row.get("font_preset"),
                 channel_sort: row.get("channel_sort"),
             },
+            voice_input_key_hint: row.get("voice_input_key_hint"),
         })
         .unwrap_or_else(|| OwnerProfile {
             display_name: DEFAULT_OWNER_DISPLAY_NAME.to_owned(),
@@ -819,6 +821,7 @@ pub(crate) async fn load_owner_profile(pool: &SqlitePool) -> CommandResult<Owner
             description: DEFAULT_OWNER_DESCRIPTION.to_owned(),
             watched_apps: default_watched_apps(),
             ui_preferences: UiPreferences::default(),
+            voice_input_key_hint: None,
         }))
 }
 

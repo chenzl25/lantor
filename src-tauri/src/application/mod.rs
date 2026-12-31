@@ -15,6 +15,7 @@ pub(crate) mod messages;
 pub(crate) mod spend;
 pub(crate) mod tasks;
 pub(crate) mod topics;
+pub(crate) mod voice_input;
 pub(crate) mod wiki;
 
 #[derive(Debug, Deserialize)]

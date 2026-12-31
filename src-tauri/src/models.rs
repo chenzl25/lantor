@@ -88,6 +88,8 @@ pub(crate) struct OwnerProfile {
     pub(crate) watched_apps: Vec<String>,
     #[serde(flatten)]
     pub(crate) ui_preferences: UiPreferences,
+    /// Last characters of the OpenAI key; `None` while voice input is off.
+    pub(crate) voice_input_key_hint: Option<String>,
 }
 
 /// Display preferences the owner shares across devices. `None` means never
